@@ -1,17 +1,21 @@
 """USB replies and pending review regression tests."""
 import concurrent.futures
 import contextlib
-import types
 import socket
+import types
+
 import pytest
+from application_client.zcash_command_sender import Errors, ZcashCommandSender
 from ragger.backend.speculos import SpeculosBackend
-from ragger.utils import RAPDU
 from ragger.error import ExceptionRAPDU
 from ragger.navigator.navigation_scenario import NavigationScenarioData, UseCase
-from application_client.zcash_command_sender import ZcashCommandSender, Errors
+from ragger.utils import RAPDU
+
 from .test_pczt_ironwood import (
-    PCZT_V6_GLOBAL, _mixed_real_and_dummy_ironwood_bundle,
+    PCZT_V6_GLOBAL,
+    _mixed_real_and_dummy_ironwood_bundle,
 )
+from .unverified_address_consent import continue_past_unverified_address_if_shown
 
 VERSION = bytes.fromhex('e0c4000000')
 
@@ -96,6 +100,7 @@ def test_usb_reply_overlap_preserves_review(backend, scenario_navigator, usb_str
             assert malformed.value.status == 0x6901
             assert not malformed.value.data
             assert backend.exchange_raw(bytes.fromhex("b001000000")).status == 0x9000
+            continue_past_unverified_address_if_shown(scenario_navigator)
             scenario = NavigationScenarioData(
                 scenario_navigator.device, backend, UseCase.TX_REVIEW, approve,
             )

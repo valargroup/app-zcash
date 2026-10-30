@@ -24,7 +24,11 @@ use alloc::{string::String, vec::Vec};
 use ledger_device_sdk::io::Comm;
 use ledger_device_sdk::nbgl::{Field, NbglReview, nbgl_tag_value::TagValue};
 
-use crate::tx::{TransferType, TxOutput};
+use crate::app_ui::unverified_address::{
+    ui_confirm_unverified_addresses, unverified_address_count,
+};
+use crate::consts::UNVERIFIED_ADDRESS_FIELD_VALUE;
+use crate::tx::{OutputAddressKind, TransferType, TxOutput};
 use crate::utils::ensure_heap_headroom;
 use alloc::boxed::Box;
 use core::fmt;
@@ -135,6 +139,11 @@ pub fn ui_display_tx(
         name_strs.push((
             try_format(format_args!("Output #{idx} amount"))?,
             try_format(format_args!("Output #{idx} address"))?,
+            if output.address_kind == OutputAddressKind::ShieldedReceiverOnly {
+                Some(try_format(format_args!("Output #{idx} warning"))?)
+            } else {
+                None
+            },
             output
                 .own_account
                 .map(|_| try_format(format_args!("Output #{idx} account")))
@@ -159,6 +168,7 @@ pub fn ui_display_tx(
         ));
     }
 
+    let unverified = unverified_address_count(outputs);
     let own_accounts = outputs
         .iter()
         .filter(|output| !output.is_change && output.own_account.is_some())
@@ -167,7 +177,7 @@ pub fn ui_display_tx(
     // Two per output, its account and memo, then fees, lock time and expiry.
     let mut my_fields = Vec::new();
     my_fields
-        .try_reserve_exact(2 * displayed + own_accounts + memos + 3)
+        .try_reserve_exact(2 * displayed + own_accounts + unverified + memos + 3)
         .map_err(|_| AppSW::NotEnoughMemorySpace)?;
 
     // Only display non-change outputs
@@ -181,11 +191,17 @@ pub fn ui_display_tx(
             value: value_strs[idx].0.as_str(),
         });
         if let (Some(label), Some(account)) =
-            (name_strs[idx].2.as_ref(), value_strs[idx].1.as_ref())
+            (name_strs[idx].3.as_ref(), value_strs[idx].1.as_ref())
         {
             my_fields.push(Field {
                 name: label.as_str(),
                 value: account.as_str(),
+            });
+        }
+        if let Some(label) = name_strs[idx].2.as_ref() {
+            my_fields.push(Field {
+                name: label.as_str(),
+                value: UNVERIFIED_ADDRESS_FIELD_VALUE,
             });
         }
         my_fields.push(Field {
@@ -193,7 +209,7 @@ pub fn ui_display_tx(
             value: output.address.as_str(),
         });
 
-        if let (Some(label), Some(memo)) = (name_strs[idx].3.as_ref(), output.memo.as_ref()) {
+        if let (Some(label), Some(memo)) = (name_strs[idx].4.as_ref(), output.memo.as_ref()) {
             my_fields.push(Field {
                 name: label.as_str(),
                 value: memo.value.as_str(),
@@ -228,5 +244,12 @@ pub fn ui_display_tx(
         .glyph(load_glyph());
 
     ensure_heap_headroom(review_build_heap(&my_fields))?;
+
+    // One warning for the whole transaction, after the heap checks so that a review too large to
+    // draw is refused before the user is asked anything.
+    if unverified > 0 && !ui_confirm_unverified_addresses(comm, unverified)? {
+        return Ok(false);
+    }
+
     Ok(review.show(comm, &my_fields))
 }

@@ -5,6 +5,7 @@ pub mod address;
 pub mod menu;
 pub mod own_account;
 pub mod sign;
+pub mod unverified_address;
 
 // Distinct testnet glyphs; `include_gif!` needs a literal path, hence a macro.
 macro_rules! variant_glyph {

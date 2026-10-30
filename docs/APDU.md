@@ -29,11 +29,11 @@ stated again with the command that returns it.
 | --- | --- | --- |
 | `0x6986` | `ConditionsOfUseNotSatisfied` | The request contradicts what the user approved — chiefly a change output whose account is not the one being spent. |
 | `0xB007` | `BadState` | The command has no meaning in the current phase: a continuation opened before the review, or any round resuming a finished transaction. |
-| `0x6A80` | `IncorrectData` | Malformed payload, or a derivation path outside the shape the command accepts — including a malformed output extension block, and a shielded output declared for an account it does not decrypt under or for the account being spent. |
+| `0x6A80` | `IncorrectData` | Malformed payload, or a derivation path outside the shape the command accepts — including a malformed output extension block or user address receivers, and a shielded output declared for an account it does not decrypt under or for the account being spent. |
 | `0x6A84` | `NotEnoughMemorySpace` | An allocation the device refused: retained memo text past its per-transaction budget, a shielded action's ciphertext buffer the heap cannot hold, an Orchard derivation past the per-run cap, more shielded outputs than the review may hold, outputs declared for more than four other accounts, or a transaction whose remaining parse or review the heap cannot hold. |
 | `0x6B00` | `WrongP1P2` | The P1/P2 combination has no meaning for this command. |
 | `0x6F03` | `RngFailure` | The hardware random number generator reported a failure. No signature is produced. |
-| `0x6985` | `Deny` | The user rejected the review. |
+| `0x6985` | `Deny` | The user rejected the review, or the warning shown before it when an output address cannot be checked against the one the user entered. |
 
 Under swap, refusals reach the host as `IncorrectData`: the Exchange app maps
 every application error code onto it, so the finer codes this app defines serve

@@ -52,6 +52,8 @@ from ragger.error import ExceptionRAPDU
 from ragger.navigator import NavigateWithScenario
 from ragger.navigator.navigation_scenario import NavigationScenarioData, UseCase
 
+from .unverified_address_consent import continue_past_unverified_address_if_shown
+
 from .own_account_consent import own_account_consent
 from .own_account_vectors import (
     IRONWOOD_ACCOUNT_1_EXTERNAL_NO_OVK,
@@ -325,6 +327,7 @@ def _approve_review(scenario_navigator: NavigateWithScenario) -> None:
     snapshots; only their number changes here, so pinning a snapshot set per action count would
     guard nothing these tests are about and would grow the reference set with every count added.
     """
+    continue_past_unverified_address_if_shown(scenario_navigator)
     scenario = NavigationScenarioData(
         scenario_navigator.device,
         scenario_navigator.backend,

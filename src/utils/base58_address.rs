@@ -35,6 +35,33 @@ const OUTPUT_SCRIPT_ADDRESS_OFFSET: usize = 3;
 // no leading `OP_DUP OP_HASH160` pair, only `OP_HASH160 <push>`.
 const P2SH_OUTPUT_SCRIPT_HASH_OFFSET: usize = 2;
 
+/// Hash a standard output script pays, with the kind of script that carries it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OutputScriptHash {
+    P2pkh([u8; P2PKH_HASH_LEN]),
+    P2sh([u8; P2PKH_HASH_LEN]),
+}
+
+/// Extract the 20-byte hash from a P2PKH or P2SH output script; any other script is refused.
+pub fn output_script_hash(script: &[u8]) -> Result<OutputScriptHash, AppSW> {
+    let (offset, is_p2sh) = if output_script_is_p2sh(script) {
+        (P2SH_OUTPUT_SCRIPT_HASH_OFFSET, true)
+    } else if !output_script_is_op_return(script) && output_script_is_regular(script) {
+        (OUTPUT_SCRIPT_ADDRESS_OFFSET, false)
+    } else {
+        return Err(AppSW::IncorrectData);
+    };
+    let hash: [u8; P2PKH_HASH_LEN] = script
+        .get(offset..offset + P2PKH_HASH_LEN)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(AppSW::IncorrectData)?;
+    Ok(if is_p2sh {
+        OutputScriptHash::P2sh(hash)
+    } else {
+        OutputScriptHash::P2pkh(hash)
+    })
+}
+
 pub trait ToBase58Address {
     fn from_p2pkh_payload(
         payload: &P2pkhPayload,
