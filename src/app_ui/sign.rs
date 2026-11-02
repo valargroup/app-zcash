@@ -27,7 +27,10 @@ use ledger_device_sdk::nbgl::{Field, NbglReview, nbgl_tag_value::TagValue};
 use crate::app_ui::unverified_address::{
     ui_confirm_unverified_addresses, unverified_address_count,
 };
-use crate::consts::UNVERIFIED_ADDRESS_FIELD_VALUE;
+use crate::consts::{
+    MAX_PCZT_SHIELDED_DISPLAYED_OUTPUTS_NUMBER, MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER,
+    UNVERIFIED_ADDRESS_FIELD_VALUE,
+};
 use crate::tx::{OutputAddressKind, TransferType, TxOutput};
 use crate::utils::ensure_heap_headroom;
 use alloc::boxed::Box;
@@ -54,6 +57,38 @@ pub(super) fn try_format(args: fmt::Arguments<'_>) -> Result<String, AppSW> {
         .map_err(|_| AppSW::NotEnoughMemorySpace)?;
     fmt::write(&mut text, args).map_err(|_| AppSW::TechnicalProblem)?;
     Ok(text)
+}
+
+/// Labels of the warning field, one per displayed output position. Static so that the field costs
+/// the review no allocation beyond the copies the SDK makes, which matters at the heap ceiling.
+const UNVERIFIED_FIELD_LABELS: [&str; 14] = [
+    "Output #1 warning",
+    "Output #2 warning",
+    "Output #3 warning",
+    "Output #4 warning",
+    "Output #5 warning",
+    "Output #6 warning",
+    "Output #7 warning",
+    "Output #8 warning",
+    "Output #9 warning",
+    "Output #10 warning",
+    "Output #11 warning",
+    "Output #12 warning",
+    "Output #13 warning",
+    "Output #14 warning",
+];
+const _: () = assert!(
+    UNVERIFIED_FIELD_LABELS.len()
+        == MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER + MAX_PCZT_SHIELDED_DISPLAYED_OUTPUTS_NUMBER
+);
+
+/// Warning label of the output displayed at 1-based `position`.
+fn unverified_field_label(position: usize) -> Result<&'static str, AppSW> {
+    position
+        .checked_sub(1)
+        .and_then(|index| UNVERIFIED_FIELD_LABELS.get(index))
+        .copied()
+        .ok_or(AppSW::TechnicalProblem)
 }
 
 fn format_zec_amount(amount: u64) -> Result<String, AppSW> {
@@ -139,11 +174,6 @@ pub fn ui_display_tx(
         name_strs.push((
             try_format(format_args!("Output #{idx} amount"))?,
             try_format(format_args!("Output #{idx} address"))?,
-            if output.address_kind == OutputAddressKind::ShieldedReceiverOnly {
-                Some(try_format(format_args!("Output #{idx} warning"))?)
-            } else {
-                None
-            },
             output
                 .own_account
                 .map(|_| try_format(format_args!("Output #{idx} account")))
@@ -191,16 +221,16 @@ pub fn ui_display_tx(
             value: value_strs[idx].0.as_str(),
         });
         if let (Some(label), Some(account)) =
-            (name_strs[idx].3.as_ref(), value_strs[idx].1.as_ref())
+            (name_strs[idx].2.as_ref(), value_strs[idx].1.as_ref())
         {
             my_fields.push(Field {
                 name: label.as_str(),
                 value: account.as_str(),
             });
         }
-        if let Some(label) = name_strs[idx].2.as_ref() {
+        if output.address_kind == OutputAddressKind::ShieldedReceiverOnly {
             my_fields.push(Field {
-                name: label.as_str(),
+                name: unverified_field_label(idx + 1)?,
                 value: UNVERIFIED_ADDRESS_FIELD_VALUE,
             });
         }
@@ -209,7 +239,7 @@ pub fn ui_display_tx(
             value: output.address.as_str(),
         });
 
-        if let (Some(label), Some(memo)) = (name_strs[idx].4.as_ref(), output.memo.as_ref()) {
+        if let (Some(label), Some(memo)) = (name_strs[idx].3.as_ref(), output.memo.as_ref()) {
             my_fields.push(Field {
                 name: label.as_str(),
                 value: memo.value.as_str(),

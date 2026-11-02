@@ -846,9 +846,14 @@ def test_pczt_review_too_large_for_the_heap_refuses_before_it_is_shown(backend):
 _SHIELD_INTO_FOUR_NOTES_INPUTS = 24
 
 
+# A recipient whose address the device cannot check adds a warning field to the review, which takes
+# this shape one input below the shipped maximum.
+_RECIPIENT_AND_FIVE_NOTES_INPUTS = _SHIPPED_MAX_TRANSPARENT_INPUTS - 1
+
+
 @pytest.mark.parametrize(
     ("change_notes", "with_recipient", "inputs"),
-    [(5, True, _SHIPPED_MAX_TRANSPARENT_INPUTS), (4, False, _SHIELD_INTO_FOUR_NOTES_INPUTS)],
+    [(5, True, _RECIPIENT_AND_FIVE_NOTES_INPUTS), (4, False, _SHIELD_INTO_FOUR_NOTES_INPUTS)],
     ids=["recipient_and_five_change_notes", "shield_into_four_notes"],
 )
 def test_pczt_split_change_beside_transparent_inputs_signs(
