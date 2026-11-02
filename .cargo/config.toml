@@ -3,6 +3,8 @@ runner = "speculos -m apex_p"
 
 [build]
 target = "apex_p"
+# Panic locations (file, line, column) cost about 23 kB of flash, which the nanox build cannot spare.
+rustflags = ["-Zlocation-detail=none"]
 
 [profile.release]
 opt-level = 'z'
