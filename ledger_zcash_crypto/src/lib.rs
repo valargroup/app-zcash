@@ -6,6 +6,7 @@
 
 extern crate alloc;
 
+pub mod blake2b;
 mod bytes;
 mod hashtocurve;
 mod montgomery;

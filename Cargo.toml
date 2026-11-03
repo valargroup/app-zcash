@@ -25,6 +25,8 @@ zcash_protocol = { version = "=0.11.0", default-features = false }
 zcash_encoding = { version = "0.5", default-features = false }
 zcash_transparent = { version = "=0.11.0", default-features = false }
 zcash_address = { version = "=0.14.0", default-features = false }
+# Not called directly: the `ledger` feature moves zcash_address's F4Jumble onto the SDK BLAKE2b.
+f4jumble = { version = "=0.1.2", default-features = false, features = ["alloc", "ledger"] }
 
 orchard = { path = "./vendor/orchard", default-features = false, features = ["ledger"] }
 num_enum = { version = "0.7.5", default-features = false }
@@ -46,6 +48,8 @@ spin = { path = "./vendor/spin" }
 portable-atomic = { git = "https://github.com/taiki-e/portable-atomic.git", tag = "v1.12.0" }
 # Pulled by orchard and redjubjub
 reddsa = { path = "./vendor/reddsa" }
+# Pulled by zcash_address
+f4jumble = { path = "./vendor/f4jumble" }
 
 [build-dependencies]
 image = "0.25.7"
