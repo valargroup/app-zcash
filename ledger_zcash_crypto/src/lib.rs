@@ -8,6 +8,7 @@ extern crate alloc;
 
 pub mod blake2b;
 mod bytes;
+pub mod ff1;
 mod hashtocurve;
 mod montgomery;
 pub mod orchard;
