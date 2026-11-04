@@ -10,8 +10,9 @@
 - Move `zcash_primitives`, `zcash_protocol`, `zcash_transparent` and `zcash_address` from their
   pre-releases to their final releases
 - Update `ctutils` to fix RUSTSEC-2026-0385 (non-constant-time mask generation)
-- Shrink the binary by about 70 kB: F4Jumble hashes with the SDK BLAKE2b, Orchard diversifiers
-  are derived with the SDK AES, and parser error details are kept in debug builds only
+- Shrink the binary by about 90 kB: F4Jumble hashes with the SDK BLAKE2b, Orchard diversifiers
+  are derived with the SDK AES, parser error details are kept in debug builds only, and release
+  builds use a single codegen unit
 
 ## 3.10.0
 
