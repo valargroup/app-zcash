@@ -106,9 +106,9 @@ pub const UA_MAX_TRANSPORTED_RECEIVERS: usize = 2;
 pub const USER_ADDRESS_ENCODE_HEAP_HEADROOM: usize = 1024;
 
 // Warning shown once before the review when an output's address cannot be matched to the one the
-// user entered. The wording is a placeholder until Product sets the final text.
+// user entered.
 pub const UNVERIFIED_ADDRESS_TITLE: &str = "Address cannot be checked";
-pub const UNVERIFIED_ADDRESS_DESCRIPTION: &str = "The address shown cannot be matched to the one you entered in your wallet. Only continue if you can check it another way.";
+pub const UNVERIFIED_ADDRESS_DESCRIPTION: &str = "This address format can't be displayed on your device. Only continue if you can check it another way.";
 pub const UNVERIFIED_ADDRESS_ACCEPT: &str = "Continue";
 pub const UNVERIFIED_ADDRESS_REJECT: &str = "Reject transaction";
 // Field value shown beside an output address that cannot be matched to the one the user entered.
