@@ -80,7 +80,8 @@ packet with `IncorrectData`, ending the PCZT session:
   is refused.
 - The bounds above are each within what the device holds, but not all at once:
   shielding into four notes, for instance, fits beside a couple of dozen
-  transparent inputs but not beside 32. A
+  transparent inputs but not beside 32, and one recipient whose address cannot be
+  checked, beside five change notes, fits beside 31 transparent inputs. A
   payload combining them past what the heap can hold is refused with
   `NotEnoughMemorySpace` — at a shielded action count packet when the remaining
   actions would not fit, or before the review when its screens would not. Before
@@ -326,6 +327,11 @@ address cannot be checked against the one entered, and one warning screen preced
 the review whenever at least one displayed shielded output lacks the tag. Rejecting
 the warning refuses the transaction with `Deny`. The warning is not shown for an
 output to another account of the seed, nor under swap.
+
+The device cannot check what the user entered, only that the address it shows
+pays the output. A tag with an empty value therefore shows the same Orchard-only
+address as no tag, without the warning: the warning tells the user that a host
+sent no user address, not that the one it sent is what the user typed.
 
 ### Transfers to another account of the seed
 

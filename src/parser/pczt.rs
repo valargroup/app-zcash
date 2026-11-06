@@ -430,8 +430,9 @@ fn parse_output_extensions(
 
         match tag {
             PCZT_OUTPUT_EXTENSION_ACCOUNT => {
+                // A transparent output accepts only the user address tag.
                 if kind != OutputKind::Shielded {
-                    return Err(refused_user_address());
+                    return Err(ParserError::from_str("Unknown PCZT output extension"));
                 }
                 if len != OUTPUT_EXTENSION_ACCOUNT_LEN {
                     return Err(ParserError::from_str(
@@ -1859,6 +1860,36 @@ mod tests {
             )
             .map_err(|_| ())?;
             if rebuilt.as_str() != VECTOR_ADDRESS {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
+
+    // The vector's receivers with its P2PKH hash taken as a P2SH one, encoded by `zcash_address`.
+    const VECTOR_ADDRESS_WITH_P2SH: &str = "u1ctv3kl3zvdekkau0surr0lzyvc6uq9pczvadgcv5a7ahlcfx8cnshcervrs5m5nnm87knrxq5yglfrrfcyyzjn62vcz3ttqtfq74xazsxjnxl3qk84a6hljj73plt8qpfa6p5mnavf90kk896mpevut60lvdr6p8crgumu5y3nafu8l2mdr39al5ejv665afezpu6cmgnz8pxr8x9e2";
+
+    #[test_case]
+    const USER_ADDRESS_REBUILDS_THE_VECTOR_WITH_P2SH_PAID: TestType = TestType {
+        modname: module_path!(),
+        name: "user_address_rebuilds_the_vector_with_p2sh_paid",
+        f: || {
+            let value = items_bytes(&[
+                (UA_TYPECODE_SAPLING, &VECTOR_SAPLING),
+                (UA_TYPECODE_ORCHARD, &VECTOR_ORCHARD),
+            ]);
+            let Some(receivers) =
+                user_address(OutputKind::Transparent, &user_address_block(&value))?
+            else {
+                return Err(());
+            };
+            let rebuilt = user_unified_address(
+                &receivers,
+                UserReceiver::P2sh(VECTOR_P2PKH),
+                NetworkType::Main,
+            )
+            .map_err(|_| ())?;
+            if rebuilt.as_str() != VECTOR_ADDRESS_WITH_P2SH {
                 return Err(());
             }
             Ok(())

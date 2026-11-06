@@ -638,7 +638,8 @@ impl PcztParser {
         );
 
         if derivation_count == 0 {
-            // What follows an empty derivation is the extension block, and nothing else.
+            // What follows an empty derivation is the extension block, and nothing else. Change is
+            // recognised only by its own derivation, so a user address never reaches a change output.
             self.transparent_output_user_address =
                 parse_output_extensions(reader, OutputKind::Transparent)?.user_address;
 
@@ -755,13 +756,7 @@ impl PcztParser {
                     .outputs
                     .try_reserve(1)
                     .map_err(|_| ParserError::from_sw(AppSW::NotEnoughMemorySpace))?;
-                let user_address = self.transparent_output_user_address.as_ref();
-                // Change is hidden from the review, so an address declared for it would never be
-                // shown.
-                if is_change && user_address.is_some() {
-                    return Err(refused_user_address());
-                }
-                let (address, address_kind) = match user_address {
+                let (address, address_kind) = match self.transparent_output_user_address.as_ref() {
                     Some(receivers) => {
                         let paid = match ok!(output_script_hash(&self.script_bytes)) {
                             OutputScriptHash::P2pkh(hash) => UserReceiver::P2pkh(hash),
