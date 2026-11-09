@@ -1034,10 +1034,9 @@ dependencies = [
 [[package]]
 name = "f4jumble"
 version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cae5503f6dc8629246d7e9b3450d3712e5be20f2ed7f9fb6b67212a4f315adc"
 dependencies = [
  "blake2b_simd",
+ "ledger_zcash_crypto",
 ]
 
 [[package]]
@@ -3510,6 +3509,7 @@ dependencies = [
  "arrayvec",
  "bs58",
  "corez",
+ "f4jumble",
  "image 0.25.9",
  "ledger_device_sdk",
  "ledger_zcash_crypto",

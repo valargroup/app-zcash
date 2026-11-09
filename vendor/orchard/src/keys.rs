@@ -811,6 +811,16 @@ impl DiversifierKey {
         Diversifier(enc.to_bytes_le().try_into().unwrap())
     }
 
+    /// Ledger-SDK equivalent of [`Self::get`].
+    #[cfg(feature = "ledger")]
+    pub fn get_ledger(
+        &self,
+        j: impl Into<DiversifierIndex>,
+    ) -> Result<Diversifier, ledger_zcash_crypto::Error> {
+        ledger_zcash_crypto::ff1::ff1_aes256_encrypt_88(&self.0, j.into().as_bytes())
+            .map(Diversifier)
+    }
+
     /// Returns the diversifier index obtained by decrypting the diversifier.
     pub fn diversifier_index(&self, d: &Diversifier) -> DiversifierIndex {
         let ff = FF1::<Aes256>::new(&self.0, 2).expect("valid radix");
@@ -1033,7 +1043,7 @@ impl IncomingViewingKey {
         &self,
         j: impl Into<DiversifierIndex>,
     ) -> Result<Address, ledger_zcash_crypto::Error> {
-        let d = self.dk.get(j);
+        let d = self.dk.get_ledger(j)?;
         self.ivk.address_ledger(d)
     }
 

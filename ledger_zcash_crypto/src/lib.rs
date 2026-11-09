@@ -6,9 +6,10 @@
 
 extern crate alloc;
 
+pub mod blake2b;
 mod bytes;
+pub mod ff1;
 mod hashtocurve;
-mod montgomery;
 pub mod orchard;
 mod points;
 mod poseidon;
@@ -33,7 +34,6 @@ use ledger_device_sdk::{
     },
     log::debug,
 };
-use montgomery::{PALLAS_BYTES, byte_to_fp, byte_to_fq, repr_to_montgomery_u64x4};
 use pasta_curves::pallas;
 use points::Basepoint;
 use zeroize::Zeroizing;
@@ -41,6 +41,7 @@ use zeroize::Zeroizing;
 // Orchard key material is derived via PrfExpand with the fixed
 // "Zcash_ExpandSeed" personalization.
 const PRF_EXPAND_PERSONALIZATION: [u8; 16] = *b"Zcash_ExpandSeed";
+const PALLAS_BYTES: usize = 32;
 const ORCHARD_COMMIT_IVK_PERSONALIZATION: &str = "z.cash:Orchard-CommitIvk";
 const L_ORCHARD_BASE: usize = 255;
 const ORCHARD_COMMIT_IVK_MESSAGE_BITS: usize = 2 * L_ORCHARD_BASE;
@@ -384,28 +385,20 @@ fn repr_to_truncated_le_bits<const N: usize>(repr: &[u8; 32]) -> [bool; N] {
     bits
 }
 
-/// Ledger-SDK equivalent of `pallas::Scalar::from_repr(repr)`.
+/// `pallas::Scalar::from_repr(repr)` with this crate's error.
 ///
 /// Accepts only canonical little-endian encodings strictly smaller than the
 /// Pallas scalar-field modulus.
 pub fn pallas_scalar_from_repr(repr: [u8; 32]) -> Result<pallas::Scalar, Error> {
-    Ok(byte_to_fq(&repr_to_montgomery_u64x4(
-        &repr,
-        CurveDomainParam::Order,
-        Error::MalformedPallasScalar,
-    )?))
+    Option::from(pallas::Scalar::from_repr(repr)).ok_or(Error::MalformedPallasScalar)
 }
 
-/// Ledger-SDK equivalent of `pallas::Base::from_repr(repr)`.
+/// `pallas::Base::from_repr(repr)` with this crate's error.
 ///
 /// Accepts only canonical little-endian encodings strictly smaller than the
 /// Pallas base-field modulus.
 pub fn pallas_base_from_repr(repr: [u8; 32]) -> Result<pallas::Base, Error> {
-    Ok(byte_to_fp(&repr_to_montgomery_u64x4(
-        &repr,
-        CurveDomainParam::Field,
-        Error::MalformedPallasBase,
-    )?))
+    Option::from(pallas::Base::from_repr(repr)).ok_or(Error::MalformedPallasBase)
 }
 
 /// Computes `PrfExpand::ORCHARD_ASK.with(sk)`.
@@ -631,4 +624,97 @@ fn sample_main() {
 #[panic_handler]
 fn test_panic_handler(info: &core::panic::PanicInfo) -> ! {
     ledger_device_sdk::testing::test_panic(info)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ledger_device_sdk::testing::TestType;
+
+    const BASE_MODULUS_LE: [u64; 4] = [
+        0x992d30ed00000001,
+        0x224698fc094cf91b,
+        0x0000000000000000,
+        0x4000000000000000,
+    ];
+    const SCALAR_MODULUS_LE: [u64; 4] = [
+        0x8c46eb2100000001,
+        0x224698fc0994a8dd,
+        0x0000000000000000,
+        0x4000000000000000,
+    ];
+
+    fn limbs_to_le_bytes(limbs: [u64; 4]) -> [u8; 32] {
+        let mut bytes = [0u8; 32];
+        for (chunk, limb) in bytes.chunks_exact_mut(8).zip(limbs) {
+            chunk.copy_from_slice(&limb.to_le_bytes());
+        }
+        bytes
+    }
+
+    fn small_repr(value: u8) -> [u8; 32] {
+        let mut repr = [0u8; 32];
+        repr[0] = value;
+        repr
+    }
+
+    /// Both conversions keep the value: a small integer decodes to the field element built from
+    /// it, and encodes back to the same bytes.
+    #[test_case]
+    const FROM_REPR_KEEPS_THE_VALUE: TestType = TestType {
+        modname: module_path!(),
+        name: "pallas_from_repr_keeps_the_value",
+        f: || {
+            let base = pallas_base_from_repr(small_repr(42)).map_err(|_| ())?;
+            let scalar = pallas_scalar_from_repr(small_repr(42)).map_err(|_| ())?;
+            if base != pallas::Base::from(42u64) || base.to_repr() != small_repr(42) {
+                return Err(());
+            }
+            if scalar != pallas::Scalar::from(42u64) || scalar.to_repr() != small_repr(42) {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
+
+    /// The largest canonical encoding, modulus - 1, is accepted in both fields.
+    #[test_case]
+    const FROM_REPR_ACCEPTS_MODULUS_MINUS_ONE: TestType = TestType {
+        modname: module_path!(),
+        name: "pallas_from_repr_accepts_modulus_minus_one",
+        f: || {
+            let mut base_max = limbs_to_le_bytes(BASE_MODULUS_LE);
+            base_max[0] -= 1;
+            let mut scalar_max = limbs_to_le_bytes(SCALAR_MODULUS_LE);
+            scalar_max[0] -= 1;
+            if pallas_base_from_repr(base_max).map_err(|_| ())? != -pallas::Base::ONE {
+                return Err(());
+            }
+            if pallas_scalar_from_repr(scalar_max).map_err(|_| ())? != -pallas::Scalar::ONE {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
+
+    /// Non-canonical encodings are refused with the field's own error: the modulus itself, and
+    /// the largest 256-bit value.
+    #[test_case]
+    const FROM_REPR_REJECTS_NON_CANONICAL: TestType = TestType {
+        modname: module_path!(),
+        name: "pallas_from_repr_rejects_non_canonical",
+        f: || {
+            for repr in [limbs_to_le_bytes(BASE_MODULUS_LE), [0xff; 32]] {
+                if pallas_base_from_repr(repr) != Err(Error::MalformedPallasBase) {
+                    return Err(());
+                }
+            }
+            for repr in [limbs_to_le_bytes(SCALAR_MODULUS_LE), [0xff; 32]] {
+                if pallas_scalar_from_repr(repr) != Err(Error::MalformedPallasScalar) {
+                    return Err(());
+                }
+            }
+            Ok(())
+        },
+    };
 }

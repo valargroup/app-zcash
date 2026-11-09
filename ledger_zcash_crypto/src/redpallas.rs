@@ -16,12 +16,7 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::points::Basepoint;
 
-use crate::{
-    bytes::reverse_copy,
-    montgomery::{
-        byte_to_fp, montgomery_reduce_u64x8, mul_u64x4, pallas_montgomery_params, repr_to_u64x4,
-    },
-};
+use crate::bytes::reverse_copy;
 
 const REDPALLAS_HSTAR_PERSONALIZATION: [u8; 16] = *b"Zcash_RedPallasH";
 
@@ -515,16 +510,10 @@ pub(crate) fn point_from_sdk_point(point: &EcPoint) -> Result<pallas::Point, Err
     reverse_copy(&mut y_le, &y_be);
 
     Ok(projective_point(
-        base_from_canonical_repr_unchecked(x_le),
-        base_from_canonical_repr_unchecked(y_le),
-        base_from_canonical_repr_unchecked(one_bytes()),
+        base_from_sdk_coordinate(x_le)?,
+        base_from_sdk_coordinate(y_le)?,
+        <pallas::Base as ff::Field>::ONE,
     ))
-}
-
-fn one_bytes() -> [u8; 32] {
-    let mut bytes = [0u8; 32];
-    bytes[0] = 1;
-    bytes
 }
 
 #[repr(C)]
@@ -554,12 +543,9 @@ pub(crate) fn projective_point(x: pallas::Base, y: pallas::Base, z: pallas::Base
     unsafe { core::mem::transmute(ProjectivePointLayout { x, y, z }) }
 }
 
-fn base_from_canonical_repr_unchecked(repr: [u8; 32]) -> pallas::Base {
-    let repr_u64x4 = repr_to_u64x4(&repr);
-    let (modulus, r2, inv) = pallas_montgomery_params(CurveDomainParam::Field);
-    let wide = mul_u64x4(&repr_u64x4, &r2);
-    let mont = montgomery_reduce_u64x8(wide, modulus, inv);
-    byte_to_fp(&mont)
+fn base_from_sdk_coordinate(repr: [u8; 32]) -> Result<pallas::Base, Error> {
+    Option::from(<pallas::Base as ff::PrimeField>::from_repr(repr))
+        .ok_or(Error::MalformedVerificationKey)
 }
 
 fn encode_pallas_point_bytes(x_be: &[u8; 32], sign: u32) -> [u8; 32] {
