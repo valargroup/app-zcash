@@ -80,7 +80,8 @@ packet with `IncorrectData`, ending the PCZT session:
   is refused.
 - The bounds above are each within what the device holds, but not all at once:
   shielding into four notes, for instance, fits beside a couple of dozen
-  transparent inputs but not beside 32. A
+  transparent inputs but not beside 32, and one recipient whose address cannot be
+  checked, beside five change notes, fits beside 31 transparent inputs. A
   payload combining them past what the heap can hold is refused with
   `NotEnoughMemorySpace` — at a shielded action count packet when the remaining
   actions would not fit, or before the review when its screens would not. Before
@@ -177,9 +178,21 @@ Packet sequence:
      - if present, compressed public key `[u8; 33]`
      - if present, seed fingerprint `[u8; 32]`
      - if present, derivation path as `Bip32Path`
+     - when the count is `0`, an optional extension block — see "Transparent
+       output extension block" below
 
 Accepted `script_pubkey` forms are P2PKH and P2SH. OP_RETURN and any other
 form are refused.
+
+### Transparent output extension block
+
+When the `bip32_derivation` count is `0`, the packet may continue with an
+extension block in the same `tag u8 · len u8 · value[len]` format as the shielded
+one. Only tag `0x02` (user address receivers, below) is accepted, with the
+receivers allowed for a transparent output. The block is accepted from app
+version 3.11.0. After a derivation (a change output) nothing may follow the
+derivation: trailing bytes are refused, as an app that predates the block
+refuses them. A packet without the block is unchanged.
 
 ## PCZT_ORCHARD_ACTION
 
@@ -261,17 +274,64 @@ from app version 3.10.0: a host sends it only to that version or a later one.
 
 | Tag | `len` | Value |
 | --- | --- | --- |
-| `0x01` | `4` | Destination account: the ZIP 32 account index the output pays, `u32` little-endian, from `0` to `100`. |
+| `0x01` | `4` | Destination account: the ZIP 32 account index the output pays, `u32` little-endian, from `0` to `100`. Shielded outputs only. |
+| `0x02` | `0` to `88` | User address receivers: the receivers of the unified address the user entered, other than the one the output pays. Both output kinds; see "User address receivers". |
 
 The block follows `rcv` in an Orchard packet. In an Ironwood packet it follows
 the `notePlaintextVersion` byte, which is then mandatory: the version byte is
 what keeps the two optional parts apart, so a 117-byte packet, or an extension
 sent without the version byte, is refused.
 
+Tags `0x01` and `0x02` are mutually exclusive on one output. Tag `0x02` is
+accepted from app version 3.11.0.
+
 Refused with `IncorrectData`, ending the PCZT session: an unknown tag, a tag
 repeated within one block, a `len` other than the one its tag requires, a value
 cut short by the end of the packet, and an account index with the hardened bit
 set or above `100`, the highest account the app accepts for a change output too.
+
+### User address receivers
+
+Tag `0x02` lets the user compare the whole unified address they entered with what
+the device shows. Its value is a sequence of items `typecode u8 · receiver[n]`,
+where `n` is fixed by the typecode: P2PKH `0x00` (20 bytes), P2SH `0x01` (20),
+Sapling `0x02` (43), Orchard `0x03` (43). Items are in strictly ascending
+typecode order. The host sends the receivers other than the one the output pays;
+the device inserts the paid receiver itself, rebuilds the unified address
+(ZIP 316 Revision 0, human-readable part `u` on mainnet and `utest` on testnet,
+chosen by the app build) and shows it.
+
+- Shielded output (Orchard or Ironwood): P2PKH, P2SH and Sapling are allowed.
+  The paid receiver is the Orchard receiver the note decrypts to, so an Orchard
+  item is refused. An empty value means the user entered an Orchard-only address.
+- Transparent output: Sapling and Orchard are allowed. The paid receiver is the
+  P2PKH or P2SH hash of the output's `script_pubkey`, so a transparent item is
+  refused, and the value must not be empty.
+
+Refused with `IncorrectData`: an unknown typecode or one not allowed for the
+output kind, items out of order or repeated, P2PKH and P2SH together, an item cut
+short, the tag repeated, the tag on a change output or a dummy output, and the tag
+together with tag `0x01`.
+
+The rebuilt address is shown in full (about 213 characters with three receivers),
+never shortened. The receivers other than the paid one are not verified by the
+device: the host chooses them, so the user has to compare the whole address, not
+its first and last characters.
+
+Without the tag, a transparent output shows its t-address as before: when the user
+entered a unified address, that t-address is visibly not what they entered and
+they should reject the transaction. A shielded output without the tag shows the
+Orchard receiver as an Orchard-only address under the usual field name
+`Output #n address`, preceded by a field `Output #n warning` stating that the
+address cannot be checked against the one entered, and one warning screen precedes
+the review whenever at least one displayed shielded output lacks the tag. Rejecting
+the warning refuses the transaction with `Deny`. The warning is not shown for an
+output to another account of the seed, nor under swap.
+
+The device cannot check what the user entered, only that the address it shows
+pays the output. A tag with an empty value therefore shows the same Orchard-only
+address as no tag, without the warning: the warning tells the user that a host
+sent no user address, not that the one it sent is what the user typed.
 
 ### Transfers to another account of the seed
 

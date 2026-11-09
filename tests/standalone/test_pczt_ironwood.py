@@ -21,15 +21,15 @@ from application_client.zcash_command_sender import (
     InsType,
     ZcashCommandSender,
 )
+from application_client.zcash_response_unpacker import unpack_get_public_key_response
 from application_client.zcash_transaction import split_tx_v5_for_hash_input
 from application_client.zcash_utils import ripemd160, write_varint
-from application_client.zcash_response_unpacker import unpack_get_public_key_response
 from application_client.zcash_verify_sign import check_orchard_spendauth_signature_validity
 from ecdsa import SECP256k1, VerifyingKey
 from ecdsa.keys import BadSignatureError
 from ecdsa.util import sigdecode_der
 from ragger.error import ExceptionRAPDU
-from ragger.navigator import NavInsID, NavigateWithScenario
+from ragger.navigator import NavigateWithScenario, NavInsID
 from ragger.navigator.navigation_scenario import NavigationScenarioData, UseCase
 
 from .own_account_consent import own_account_consent
@@ -43,6 +43,10 @@ from .own_account_vectors import (
     IRONWOOD_ACCOUNT_1_MEMO,
     MALFORMED_OUTPUT_EXTENSIONS,
     own_account_ironwood_action,
+)
+from .unverified_address_consent import (
+    confirm_unverified_address_if_shown,
+    continue_past_unverified_address_if_shown,
 )
 
 # NU6.3 (Ironwood) network identifiers
@@ -539,7 +543,10 @@ def _valid_orchard_bundle(anchor: bytes = _ORCHARD_ANCHOR_A) -> PcztOrchardBundl
 def _review_approve(
     scenario_navigator: NavigateWithScenario,
     snapshot_test_name: str,
+    warning_answered: bool = False,
 ) -> None:
+    if not warning_answered:
+        confirm_unverified_address_if_shown(scenario_navigator, snapshot_test_name)
     scenario = NavigationScenarioData(
         scenario_navigator.device,
         scenario_navigator.backend,
@@ -1927,6 +1934,7 @@ def test_pczt_ironwood_change_in_another_account_yields_no_signature(
     ):
         # Walked without comparing screens: the assertion is that no signature leaves the device,
         # and test_pczt_ironwood_display_shield already pins this review's shape against goldens.
+        continue_past_unverified_address_if_shown(scenario_navigator)
         scenario = NavigationScenarioData(
             scenario_navigator.device,
             scenario_navigator.backend,
@@ -2237,6 +2245,7 @@ def _split_change_bundle(change_notes: int, with_recipient: bool = True) -> Pczt
 
 
 def _walk_review(scenario_navigator: NavigateWithScenario, approve: bool) -> None:
+    continue_past_unverified_address_if_shown(scenario_navigator)
     scenario = NavigationScenarioData(
         scenario_navigator.device,
         scenario_navigator.backend,

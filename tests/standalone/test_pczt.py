@@ -52,6 +52,10 @@ from .test_pczt_ironwood import (
     _valid_orchard_action,
     _valid_orchard_bundle,
 )
+from .unverified_address_consent import (
+    confirm_unverified_address_if_shown,
+    continue_past_unverified_address_if_shown,
+)
 
 # Mirrors MAX_PCZT_SCRIPT_SIZE in src/consts.rs, itself the host's single-byte CompactSize limit.
 _MAX_PCZT_SCRIPT_SIZE = 252
@@ -103,7 +107,14 @@ def _review_approve(
     snapshot_test_name: str,
     *,
     compare: bool = True,
+    warning_answered: bool = False,
 ) -> None:
+    if warning_answered:
+        pass
+    elif compare:
+        confirm_unverified_address_if_shown(scenario_navigator, snapshot_test_name)
+    else:
+        continue_past_unverified_address_if_shown(scenario_navigator)
     scenario = NavigationScenarioData(
         scenario_navigator.device,
         scenario_navigator.backend,
@@ -2084,6 +2095,7 @@ def test_pczt_orchard_change_split_across_notes_signs(
         transparent_outputs=[],
         orchard_bundle=bundle,
     ):
+        continue_past_unverified_address_if_shown(scenario_navigator)
         scenario = NavigationScenarioData(
             scenario_navigator.device,
             scenario_navigator.backend,
@@ -2345,6 +2357,7 @@ def test_pczt_hidden_shielded_change_in_another_account_yields_no_signature(
         # device, and the review it walks past is the same shape the transparent-to-Orchard tests
         # already pin against golden snapshots. A snapshot set of its own, on five devices, would
         # guard nothing this test is about.
+        continue_past_unverified_address_if_shown(scenario_navigator)
         scenario = NavigationScenarioData(
             scenario_navigator.device,
             scenario_navigator.backend,

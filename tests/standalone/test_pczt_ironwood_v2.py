@@ -35,6 +35,8 @@ from ragger.error import ExceptionRAPDU
 from ragger.navigator import NavigateWithScenario
 from ragger.navigator.navigation_scenario import NavigationScenarioData, UseCase
 
+from .unverified_address_consent import continue_past_unverified_address_if_shown
+
 # ---------------------------------------------------------------------------
 # Network identifiers for NU6.3 (Ironwood) — V6 transaction
 # ---------------------------------------------------------------------------
@@ -161,6 +163,7 @@ def _review_approve(
     scenario_navigator: NavigateWithScenario,
     snapshot_test_name: str,
 ) -> None:
+    continue_past_unverified_address_if_shown(scenario_navigator)
     scenario = NavigationScenarioData(
         scenario_navigator.device,
         scenario_navigator.backend,

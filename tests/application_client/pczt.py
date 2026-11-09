@@ -1,3 +1,4 @@
+import struct
 from dataclasses import dataclass
 
 from application_client.zcash_utils import read_compactsize, write_varint
@@ -47,6 +48,8 @@ class PcztTransparentOutput:
     script_pubkey: bytes
     signing_path: str | None = None
     bip32_derivation_pubkey: bytes | None = None
+    # Extension block that follows an empty bip32_derivation; sent after a derivation only to prove it is refused.
+    output_extensions: bytes = b""
 
 
 @dataclass
@@ -341,3 +344,17 @@ def declared_output_account(extensions: bytes) -> int | None:
     if len(extensions) < 6 or extensions[0] != PCZT_OUTPUT_EXTENSION_ACCOUNT or extensions[1] != 4:
         return None
     return int.from_bytes(extensions[2:6], byteorder="little")
+
+
+PCZT_OUTPUT_EXTENSION_USER_ADDRESS: int = 0x02
+
+UA_TYPECODE_P2PKH: int = 0x00
+UA_TYPECODE_P2SH: int = 0x01
+UA_TYPECODE_SAPLING: int = 0x02
+UA_TYPECODE_ORCHARD: int = 0x03
+
+
+def user_address_extension(receivers: list[tuple[int, bytes]], tag: int = PCZT_OUTPUT_EXTENSION_USER_ADDRESS) -> bytes:
+    """Output-metadata extension carrying the receivers of the user's unified address other than the paid one."""
+    value = b"".join(struct.pack("B", typecode) + receiver for typecode, receiver in receivers)
+    return struct.pack("BB", tag, len(value)) + value

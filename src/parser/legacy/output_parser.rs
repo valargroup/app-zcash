@@ -217,6 +217,7 @@ impl LegacyOutputParser {
                                 memo: None,
                                 pool: TxPool::Transparent,
                                 own_account: None,
+                                address_kind: crate::tx::OutputAddressKind::Transparent,
                             });
 
                             if is_change {

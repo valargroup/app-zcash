@@ -107,6 +107,24 @@ pub enum TxPool {
     Orchard,
 }
 
+/// How the address shown for an output relates to what the user entered in their wallet.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OutputAddressKind {
+    /// A t-address derived from the output script. There is no user address to match, and the
+    /// review shows it as it always has.
+    #[default]
+    Transparent,
+    /// A unified address rebuilt on the device from the receivers the host sent plus the receiver
+    /// the output pays. The paid receiver is the one bound to the transaction.
+    UserEntered,
+    /// The Orchard receiver re-encoded alone, because the host sent no receivers. The user cannot
+    /// match it to the address they entered, so the review warns before showing it.
+    ShieldedReceiverOnly,
+    /// An address of one of the user's own seed accounts, proven by decryption. There is nothing
+    /// to match.
+    Owned,
+}
+
 #[derive(Default)]
 pub struct TxOutput {
     pub amount: u64,
@@ -116,6 +134,7 @@ pub struct TxOutput {
     pub pool: TxPool,
     /// Seed account (ZIP 32) this output pays, proven by decryption; shown instead of an address.
     pub own_account: Option<u32>,
+    pub address_kind: OutputAddressKind,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
