@@ -133,6 +133,8 @@ Zcash deviations:
 - One signature is released per transparent input of the reviewed transaction. A `0x48` that
   asks for a signature when the transaction has no transparent input, or after each input has
   been signed, is refused with `ConditionsOfUseNotSatisfied` (`0x6986`).
+- The outputs sent with `0x4A` start with their CompactSize count, which must be between 1 and
+  8; any other count is refused with `IncorrectData` (`0x6A80`).
 - **The review runs on the first `HASH_SIGN`, not at the end of `HASH_INPUT_FINALIZE_FULL`.**
   `locktime` and `expiry_height` only reach the device with the eleven-byte header that
   `HASH_SIGN` carries, so reviewing earlier would ask the user to approve a transaction whose
