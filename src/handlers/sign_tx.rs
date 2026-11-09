@@ -297,6 +297,13 @@ pub fn handler_hash_sign<'a>(
         return Err(AppSW::ConditionsOfUseNotSatisfied);
     }
 
+    // The review authorizes one signature per transparent input of the transaction: none when it
+    // has no transparent input, and none once each input has been signed.
+    if ctx.is_finished() || !has_transparent_input_left_to_sign(ctx) {
+        error!("No transparent input left to sign");
+        return Err(AppSW::ConditionsOfUseNotSatisfied);
+    }
+
     let path_len = data[0] as usize * 4 + 1; // Path segment 4 bytes + 1 byte length
 
     if data.len() < path_len {
@@ -331,19 +338,21 @@ pub fn handler_hash_sign<'a>(
         .already_signed_input_count
         .saturating_add(1);
 
-    let expected_signatures = core::cmp::max(ctx.tx_signing_state.total_input_count, 1);
-
     info!(
         "Signed input {}/{}",
-        ctx.tx_signing_state.already_signed_input_count, expected_signatures
+        ctx.tx_signing_state.already_signed_input_count, ctx.tx_signing_state.total_input_count
     );
 
-    if ctx.tx_signing_state.already_signed_input_count == expected_signatures {
+    if !has_transparent_input_left_to_sign(ctx) {
         info!("All inputs have been signed, TX signing is finished");
         ctx.set_finished();
     }
 
     Ok(response)
+}
+
+fn has_transparent_input_left_to_sign(ctx: &TxContext) -> bool {
+    ctx.tx_signing_state.already_signed_input_count < ctx.tx_signing_state.total_input_count
 }
 
 pub(crate) fn append_signature(

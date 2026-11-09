@@ -130,6 +130,9 @@ Zcash deviations:
   purpose, coin type and account hardened; change and address index are the host's. Any other
   shape, a ZIP-32 account path included, is refused with `ConditionsOfUseNotSatisfied`
   (`0x6986`).
+- One signature is released per transparent input of the reviewed transaction. A `0x48` that
+  asks for a signature when the transaction has no transparent input, or after each input has
+  been signed, is refused with `ConditionsOfUseNotSatisfied` (`0x6986`).
 - **The review runs on the first `HASH_SIGN`, not at the end of `HASH_INPUT_FINALIZE_FULL`.**
   `locktime` and `expiry_height` only reach the device with the eleven-byte header that
   `HASH_SIGN` carries, so reviewing earlier would ask the user to approve a transaction whose
