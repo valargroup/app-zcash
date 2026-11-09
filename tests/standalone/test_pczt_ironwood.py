@@ -69,6 +69,8 @@ _SIGNING_PATH = "m/32'/133'/0'"
 _ALPHA = (1).to_bytes(32, byteorder="little")
 # rk = SpendAuthKey(m/32'/133'/0') * alpha (alpha=1, Speculos deterministic seed)
 _RK_ALPHA_1 = bytes.fromhex("e95982b73ab0c2137ec354cce448a75ef39ec0cbdf6907be6df3495297834f89")
+# ak of m/32'/133'/0': the first 32 bytes of that account's Orchard FVK, and the rk of alpha = 0.
+_AK_ACCOUNT_0 = bytes.fromhex("e129bb7d06ed69a5ac01a664482ec9987fd19c40940bf76d98eb8b9529748529")
 _INTERNAL_RECIPIENT = bytes.fromhex("ede3d2ce08c11d8c5c7bfe6814cedafd96c160c3d879cb270946f1ab6fdf442a15648d7c0b3c9fd052e20a")
 _SPEND_RECIPIENT = bytes.fromhex("4a6414bb6f09e4a89469663a081fc2646c083708f552597d524b2f1812272e472d2b28f7414ece124ddf02")
 
@@ -1709,6 +1711,38 @@ def test_pczt_ironwood_rk_mismatch_rejected(backend):
             ironwood_bundle=bundle,
         ):
             pytest.fail("Device accepted a PCZT Ironwood action with mismatched rk")
+
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+
+
+def test_pczt_ironwood_zero_randomizer_rejected(backend):
+    """A real spend with a zero randomizer is refused, even with the rk that randomizer implies.
+
+    With alpha = 0, rk is the account's own spend validating key ak, which the action would then
+    publish as is. The rk sent here is that ak (the first 32 bytes of the account's Orchard FVK,
+    see test_get_orchard_fvk_confirm_accepted), so the rk check passes and only the randomizer
+    check can refuse. The same action with alpha = 1 is the accepted control of the other tests
+    of this module.
+    """
+    client = ZcashCommandSender(backend)
+    action = _valid_ironwood_action()
+    action.alpha = bytes(32)
+    action.rk = _AK_ACCOUNT_0
+    bundle = PcztIronwoodBundle(
+        actions=[action],
+        flags=3,
+        value_balance=300000,
+        anchor=bytes(32),
+    )
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.send_pczt(
+            pczt_global=PCZT_V6_GLOBAL,
+            transparent_inputs=[],
+            transparent_outputs=[_TRANSPARENT_OUTPUT_299K],
+            ironwood_bundle=bundle,
+        ):
+            pytest.fail("Device accepted a PCZT Ironwood spend with a zero randomizer")
 
     assert e.value.status == Errors.SW_INVALID_TRANSACTION
 

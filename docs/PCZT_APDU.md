@@ -243,6 +243,8 @@ action is accepted:
 
 - `rk` is recomputed from the signing key selected by `zip32_derivation` and the
   disclosed `alpha`.
+- A real spend's `alpha` must be non-zero: a zero `alpha` would publish the account's
+  own `ak` as `rk`.
 - `cv_net` must match `ValueCommitment(spend_value - value, rcv)`.
 - `spend_recipient` must derive from the signing Orchard FVK's external or
   internal IVK.

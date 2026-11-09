@@ -1064,6 +1064,7 @@ impl PcztParser {
             .current_action
             .alpha
             .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
+        check_spend_randomizer(&alpha)?;
 
         let alpha = ledger_zcash_crypto::pallas_scalar_from_repr(alpha)
             .map_err(|_| ParserError::from_str("Bad PCZT ironwood alpha"))?;

@@ -704,6 +704,16 @@ struct PcztOrchardActionSigningRecord {
     signed: bool,
 }
 
+/// A spend's randomizer is the host's to choose, since the proof it built commits to `rk`. A zero
+/// randomizer is refused: it would publish the account's own `ak` as `rk`, the same in every
+/// transaction.
+fn check_spend_randomizer(alpha: &[u8; 32]) -> Result<(), ParserError> {
+    if *alpha == [0u8; 32] {
+        return Err(ParserError::from_str("Zero spend randomizer"));
+    }
+    Ok(())
+}
+
 pub struct PcztParserCtx<'ctx> {
     pub comm: &'ctx mut ledger_device_sdk::io::Comm,
     pub tx_state: &'ctx mut TxSigningState,
@@ -1406,8 +1416,8 @@ impl PcztParser {
 mod tests {
     use super::{
         Bip32Path, ByteReader, MAX_RETAINED_MEMO_BYTES, OutputKind, UserAddressReceivers,
-        UserReceiver, memo_display, own_account_path, parse_output_extensions,
-        user_unified_address,
+        UserReceiver, check_spend_randomizer, memo_display, own_account_path,
+        parse_output_extensions, user_unified_address,
     };
     use crate::consts::{
         PCZT_OUTPUT_EXTENSION_ACCOUNT, PCZT_OUTPUT_EXTENSION_USER_ADDRESS, UA_TYPECODE_ORCHARD,
@@ -1985,6 +1995,22 @@ mod tests {
                 133
             };
             if own_account_path(&zip32_path_for_coin(other_coin_type, 0x8000_0000), 1).is_ok() {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
+
+    #[test_case]
+    const ZERO_SPEND_RANDOMIZER_IS_REFUSED: TestType = TestType {
+        modname: module_path!(),
+        name: "zero_spend_randomizer_is_refused",
+        f: || {
+            let mut smallest_nonzero = [0u8; 32];
+            smallest_nonzero[0] = 1;
+            if check_spend_randomizer(&[0; 32]).is_ok()
+                || check_spend_randomizer(&smallest_nonzero).is_err()
+            {
                 return Err(());
             }
             Ok(())
