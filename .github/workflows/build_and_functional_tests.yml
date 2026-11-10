@@ -9,10 +9,12 @@ name: Build and run functional tests using ragger through reusable workflow
 # While the test part of this workflow is optional, having functional testing on your application is mandatory and this workflow and
 # tooling environment is meant to be easy to use and adapt after forking your application
 
+# Each job states its own permissions, so that a pull request's code only gets a token that can
+# write to the repository where the reusable workflow it calls requires one. The build jobs
+# compile that code (build scripts included) with read-only contents. The test jobs keep the
+# scopes the reusable test workflows declare: they open the snapshot-update pull request.
 permissions:
-  contents: write
-  actions: write
-  pull-requests: write
+  contents: read
   packages: read
 
 on:
@@ -36,6 +38,11 @@ on:
 jobs:
   build_application:
     name: Build application using the reusable workflow
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: write
+      packages: read
     uses: LedgerHQ/ledger-app-workflows/.github/workflows/reusable_build.yml@v1
     with:
       upload_app_binaries_artifact: "zcash_app_binaries"
@@ -44,6 +51,11 @@ jobs:
 
   tests_standalone:
     name: Run standalone ragger tests using the reusable workflow
+    permissions:
+      contents: write
+      actions: write
+      pull-requests: write
+      packages: read
     needs: build_application
     uses: LedgerHQ/ledger-app-workflows/.github/workflows/reusable_ragger_tests.yml@v1
     with:
@@ -54,6 +66,11 @@ jobs:
 
   build_testnet_application:
     name: Build the testnet variant using the reusable workflow
+    permissions:
+      contents: read
+      actions: write
+      pull-requests: write
+      packages: read
     uses: LedgerHQ/ledger-app-workflows/.github/workflows/reusable_build.yml@v1
     with:
       upload_app_binaries_artifact: "zcash_testnet_app_binaries"
@@ -62,6 +79,11 @@ jobs:
 
   tests_testnet:
     name: Run the testnet ragger tests using the reusable workflow
+    permissions:
+      contents: write
+      actions: write
+      pull-requests: write
+      packages: read
     needs: build_testnet_application
     uses: LedgerHQ/ledger-app-workflows/.github/workflows/reusable_ragger_tests.yml@v1
     with:
@@ -71,6 +93,11 @@ jobs:
 
   tests_swap:
     name: Run swap tests using the reusable workflow
+    permissions:
+      contents: write
+      actions: write
+      pull-requests: write
+      packages: read
     needs: build_application
     uses: LedgerHQ/ledger-app-workflows/.github/workflows/reusable_swap_tests.yml@v1
     with:
