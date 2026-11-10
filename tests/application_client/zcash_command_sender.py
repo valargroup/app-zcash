@@ -523,6 +523,7 @@ class ZcashCommandSender:
         self,
         signing_path: str | None,
         pubkey: bytes | None = None,
+        extensions: bytes = b"",
     ) -> bytes:
         payload = bytearray()
         if signing_path is None:
@@ -539,6 +540,7 @@ class ZcashCommandSender:
             payload.extend(PCZT_DEFAULT_SEED_FINGERPRINT)
             payload.extend(pack_derivation_path(signing_path))
 
+        payload.extend(extensions)
         return self._checked_pczt_packet(bytes(payload), "bip32_derivation")
 
     def _build_pczt_zip32_derivation_packet(self, signing_path: str) -> bytes:
@@ -601,6 +603,7 @@ class ZcashCommandSender:
                 self._build_pczt_bip32_derivation_packet(
                     out.signing_path,
                     out.bip32_derivation_pubkey,
+                    out.output_extensions,
                 )
             )
 

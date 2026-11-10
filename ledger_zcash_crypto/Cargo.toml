@@ -22,7 +22,9 @@ bs58 = { version = "0.5.1", default-features = false }
 # `repr(C)` is behind this feature (`#[cfg_attr(feature = "repr-c", repr(C))]`). Without it the field
 # order is unspecified and that transmute is unsound.
 # 0.6.1 adds about 7 KB of flash, past what Nano X has.
-pasta_curves = { version = "=0.6.0", default-features = false, features = ["alloc", "repr-c"] }
+# `uninline-portable` keeps a single out-of-line copy of the field multiplication and reduction
+# instead of inlining them at every call site, which saves about 5 KB of flash.
+pasta_curves = { version = "=0.6.0", default-features = false, features = ["alloc", "repr-c", "uninline-portable"] }
 zeroize = { workspace = true }
 
 [features]

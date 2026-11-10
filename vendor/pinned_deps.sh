@@ -29,6 +29,7 @@ VENDORED_DEPS=(
     "spin|crates|0.9.8|6980e8d7511241f8acf4aebddbb1ff938df5eebe98691418c4468d0b72a96a67"
     "secp256k1|crates|0.33.1|d7f404a8dab7a7a5a631e741d8699aa9c8e1d689fc26ccf897c7187565490b69"
     "secp256k1-sys|crates|0.14.1|f6b2992d4a3cd244539a7d5d0966aadbe5ca7fb868a5d7e38c29499b9e709bbd"
+    "f4jumble|crates|0.1.2|2cae5503f6dc8629246d7e9b3450d3712e5be20f2ed7f9fb6b67212a4f315adc"
 )
 
 # Present in one tree and not the other for reasons that have nothing to do with

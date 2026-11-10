@@ -255,7 +255,9 @@ impl PcztParser {
         );
         self.current_action.rcv = Some(rcv);
 
-        self.current_action.output_account = parse_output_extensions(reader)?;
+        let extensions = parse_output_extensions(reader, OutputKind::Shielded)?;
+        self.current_action.output_account = extensions.account;
+        self.current_action.output_user_address = extensions.user_address;
         Self::ensure_orchard_apdu_group_end(reader)?;
         if let Some(account) = self.current_action.output_account {
             self.prepare_own_account_keys(ctx, account)?;
@@ -473,6 +475,7 @@ impl PcztParser {
             self.current_action.note_plaintext_version = NOTE_VERSION_ORCHARD;
         }
         self.current_action.output_account = None;
+        self.current_action.output_user_address = None;
     }
 
     pub(super) fn reset_orchard_bundle_state(&mut self, action_count: usize) {
@@ -785,6 +788,11 @@ impl PcztParser {
             ));
         }
 
+        // A dummy output pays nobody, so a user address on it describes nothing real.
+        if self.current_action.output_user_address.is_some() {
+            return Err(refused_user_address());
+        }
+
         debug!("PCZT orchard dummy output accepted");
         Ok(true)
     }
@@ -834,6 +842,12 @@ impl PcztParser {
         network: NetworkType,
         is_change: bool,
     ) -> Result<(), ParserError> {
+        let user_address = self.current_action.output_user_address.as_ref();
+        // Change is hidden from the review, so an address declared for it would never be shown.
+        if is_change && user_address.is_some() {
+            return Err(refused_user_address());
+        }
+
         // Transparent outputs parse first, so the flag can only be a transparent change.
         if is_change && ctx.tx_info.is_change_found {
             return Err(ParserError::from_str(
@@ -861,14 +875,32 @@ impl PcztParser {
             .outputs
             .try_reserve(1)
             .map_err(|_| ParserError::from_sw(AppSW::NotEnoughMemorySpace))?;
-        let address = UnifiedAddress::try_from_items(
-            Revision::R0,
-            alloc::vec![Uitem::Data(Receiver::Orchard(output.raw_address))],
-        )
-        .map(|address| address.encode(&network))
-        // No fallback string: a recipient the user cannot check against their own
-        // wallet is worse than refusing to sign.
-        .map_err(|_| ParserError::from_str("Cannot encode PCZT orchard output address"))?;
+        let (address, address_kind) = match user_address {
+            Some(receivers) => (
+                user_unified_address(
+                    receivers,
+                    UserReceiver::Orchard(output.raw_address),
+                    network,
+                )?,
+                OutputAddressKind::UserEntered,
+            ),
+            None => {
+                let address = UnifiedAddress::try_from_items(
+                    Revision::R0,
+                    alloc::vec![Uitem::Data(Receiver::Orchard(output.raw_address))],
+                )
+                .map(|address| address.encode(&network))
+                // No fallback string: a recipient the user cannot check against their own
+                // wallet is worse than refusing to sign.
+                .map_err(|_| ParserError::from_str("Cannot encode PCZT orchard output address"))?;
+                let kind = if is_change {
+                    OutputAddressKind::Owned
+                } else {
+                    OutputAddressKind::ShieldedReceiverOnly
+                };
+                (address, kind)
+            }
+        };
         let memo = Self::orchard_output_memo_display(ctx.tx_info, &output, is_change)?;
 
         debug!(
@@ -883,6 +915,7 @@ impl PcztParser {
             memo,
             pool: TxPool::Orchard,
             own_account: None,
+            address_kind,
         });
 
         Ok(())

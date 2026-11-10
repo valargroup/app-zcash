@@ -533,7 +533,24 @@ diff -ruN a/src/keys.rs b/src/keys.rs
  }
  
  /// A key that provides the capability to derive a sequence of diversifiers.
-@@ -645,6 +884,23 @@
+@@ -572,6 +811,16 @@
+         Diversifier(enc.to_bytes_le().try_into().unwrap())
+     }
+ 
++    /// Ledger-SDK equivalent of [`Self::get`].
++    #[cfg(feature = "ledger")]
++    pub fn get_ledger(
++        &self,
++        j: impl Into<DiversifierIndex>,
++    ) -> Result<Diversifier, ledger_zcash_crypto::Error> {
++        ledger_zcash_crypto::ff1::ff1_aes256_encrypt_88(&self.0, j.into().as_bytes())
++            .map(Diversifier)
++    }
++
+     /// Returns the diversifier index obtained by decrypting the diversifier.
+     pub fn diversifier_index(&self, d: &Diversifier) -> DiversifierIndex {
+         let ff = FF1::<Aes256>::new(&self.0, 2).expect("valid radix");
+@@ -645,6 +894,23 @@
          let ivk = KeyAgreementPrivateKey::derive_inner(fvk).unwrap();
          KeyAgreementPrivateKey(ivk.into())
      }
@@ -557,7 +574,7 @@ diff -ruN a/src/keys.rs b/src/keys.rs
  }
  
  impl KeyAgreementPrivateKey {
-@@ -681,6 +937,19 @@
+@@ -681,6 +947,19 @@
          let pk_d = DiversifiedTransmissionKey::derive(&prepared_ivk, &d);
          Address::from_parts(d, pk_d)
      }
@@ -577,7 +594,7 @@ diff -ruN a/src/keys.rs b/src/keys.rs
  }
  
  /// A key that provides the capability to detect and decrypt incoming notes from the block
-@@ -709,6 +978,15 @@
+@@ -709,6 +988,15 @@
              ivk: KeyAgreementPrivateKey::from_fvk(fvk),
          }
      }
@@ -593,7 +610,7 @@ diff -ruN a/src/keys.rs b/src/keys.rs
  }
  
  impl IncomingViewingKey {
-@@ -749,6 +1027,16 @@
+@@ -749,6 +1037,16 @@
          self.address(self.dk.get(j))
      }
  
@@ -603,14 +620,14 @@ diff -ruN a/src/keys.rs b/src/keys.rs
 +        &self,
 +        j: impl Into<DiversifierIndex>,
 +    ) -> Result<Address, ledger_zcash_crypto::Error> {
-+        let d = self.dk.get(j);
++        let d = self.dk.get_ledger(j)?;
 +        self.ivk.address_ledger(d)
 +    }
 +
      /// Returns the payment address for this key corresponding to the given diversifier.
      pub fn address(&self, d: Diversifier) -> Address {
          self.ivk.address(d)
-@@ -810,6 +1098,12 @@
+@@ -810,6 +1108,12 @@
      fn from_fvk(fvk: &FullViewingKey) -> Self {
          fvk.derive_dk_ovk().1
      }
@@ -623,7 +640,7 @@ diff -ruN a/src/keys.rs b/src/keys.rs
  }
  
  impl From<[u8; 32]> for OutgoingViewingKey {
-@@ -854,6 +1148,13 @@
+@@ -854,6 +1158,13 @@
          NonIdentityPallasPoint::from_bytes(bytes).map(DiversifiedTransmissionKey)
      }
  

@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.11.0
+
+- Show the unified address the user entered for an output. The host sends the receivers other
+  than the paid one and the device rebuilds and shows the full address, for shielded and
+  transparent outputs (output extension tag `0x02`)
+- Warn before the review when a shielded output carries no user address, since its address
+  cannot be matched to the one entered in the wallet
+- Move `zcash_primitives`, `zcash_protocol`, `zcash_transparent` and `zcash_address` from their
+  pre-releases to their final releases
+- Update `ctutils` to fix RUSTSEC-2026-0385 (non-constant-time mask generation)
+- Shrink the binary by about 90 kB: F4Jumble hashes with the SDK BLAKE2b, Orchard diversifiers
+  are derived with the SDK AES, parser error details are kept in debug builds only, release
+  builds use a single codegen unit, and the Pallas field arithmetic is no longer inlined
+
 ## 3.10.0
 
 Performance and hardening release.

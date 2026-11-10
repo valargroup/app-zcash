@@ -414,7 +414,7 @@ fn get_printable_amount(
 #[cfg(test)]
 mod tests {
     use super::{check_address, check_swap_params};
-    use crate::tx::{TxOutput, TxPool};
+    use crate::tx::{OutputAddressKind, TxOutput, TxPool};
     use crate::utils::base58_address::{Base58Address, ToBase58Address};
     use crate::utils::bip32_path::Bip32Path;
     use crate::utils::extended_public_key::ExtendedPublicKey;
@@ -446,6 +446,7 @@ mod tests {
             memo: None,
             pool: TxPool::Orchard,
             own_account,
+            address_kind: OutputAddressKind::default(),
         }
     }
 
