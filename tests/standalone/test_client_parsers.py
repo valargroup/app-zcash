@@ -7,6 +7,7 @@ must be refused with an error rather than crash, hang, or be accepted.
 
 import pytest
 from application_client.zcash_command_sender import ZcashCommandSender
+from application_client.zcash_response_unpacker import unpack_get_public_key_response
 from application_client.zcash_transaction import (
     convert_raw_tx_v5_orchard_to_app_format,
     split_tx_to_chunks,
@@ -91,3 +92,35 @@ def test_orchard_conversion_refuses_a_bundle_cut_before_its_digest_fields(action
 
     with pytest.raises(ValueError, match="Missing Orchard flags"):
         convert_raw_tx_v5_orchard_to_app_format(cut_after_actions, b"")
+
+
+PUBLIC_KEY = b"\x04" + bytes(range(64))
+ADDRESS = b"t1TestAddress"
+CHAIN_CODE = bytes(range(100, 132))
+
+
+def _public_key_response(chain_code: bytes, public_key: bytes = PUBLIC_KEY) -> bytes:
+    return bytes([len(public_key)]) + public_key + bytes([len(ADDRESS)]) + ADDRESS + chain_code
+
+
+def test_public_key_response_is_unpacked_with_its_whole_chain_code():
+    assert unpack_get_public_key_response(_public_key_response(CHAIN_CODE)) == (
+        PUBLIC_KEY,
+        ADDRESS.decode("ascii"),
+        CHAIN_CODE,
+    )
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param(_public_key_response(b""), id="no_chain_code"),
+        pytest.param(_public_key_response(CHAIN_CODE[:-1]), id="chain_code_one_byte_short"),
+        pytest.param(_public_key_response(CHAIN_CODE + b"\x00"), id="one_trailing_byte"),
+        pytest.param(_public_key_response(CHAIN_CODE)[:40], id="cut_inside_the_public_key"),
+        pytest.param(_public_key_response(CHAIN_CODE, PUBLIC_KEY[:33]), id="compressed_public_key"),
+    ],
+)
+def test_malformed_public_key_response_is_refused(response):
+    with pytest.raises(ValueError):
+        unpack_get_public_key_response(response)
