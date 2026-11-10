@@ -20,3 +20,12 @@ updates:
       interval: "weekly"
     ignore:
       - dependency-name: "LedgerHQ/*"
+  # The test requirements are pinned to exact versions; this proposes the reviewed bumps.
+  - package-ecosystem: "pip"
+    directories:
+      - "/tests/standalone"
+      - "/tests/testnet"
+      - "/tests/application_client"
+      - "/tests/swap"
+    schedule:
+      interval: "weekly"
