@@ -41,7 +41,7 @@ jobs:
         features: ["", "zcash/variant_testnet"]
     steps:
       - name: Clone
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Clippy
         run: cargo clippy --locked -p zcash -p ledger_zcash_crypto --target ${{ matrix.target }} --features "${{ matrix.features }}" -- -D warnings

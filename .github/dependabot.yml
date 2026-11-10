@@ -12,3 +12,11 @@ updates:
     allow:
       - dependency-name: "ledger_device_sdk"
       - dependency-name: "include_gif"
+  # Third-party actions are pinned to a commit; this proposes the reviewed bumps. The LedgerHQ
+  # reusable workflows follow their maintained `v1` tag and are left out.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    ignore:
+      - dependency-name: "LedgerHQ/*"
