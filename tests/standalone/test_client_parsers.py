@@ -14,6 +14,10 @@ from application_client.zcash_transaction import (
     split_tx_v5_for_hash_input,
 )
 from application_client.zcash_utils import write_varint
+from application_client.zcash_verify_sign import (
+    check_orchard_binding_signature_validity,
+    check_orchard_spendauth_signature_validity,
+)
 from ragger.backend.interface import RAPDU
 
 SW_OK = 0x9000
@@ -124,3 +128,16 @@ def test_public_key_response_is_unpacked_with_its_whole_chain_code():
 def test_malformed_public_key_response_is_refused(response):
     with pytest.raises(ValueError):
         unpack_get_public_key_response(response)
+
+
+# R = identity and s = 0: the forgery a zero key would accept for any message.
+IDENTITY_SIGNATURE = bytes(64)
+
+
+@pytest.mark.parametrize("msg", [b"", b"any message"])
+def test_binding_signature_with_a_zero_signing_key_is_refused(msg):
+    assert not check_orchard_binding_signature_validity(bytes(32), IDENTITY_SIGNATURE, msg)
+
+
+def test_spend_authorization_signature_under_the_identity_key_is_refused():
+    assert not check_orchard_spendauth_signature_validity(bytes(32), IDENTITY_SIGNATURE, b"any message")
