@@ -16,6 +16,30 @@ MEMO_CHUNK_SIZE = 128
 # the authorizing digest, which a trusted input never computes.
 ACTION_DIGEST_DATA_SIZE = 1 + 8
 ACTION_DIGEST_DATA_SIZE_V5 = ACTION_DIGEST_DATA_SIZE + 32
+ACTION_SIZE = ACTION_COMPACT_SIZE + ACTION_MEMO_SIZE + ACTION_NONCOMPACT_SIZE
+# Smallest encoding of one item: an empty script still carries its one-byte length.
+TRANSPARENT_INPUT_MIN_SIZE = 32 + 4 + 1 + 4  # prevout + empty scriptSig + sequence
+TRANSPARENT_OUTPUT_MIN_SIZE = 8 + 1  # value + empty scriptPubKey
+SAPLING_SPEND_SIZE = 32 + 32 + 32  # cv + nullifier + rk
+SAPLING_OUTPUT_SIZE = 32 + 32 + 52 + 512 + 32 + 16 + 80
+
+
+def checked_count(count: int, buf: bytes, i: int, item_size: int, what: str) -> int:
+    """Refuse a declared count that the rest of the buffer cannot hold.
+
+    Counts come from the transaction bytes and drive the parsing loops. Slicing past the end
+    of a buffer yields empty bytes rather than an error, so an implausible count would otherwise
+    spin for as long as it says before anything noticed the truncation.
+    """
+    if count * item_size > len(buf) - i:
+        raise ValueError(f"{count} {what} cannot fit in the {len(buf) - i} bytes left at offset {i}")
+    return count
+
+
+def checked_len(length: int, buf: bytes, i: int, what: str) -> int:
+    if length > len(buf) - i:
+        raise ValueError(f"{what} of {length} bytes overruns the {len(buf) - i} bytes left at offset {i}")
+    return length
 
 
 class TransactionError(Exception):
@@ -87,6 +111,7 @@ def append_action_bundle_chunks(chunks: list[bytes], buf: bytes, i: int, action_
     if action_count == 0:
         return i
 
+    checked_count(action_count, buf, i, ACTION_SIZE, "shielded actions")
     for _ in range(action_count):
         chunks.append(buf[i : i + ACTION_COMPACT_SIZE])
         i += ACTION_COMPACT_SIZE
@@ -126,6 +151,7 @@ def split_tx_to_chunks(buf: bytes, is_v4_nu6: bool = False) -> list[bytes]:
         i += header_v5_size
 
     vin_n, i = read_compactsize(buf, i)
+    checked_count(vin_n, buf, i, TRANSPARENT_INPUT_MIN_SIZE, "transparent inputs")
     header_bytes = bytes(buf[0:header_v4_size]) + bytes(buf[i - 1 : i])
     chunks.append(header_bytes)
 
@@ -133,6 +159,7 @@ def split_tx_to_chunks(buf: bytes, is_v4_nu6: bool = False) -> list[bytes]:
         prevout_start = i
         i += 32 + 4
         slen, i = read_compactsize(buf, i)
+        checked_len(slen + 4, buf, i, "scriptSig and sequence")
         chunks.append(buf[prevout_start:i])
 
         script_start = i
@@ -141,12 +168,14 @@ def split_tx_to_chunks(buf: bytes, is_v4_nu6: bool = False) -> list[bytes]:
         chunks.append(buf[script_start:i])
 
     vout_n, i = read_compactsize(buf, i)
+    checked_count(vout_n, buf, i, TRANSPARENT_OUTPUT_MIN_SIZE, "transparent outputs")
     chunks.append(buf[i - 1 : i])
 
     for _ in range(vout_n):
         value_start = i
         i += 8
         plen, i = read_compactsize(buf, i)
+        checked_len(plen, buf, i, "scriptPubKey")
         chunks.append(buf[value_start:i])
 
         script_pk_start = i
@@ -162,6 +191,8 @@ def split_tx_to_chunks(buf: bytes, is_v4_nu6: bool = False) -> list[bytes]:
     if is_v6:
         ironwood, i = read_compactsize(buf, i)
     chunks.append(buf[sapling_start:i])
+    checked_count(sap_sp, buf, i, SAPLING_SPEND_SIZE, "Sapling spends")
+    checked_count(sap_out, buf, i, SAPLING_OUTPUT_SIZE, "Sapling outputs")
 
     # Sapling data (if any)
     if sap_sp > 0 or sap_out > 0:
@@ -239,6 +270,7 @@ def split_tx_v5_for_hash_input(buf: bytes) -> dict[str, object]:
     i += header_size
 
     vin_n, i = read_compactsize(buf, i)
+    checked_count(vin_n, buf, i, TRANSPARENT_INPUT_MIN_SIZE, "transparent inputs")
     header = bytes(buf[0:header_quirk_size])
 
     inputs = []
@@ -248,6 +280,7 @@ def split_tx_v5_for_hash_input(buf: bytes) -> dict[str, object]:
         prevout = buf[prevout_start:i]
 
         script_len, i = read_compactsize(buf, i)
+        checked_len(script_len + 4, buf, i, "scriptSig and sequence")
         script = buf[i : i + script_len]
         i += script_len
 
@@ -263,6 +296,7 @@ def split_tx_v5_for_hash_input(buf: bytes) -> dict[str, object]:
         )
 
     vout_n, i = read_compactsize(buf, i)
+    checked_count(vout_n, buf, i, TRANSPARENT_OUTPUT_MIN_SIZE, "transparent outputs")
 
     outputs = []
     for _ in range(vout_n):
@@ -270,6 +304,7 @@ def split_tx_v5_for_hash_input(buf: bytes) -> dict[str, object]:
         i += 8
 
         script_len, i = read_compactsize(buf, i)
+        checked_len(script_len, buf, i, "scriptPubKey")
         script = buf[i : i + script_len]
         i += script_len
 
@@ -286,6 +321,7 @@ def split_tx_v5_for_hash_input(buf: bytes) -> dict[str, object]:
     sap_out, i = read_compactsize(buf, i)
     assert sap_out == 0, "Sapling outputs not supported in this chunking function!"
     orch, i = read_compactsize(buf, i)
+    checked_count(orch, buf, i, ACTION_SIZE, "Orchard actions")
     shielded_prefix = buf[shielded_prefix_start:i]
 
     shielded_chunks = []
@@ -331,17 +367,20 @@ def _extract_raw_tx_v5_outputs(buf: bytes) -> list[dict[str, bytes]]:
     i = 4 * 5
 
     vin_n, i = read_compactsize(buf, i)
+    checked_count(vin_n, buf, i, TRANSPARENT_INPUT_MIN_SIZE, "transparent inputs")
     for _ in range(vin_n):
         i += 32 + 4
         script_len, i = read_compactsize(buf, i)
-        i += script_len + 4
+        i += checked_len(script_len + 4, buf, i, "scriptSig and sequence")
 
     vout_n, i = read_compactsize(buf, i)
+    checked_count(vout_n, buf, i, TRANSPARENT_OUTPUT_MIN_SIZE, "transparent outputs")
     outputs = []
     for _ in range(vout_n):
         value = buf[i : i + 8]
         i += 8
         script_len, i = read_compactsize(buf, i)
+        checked_len(script_len, buf, i, "scriptPubKey")
         script = buf[i : i + script_len]
         i += script_len
         outputs.append({"value": value, "script": script})
@@ -359,6 +398,7 @@ def convert_raw_tx_v5_orchard_to_app_format(buf: bytes, prevout_txs: bytes | lis
     i += header_size
 
     vin_n, i = read_compactsize(buf, i)
+    checked_count(vin_n, buf, i, TRANSPARENT_INPUT_MIN_SIZE, "transparent inputs")
     if len(prevout_tx_list) not in (1, vin_n):
         raise ValueError("Expected either one prevout tx or one prevout tx per input")
 
@@ -368,6 +408,7 @@ def convert_raw_tx_v5_orchard_to_app_format(buf: bytes, prevout_txs: bytes | lis
         i += 32 + 4
         prev_vout = int.from_bytes(buf[i - 4 : i], byteorder="little")
         script_len, i = read_compactsize(buf, i)
+        checked_len(script_len + 4, buf, i, "scriptSig and sequence")
         script_end = i + script_len
         sequence = buf[script_end : script_end + 4]
         i = script_end + 4
@@ -385,17 +426,19 @@ def convert_raw_tx_v5_orchard_to_app_format(buf: bytes, prevout_txs: bytes | lis
         tx.extend(sequence)
 
     vout_n, i = read_compactsize(buf, i)
+    checked_count(vout_n, buf, i, TRANSPARENT_OUTPUT_MIN_SIZE, "transparent outputs")
     tx.extend(write_varint(vout_n))
     for _ in range(vout_n):
         output_start = i
         i += 8
         script_len, i = read_compactsize(buf, i)
-        i += script_len
+        i += checked_len(script_len, buf, i, "scriptPubKey")
         tx.extend(buf[output_start:i])
 
     sapling_spends, i = read_compactsize(buf, i)
     sapling_outputs, i = read_compactsize(buf, i)
     orchard_actions, i = read_compactsize(buf, i)
+    checked_count(orchard_actions, buf, i, ACTION_SIZE, "Orchard actions")
 
     assert sapling_spends == 0, "Raw Sapling spends are not supported in this converter!"
     assert sapling_outputs == 0, "Raw Sapling outputs are not supported in this converter!"
