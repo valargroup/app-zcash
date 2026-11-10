@@ -50,7 +50,7 @@ use crate::parser::compute::{
 use crate::parser::orchard_decipher::{
     DecipheredOrchardOutput, ORCHARD_ENC_CIPHERTEXT_SIZE, ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE,
     ORCHARD_OUT_CIPHERTEXT_SIZE, ORCHARD_RAW_ADDRESS_SIZE, OrchardActionCiphertext,
-    OrchardCompactAction, OrchardDecipherKeys, OwnAccountKeys, decipher_compact_value,
+    OrchardCompactAction, OrchardDecipherKeys, OwnAccountKeys, decipher_change_with_ivk,
     decipher_value_with_ivk, decipher_value_with_ovk,
 };
 use crate::parser::{HASH_SIZE, ORCHARD_MEMO_SIZE};

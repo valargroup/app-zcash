@@ -1614,6 +1614,49 @@ def test_pczt_memo_is_labelled_with_its_own_output(
     )
 
 
+_TO_ORCHARD_WITH_CHANGE_INPUT = PcztTransparentInput(
+    prevout_txid=bytes.fromhex("cf67287a7f4820dc2dd57503b3a5e940b4c1b322024cee5e8ffbece7f217f4bf"),
+    prevout_index=0,
+    value=100000,
+    script_pubkey=bytes.fromhex("76a91419650e98310b2cc27f00a9d0c4580386553da2e488ac"),
+    sequence=bytes.fromhex("ffffffff"),
+    signing_path="m/44'/133'/0'/0/2",
+)
+_TO_ORCHARD_RECIPIENT_ACTION = {
+    "cv_net": "53996c104a264c17582dcb0292ced66dbba909ec10c67d6a47ec3ef3aaa2c0a8",
+    "nullifier": "6209c5be5e2e174eceba581599d0d4fc3cd3bc97494cf829675de17559bfea17",
+    "spend_recipient": "4a6414bb6f09e4a89469663a081fc2646c083708f552597d524b2f1812272e472d2b28f7414ece124ddf02",
+    "spend_rho": "0200000000000000000000000000000000000000000000000000000000000000",
+    "spend_rseed": "1600000000000000000000000000000000000000000000000000000000000000",
+    "cmx": "58235845190f45e7038e42be9a36ba75a57dd5d0aa5b116ec70aa273fcfc700a",
+    "ephemeral_key": "ba15ebdadf4cff31a909e9bdbe2cfb6af9f2de87d09fbabc81438bfeba33ee3f",
+    "enc_ciphertext": "c331b211b1c19bbdc6250181e279c09ce4340a4bb771b3ea4e752c972e40a488a009c741c8cd93aef5cfe853d749e02fb4502073c7be09948a8d3b82ad18dcccd7b52b988ca37f230d711f9eb4d9bf5c90c4282b8295c5bd832e82b29cff45edf415dc1c5ad22e35e9e6ed48cb6857e617e7a7d324c881719f70b3d7926881e1bc84eedb578a2438a1c7bdc075be3dce88ad78b5455c5c554a98870e742d03c7351386f702d1f1272f3a3bf40377aa0ac2647c0d57820b039345823bd767e93e94e23fe21a338cf57ef841bd06f06ef17556dc19517c34b358879bf945b2152bd615d6163d1b9f432533ed77a274b9094e793500ef184f612dd3814aa367bd45e53a63ddb85af78897556f1281a9cb1f3fbea704b3c570023c397c9421012ec2acf1d7dda3056195bcf1028befefbde4dd07f41ec3346893834cd9a4c7effd4f81cb0cb90bdd096cee6d63bc8e40a66b92a7597ed3e628e26c10b01fdf3622d3290ba3f19341d59d8a755704115cb54bc7159034ae5ec8eb5d9aeffbca4a44f4a7645088e994af9d2dc2c7e50edfbed4d460a92c5b745a956f2fc15c0a79ad89c27eeb8cd15a4692ff32c073ad9cde54ecb020dc2329f86d4edb0f942d79e4251a43549778a5da8e89acb671f399783774c1510a9895f3113d8a2d14766be9657f603574f3726158444f64592cc0efec2c0dc21eaac0f64a3dca8a6127e105b9dc581c13bcd4ea6ecdb684ef3f81b060e26952eb21fd6acafd79b189445cfbde816366bac051b4e07d6321c669b8f9643e734dc1c11d82e729354dd34702d48383e447da",  # noqa: E501
+    "out_ciphertext": "51bfcdc33143947f41974344b8d524e32acefc5112859612da87b29ca1d646efb4aad8567f9f9df2acf464150352a8aeb7710ba8f9edcf26b6c99ed28da661473fb5410f343bab9b5ffa3fa030bf94d0",  # noqa: E501
+    "rcv": "3e00000000000000000000000000000000000000000000000000000000000000",
+    "rseed": "2a00000000000000000000000000000000000000000000000000000000000000",
+    "spend_value": 0,
+    "value": 90000,
+    "recipient": "4559029c0b5dbf941c5ad181a5fe8f45b34630f29d0c8dd8dc1cc3573386f416cb324133156d723df5e62d",
+}
+# Internal change: decrypts with the internal IVK of account 0, so it is kept off the review.
+_TO_ORCHARD_CHANGE_ACTION = {
+    "cv_net": "33ef48fc34e684c82ff9ee9d88cdc9761bb45fd3361ae04b5da2328f712d2703",
+    "nullifier": "808981a1e1e1116c5d73810a3c09a2ab8051fc9fe192470866e5853004aaaf13",
+    "spend_recipient": "4a6414bb6f09e4a89469663a081fc2646c083708f552597d524b2f1812272e472d2b28f7414ece124ddf02",
+    "spend_rho": "0300000000000000000000000000000000000000000000000000000000000000",
+    "spend_rseed": "1700000000000000000000000000000000000000000000000000000000000000",
+    "cmx": "85b20955b27f6e8a2ad94f5a4926ac434ef441349c778ad549a22c4ea7141630",
+    "ephemeral_key": "1590a0d7151f0d62b21fc28978222f5efb0b9ea0b0dff95a6c2e210f44e226bd",
+    "enc_ciphertext": "07a29fbda6c36bafeb6b2b3dce86af1662d0775082e76122de2c84216ec97e5c850767b7dc136af4dd2e36ef19200e60a99dfcda4e87f912c0d4f81cd471aa3521fba18b38755489c71576e4aa2707b7ee93be1e8e7442fdbaf76861df11c0d3b92626570cb1cf2b4c863a85e473523c2a20d2b82e90b6fa4b03f6dbceee469819ce888ffabbd87b54b081bd2ccc4292a3494a454b9fc5496b561e78158a59e0311c8125574a43f8d3d82fc080fbf107561bda0b5eead7ed896ec5c58449354bb4feb2e9e4c9e04e75e5bcf933a9e00ccbc69ac1aa5d6510aca854fb4cb838027f301bfee6197e2b884ddc66c673d425048408f36c7c932c50fc889cee6a6d94b78ecb4872e7568e58d30d9bb9e424ee883abc437f5f6336e0c5a2a72beebcdc38a75e62ffb1c1c9f059a65b7cd3c04d985b6d611bba777e6378656170e60439b941e2b6c2fd4a25cc6f142593cee329880aea4cb0e7a8d3f885aafd1d1b79016636757628dafcacddddc861381123bdb2705823d79c1008c7e13bed7bd7b0f6fbd2567e691f94acc13b62be4509a907e89bbae9f2e50af92434f5d7f63ad183b8d4f7b328303f55220a0e364212ede963a0bdb753b7849ad9d2692aceec476dcda50c35b4c68fd48854626bf2fdd1b80480132f0dc57a4d84aa84a34306b8ff683e4602b52fa1cc254174f4aba9fb6b0a28323880fa23d7144a124192954e2ae8c95d79b248f4f855f2e1d7c9cff0eda6f81ade2d8204a186a8ea6b8910badd07a2ddff0d830cb6501b768bf827088a951aeab13bb7c006430a2aba8ffc6f236abaa9c9",  # noqa: E501
+    "out_ciphertext": "69368b3bc476a79d8c7783b2f8c73fb738016bb7b0345f300920855807168ae39991f2f15ecb065a9d883bafa431e2ca44fd42e064fd08b158bd1576d9be47afa2818de7a9d4dd000421a39e72d4bb32",  # noqa: E501
+    "rcv": "3f00000000000000000000000000000000000000000000000000000000000000",
+    "rseed": "2b00000000000000000000000000000000000000000000000000000000000000",
+    "spend_value": 0,
+    "value": 5000,
+    "recipient": "ede3d2ce08c11d8c5c7bfe6814cedafd96c160c3d879cb270946f1ab6fdf442a15648d7c0b3c9fd052e20a",
+}
+
+
 def test_pczt_sign_tx_v5_transparent_to_orchard_with_change(
     backend,
     scenario_navigator: NavigateWithScenario,
@@ -1621,51 +1664,11 @@ def test_pczt_sign_tx_v5_transparent_to_orchard_with_change(
     TX_PREVOUT_BYTES = bytes.fromhex(
         "050000800a27a726b4d0d6c20000000000000000010000000000000000000000000000000000000000000000000000000000000000ffffffff00ffffffff01a0860100000000001976a91419650e98310b2cc27f00a9d0c4580386553da2e488ac000000"
     )
-    TRANSPARENT_INPUT = PcztTransparentInput(
-        prevout_txid=bytes.fromhex("cf67287a7f4820dc2dd57503b3a5e940b4c1b322024cee5e8ffbece7f217f4bf"),
-        prevout_index=0,
-        value=100000,
-        script_pubkey=bytes.fromhex("76a91419650e98310b2cc27f00a9d0c4580386553da2e488ac"),
-        sequence=bytes.fromhex("ffffffff"),
-        signing_path="m/44'/133'/0'/0/2",
-    )
     TRANSPARENT_OUTPUTS = []
-    RECIPIENT_ORCHARD_ACTION = {
-        "cv_net": "53996c104a264c17582dcb0292ced66dbba909ec10c67d6a47ec3ef3aaa2c0a8",
-        "nullifier": "6209c5be5e2e174eceba581599d0d4fc3cd3bc97494cf829675de17559bfea17",
-        "spend_recipient": "4a6414bb6f09e4a89469663a081fc2646c083708f552597d524b2f1812272e472d2b28f7414ece124ddf02",
-        "spend_rho": "0200000000000000000000000000000000000000000000000000000000000000",
-        "spend_rseed": "1600000000000000000000000000000000000000000000000000000000000000",
-        "cmx": "58235845190f45e7038e42be9a36ba75a57dd5d0aa5b116ec70aa273fcfc700a",
-        "ephemeral_key": "ba15ebdadf4cff31a909e9bdbe2cfb6af9f2de87d09fbabc81438bfeba33ee3f",
-        "enc_ciphertext": "c331b211b1c19bbdc6250181e279c09ce4340a4bb771b3ea4e752c972e40a488a009c741c8cd93aef5cfe853d749e02fb4502073c7be09948a8d3b82ad18dcccd7b52b988ca37f230d711f9eb4d9bf5c90c4282b8295c5bd832e82b29cff45edf415dc1c5ad22e35e9e6ed48cb6857e617e7a7d324c881719f70b3d7926881e1bc84eedb578a2438a1c7bdc075be3dce88ad78b5455c5c554a98870e742d03c7351386f702d1f1272f3a3bf40377aa0ac2647c0d57820b039345823bd767e93e94e23fe21a338cf57ef841bd06f06ef17556dc19517c34b358879bf945b2152bd615d6163d1b9f432533ed77a274b9094e793500ef184f612dd3814aa367bd45e53a63ddb85af78897556f1281a9cb1f3fbea704b3c570023c397c9421012ec2acf1d7dda3056195bcf1028befefbde4dd07f41ec3346893834cd9a4c7effd4f81cb0cb90bdd096cee6d63bc8e40a66b92a7597ed3e628e26c10b01fdf3622d3290ba3f19341d59d8a755704115cb54bc7159034ae5ec8eb5d9aeffbca4a44f4a7645088e994af9d2dc2c7e50edfbed4d460a92c5b745a956f2fc15c0a79ad89c27eeb8cd15a4692ff32c073ad9cde54ecb020dc2329f86d4edb0f942d79e4251a43549778a5da8e89acb671f399783774c1510a9895f3113d8a2d14766be9657f603574f3726158444f64592cc0efec2c0dc21eaac0f64a3dca8a6127e105b9dc581c13bcd4ea6ecdb684ef3f81b060e26952eb21fd6acafd79b189445cfbde816366bac051b4e07d6321c669b8f9643e734dc1c11d82e729354dd34702d48383e447da",  # noqa: E501
-        "out_ciphertext": "51bfcdc33143947f41974344b8d524e32acefc5112859612da87b29ca1d646efb4aad8567f9f9df2acf464150352a8aeb7710ba8f9edcf26b6c99ed28da661473fb5410f343bab9b5ffa3fa030bf94d0",  # noqa: E501
-        "rcv": "3e00000000000000000000000000000000000000000000000000000000000000",
-        "rseed": "2a00000000000000000000000000000000000000000000000000000000000000",
-        "spend_value": 0,
-        "value": 90000,
-        "recipient": "4559029c0b5dbf941c5ad181a5fe8f45b34630f29d0c8dd8dc1cc3573386f416cb324133156d723df5e62d",
-    }
-    CHANGE_ORCHARD_ACTION = {
-        "cv_net": "33ef48fc34e684c82ff9ee9d88cdc9761bb45fd3361ae04b5da2328f712d2703",
-        "nullifier": "808981a1e1e1116c5d73810a3c09a2ab8051fc9fe192470866e5853004aaaf13",
-        "spend_recipient": "4a6414bb6f09e4a89469663a081fc2646c083708f552597d524b2f1812272e472d2b28f7414ece124ddf02",
-        "spend_rho": "0300000000000000000000000000000000000000000000000000000000000000",
-        "spend_rseed": "1700000000000000000000000000000000000000000000000000000000000000",
-        "cmx": "85b20955b27f6e8a2ad94f5a4926ac434ef441349c778ad549a22c4ea7141630",
-        "ephemeral_key": "1590a0d7151f0d62b21fc28978222f5efb0b9ea0b0dff95a6c2e210f44e226bd",
-        "enc_ciphertext": "07a29fbda6c36bafeb6b2b3dce86af1662d0775082e76122de2c84216ec97e5c850767b7dc136af4dd2e36ef19200e60a99dfcda4e87f912c0d4f81cd471aa3521fba18b38755489c71576e4aa2707b7ee93be1e8e7442fdbaf76861df11c0d3b92626570cb1cf2b4c863a85e473523c2a20d2b82e90b6fa4b03f6dbceee469819ce888ffabbd87b54b081bd2ccc4292a3494a454b9fc5496b561e78158a59e0311c8125574a43f8d3d82fc080fbf107561bda0b5eead7ed896ec5c58449354bb4feb2e9e4c9e04e75e5bcf933a9e00ccbc69ac1aa5d6510aca854fb4cb838027f301bfee6197e2b884ddc66c673d425048408f36c7c932c50fc889cee6a6d94b78ecb4872e7568e58d30d9bb9e424ee883abc437f5f6336e0c5a2a72beebcdc38a75e62ffb1c1c9f059a65b7cd3c04d985b6d611bba777e6378656170e60439b941e2b6c2fd4a25cc6f142593cee329880aea4cb0e7a8d3f885aafd1d1b79016636757628dafcacddddc861381123bdb2705823d79c1008c7e13bed7bd7b0f6fbd2567e691f94acc13b62be4509a907e89bbae9f2e50af92434f5d7f63ad183b8d4f7b328303f55220a0e364212ede963a0bdb753b7849ad9d2692aceec476dcda50c35b4c68fd48854626bf2fdd1b80480132f0dc57a4d84aa84a34306b8ff683e4602b52fa1cc254174f4aba9fb6b0a28323880fa23d7144a124192954e2ae8c95d79b248f4f855f2e1d7c9cff0eda6f81ade2d8204a186a8ea6b8910badd07a2ddff0d830cb6501b768bf827088a951aeab13bb7c006430a2aba8ffc6f236abaa9c9",  # noqa: E501
-        "out_ciphertext": "69368b3bc476a79d8c7783b2f8c73fb738016bb7b0345f300920855807168ae39991f2f15ecb065a9d883bafa431e2ca44fd42e064fd08b158bd1576d9be47afa2818de7a9d4dd000421a39e72d4bb32",  # noqa: E501
-        "rcv": "3f00000000000000000000000000000000000000000000000000000000000000",
-        "rseed": "2b00000000000000000000000000000000000000000000000000000000000000",
-        "spend_value": 0,
-        "value": 5000,
-        "recipient": "ede3d2ce08c11d8c5c7bfe6814cedafd96c160c3d879cb270946f1ab6fdf442a15648d7c0b3c9fd052e20a",
-    }
     ORCHARD_BUNDLE = PcztOrchardBundle(
         actions=[
-            _strict_orchard_action(RECIPIENT_ORCHARD_ACTION),
-            _strict_orchard_action(CHANGE_ORCHARD_ACTION),
+            _strict_orchard_action(_TO_ORCHARD_RECIPIENT_ACTION),
+            _strict_orchard_action(_TO_ORCHARD_CHANGE_ACTION),
         ],
         flags=3,
         value_balance=-95000,
@@ -1685,9 +1688,53 @@ def test_pczt_sign_tx_v5_transparent_to_orchard_with_change(
         EXPECTED_AUTH_SIG,
         TRANSPARENT_OUTPUTS,
         ORCHARD_BUNDLE,
-        transparent_input=TRANSPARENT_INPUT,
+        transparent_input=_TO_ORCHARD_WITH_CHANGE_INPUT,
         prevout_tx=TX_PREVOUT_BYTES,
     )
+
+
+# The note ciphertext is the compact prefix the value is read from, then the memo, then the AEAD tag.
+_NOTE_CIPHERTEXT_COMPACT_PREFIX_SIZE = 52
+_NOTE_CIPHERTEXT_SIZE = 580
+
+
+@pytest.mark.parametrize(
+    "flipped_byte",
+    [_NOTE_CIPHERTEXT_COMPACT_PREFIX_SIZE, _NOTE_CIPHERTEXT_SIZE - 1],
+    ids=["memo", "tag"],
+)
+def test_pczt_orchard_change_with_altered_ciphertext_rejected(backend, flipped_byte: int):
+    """A change output whose note ciphertext does not authenticate is refused.
+
+    The change action of test_pczt_sign_tx_v5_transparent_to_orchard_with_change, with one byte
+    flipped past the compact prefix: its value, recipient and commitment still check out, but the
+    wallet could not decrypt the note the transaction would carry.
+    """
+    change = dict(_TO_ORCHARD_CHANGE_ACTION)
+    ciphertext = bytearray.fromhex(change["enc_ciphertext"])
+    ciphertext[flipped_byte] ^= 0x01
+    change["enc_ciphertext"] = ciphertext.hex()
+    orchard_bundle = PcztOrchardBundle(
+        actions=[
+            _strict_orchard_action(_TO_ORCHARD_RECIPIENT_ACTION),
+            _strict_orchard_action(change),
+        ],
+        flags=3,
+        value_balance=-95000,
+        anchor=bytes.fromhex("ae2935f1dfd8a24aed7c70df7de3a668eb7a49b1319880dde2bbd9031ae5d82f"),
+    )
+    client = ZcashCommandSender(backend)
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.send_pczt(
+            pczt_global=PcztGlobal(),
+            transparent_inputs=[_TO_ORCHARD_WITH_CHANGE_INPUT],
+            transparent_outputs=[],
+            orchard_bundle=orchard_bundle,
+        ):
+            pytest.fail("Device accepted an Orchard change output whose ciphertext does not authenticate")
+
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
 
 
 def test_pczt_sign_tx_v5_transparent_to_orchard_self_transfer_displays_internal(

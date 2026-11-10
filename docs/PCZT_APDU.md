@@ -97,6 +97,10 @@ packet with `IncorrectData`, ending the PCZT session:
   signs for. Two change outputs naming different accounts are refused with
   `IncorrectData` while the payload is parsed: whichever one a signing command
   matched, the other would stay hidden.
+- A shielded output is accepted as **change only once its whole `enc_ciphertext`
+  authenticates** under the internal viewing key, memo and tag included, in both
+  the Orchard and the Ironwood pool. An output whose compact prefix decrypts but
+  whose ciphertext does not authenticate is refused like any undecryptable output.
 - A transparent `script_pubkey` is at most 252 bytes — the largest value a
   one-byte CompactSize encodes, which is the limit the host applies on its own
   side.

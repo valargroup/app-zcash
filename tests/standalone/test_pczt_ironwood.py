@@ -1747,6 +1747,41 @@ def test_pczt_ironwood_zero_randomizer_rejected(backend):
     assert e.value.status == Errors.SW_INVALID_TRANSACTION
 
 
+# The note ciphertext is the compact prefix the value is read from, then the memo, then the AEAD tag.
+_NOTE_CIPHERTEXT_COMPACT_PREFIX_SIZE = 52
+_NOTE_CIPHERTEXT_SIZE = 580
+
+
+@pytest.mark.parametrize(
+    "flipped_byte",
+    [_NOTE_CIPHERTEXT_COMPACT_PREFIX_SIZE, _NOTE_CIPHERTEXT_SIZE - 1],
+    ids=["memo", "tag"],
+)
+def test_pczt_ironwood_change_with_altered_ciphertext_rejected(backend, flipped_byte: int):
+    """A change output whose note ciphertext does not authenticate is refused.
+
+    The change action of test_pczt_ironwood_display_shield, with one byte flipped past the compact
+    prefix: its value, recipient and commitment still check out, but the wallet could not decrypt
+    the note the transaction would carry.
+    """
+    client = ZcashCommandSender(backend)
+    bundle = _ironwood_shield_bundle()
+    ciphertext = bytearray(bundle.actions[0].enc_ciphertext)
+    ciphertext[flipped_byte] ^= 0x01
+    bundle.actions[0].enc_ciphertext = bytes(ciphertext)
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.send_pczt(
+            pczt_global=PCZT_V6_GLOBAL,
+            transparent_inputs=[_TRANSPARENT_INPUT_11K],
+            transparent_outputs=[],
+            ironwood_bundle=bundle,
+        ):
+            pytest.fail("Device accepted an Ironwood change output whose ciphertext does not authenticate")
+
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+
+
 @pytest.mark.skip(
     reason="Unreachable by construction, so there is nothing to exercise. read_ironwood_value "
     "bounds every spend and output value to MAX_MONEY (2.1e15 zatoshis) via "

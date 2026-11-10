@@ -674,10 +674,19 @@ impl PcztParser {
             return Ok(false);
         };
 
-        let compact = self.current_orchard_compact_action(enc_ciphertext);
         let network = keys.network;
+        let action = OrchardActionCiphertext {
+            compact: self.current_orchard_compact_action(enc_ciphertext),
+            rk: self.current_action.rk,
+            cv_net: self.current_action.cv_net,
+            enc_ciphertext,
+            out_ciphertext: *out_ciphertext,
+        };
 
-        match decipher_compact_value(&keys.internal_ivk, &compact, NOTE_VERSION_ORCHARD) {
+        // Change is hidden from the review, so its whole ciphertext is authenticated, not only the
+        // compact prefix that carries the value: the signed transaction must hold a note the
+        // wallet can decrypt.
+        match decipher_change_with_ivk(&keys.internal_ivk, &action, NOTE_VERSION_ORCHARD) {
             Ok(Some(output)) => {
                 self.validate_deciphered_orchard_output(&output)?;
                 self.push_deciphered_orchard_output(ctx, output, network, true)?;
@@ -687,16 +696,8 @@ impl PcztParser {
             Err(ledger_zcash_crypto::Error::OutOfMemory) => {
                 return Err(ParserError::from_sw(AppSW::NotEnoughMemorySpace));
             }
-            Err(err) => debug!("PCZT orchard compact decryption failed: {:?}", err),
+            Err(err) => debug!("PCZT orchard internal IVK decryption failed: {:?}", err),
         }
-
-        let action = OrchardActionCiphertext {
-            compact,
-            rk: self.current_action.rk,
-            cv_net: self.current_action.cv_net,
-            enc_ciphertext,
-            out_ciphertext: *out_ciphertext,
-        };
 
         match decipher_value_with_ovk(&keys.external_ovk, &action, NOTE_VERSION_ORCHARD) {
             Ok(Some(output)) => {

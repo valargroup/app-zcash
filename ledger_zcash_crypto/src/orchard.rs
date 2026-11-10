@@ -103,7 +103,17 @@ pub fn decipher_value_with_ivk(
     action: &OrchardActionCiphertext<'_>,
     expected_note_version: u8,
 ) -> Result<Option<DecipheredOrchardOutput>, Error> {
-    try_note_decryption_with_ivk(ivk, action, expected_note_version)
+    try_note_decryption_with_ivk(ivk, action, expected_note_version, true)
+}
+
+/// [`decipher_value_with_ivk`] without the memo: the whole ciphertext is still authenticated, but
+/// nothing is allocated for a memo the caller never shows.
+pub fn decipher_change_with_ivk(
+    ivk: &[u8; HASH_SIZE],
+    action: &OrchardActionCiphertext<'_>,
+    expected_note_version: u8,
+) -> Result<Option<DecipheredOrchardOutput>, Error> {
+    try_note_decryption_with_ivk(ivk, action, expected_note_version, false)
 }
 
 /// Canonical nonidentity `g_d` and `pk_d`; private fields keep unchecked encodings out.
@@ -374,6 +384,7 @@ fn try_note_decryption_with_ivk(
     ivk: &[u8; HASH_SIZE],
     action: &OrchardActionCiphertext<'_>,
     expected_note_version: u8,
+    keep_memo: bool,
 ) -> Result<Option<DecipheredOrchardOutput>, Error> {
     let compact = &action.compact;
     let rho = match pallas_base_from_repr(compact.nullifier) {
@@ -416,10 +427,15 @@ fn try_note_decryption_with_ivk(
     };
     let pk_d = crate::orchard_pk_d_from_base(&ivk, &g_d)?;
 
-    let mut memo = Vec::new();
-    memo.try_reserve_exact(ORCHARD_MEMO_SIZE)
-        .map_err(|_| Error::OutOfMemory)?;
-    memo.extend_from_slice(&note_plaintext[ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE..]);
+    let memo = if keep_memo {
+        let mut memo = Vec::new();
+        memo.try_reserve_exact(ORCHARD_MEMO_SIZE)
+            .map_err(|_| Error::OutOfMemory)?;
+        memo.extend_from_slice(&note_plaintext[ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE..]);
+        Some(memo.into_boxed_slice())
+    } else {
+        None
+    };
 
     parse_and_validate_note_plaintext(
         compact,
@@ -427,7 +443,7 @@ fn try_note_decryption_with_ivk(
         &pk_d,
         None,
         &rho,
-        Some(memo.into_boxed_slice()),
+        memo,
         expected_note_version,
         Some(&g_d),
     )
@@ -1045,6 +1061,46 @@ mod tests {
                 tampered[offset] ^= 0x01;
                 let action = own_account_action(OWN_CMX, OWN_EPK, &tampered);
                 is_not_recognized(&OWN_ACCOUNT_1_INTERNAL_IVK, &action)?;
+            }
+            Ok(())
+        },
+    };
+
+    #[test_case]
+    const CHANGE_DECRYPTION_AUTHENTICATES_WITHOUT_KEEPING_THE_MEMO: TestType = TestType {
+        modname: module_path!(),
+        name: "change_decryption_authenticates_without_keeping_the_memo",
+        f: || {
+            let action = own_account_action(OWN_CMX, OWN_EPK, &OWN_ENC_CIPHERTEXT);
+            let output = decipher_change_with_ivk(
+                &OWN_ACCOUNT_1_INTERNAL_IVK,
+                &action,
+                NOTE_VERSION_IRONWOOD,
+            )
+            .map_err(|_| ())?
+            .ok_or(())?;
+            if output.value != OWN_VALUE
+                || output.raw_address != OWN_RECIPIENT
+                || output.memo.is_some()
+            {
+                return Err(());
+            }
+
+            for offset in [
+                ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE,
+                ORCHARD_ENC_CIPHERTEXT_SIZE - 1,
+            ] {
+                let mut tampered = OWN_ENC_CIPHERTEXT;
+                tampered[offset] ^= 0x01;
+                let action = own_account_action(OWN_CMX, OWN_EPK, &tampered);
+                match decipher_change_with_ivk(
+                    &OWN_ACCOUNT_1_INTERNAL_IVK,
+                    &action,
+                    NOTE_VERSION_IRONWOOD,
+                ) {
+                    Ok(None) => {}
+                    _ => return Err(()),
+                }
             }
             Ok(())
         },
