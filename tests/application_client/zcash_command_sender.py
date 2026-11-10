@@ -419,6 +419,11 @@ class ZcashCommandSender:
     ) -> None:
         # Send outputs chunks
         outputs: list[dict] = self.tx_chunks["outputs"]  # type: ignore
+        # The legacy flow streams at least one transparent output, and the last one goes out in a
+        # separate APDU below. A transaction without any is valid Zcash, but not something this
+        # flow can send: say so rather than fail on an index.
+        if not outputs:
+            raise ValueError("The legacy signing flow needs at least one transparent output")
         outputs_num = len(outputs)
         outputs_num_bytes = outputs_num.to_bytes(1, byteorder="big")
 
