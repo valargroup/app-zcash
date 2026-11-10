@@ -251,7 +251,8 @@ def split_tx_to_chunks(buf: bytes, is_v4_nu6: bool = False) -> list[bytes]:
     # chunker disagree on the layout, which is exactly the misframing worth catching.
     if i != len(buf):
         print(f"Not consumed bytes: {buf[i:].hex()}")
-    assert i == len(buf), "Transaction splitting did not consume all bytes!"
+    if i != len(buf):
+        raise ValueError("Transaction splitting did not consume all bytes!")
 
     return chunks
 
@@ -317,9 +318,11 @@ def split_tx_v5_for_hash_input(buf: bytes) -> dict[str, object]:
 
     shielded_prefix_start = i
     sap_sp, i = read_compactsize(buf, i)
-    assert sap_sp == 0, "Sapling spends not supported in this chunking function!"
+    if sap_sp != 0:
+        raise ValueError("Sapling spends not supported in this chunking function!")
     sap_out, i = read_compactsize(buf, i)
-    assert sap_out == 0, "Sapling outputs not supported in this chunking function!"
+    if sap_out != 0:
+        raise ValueError("Sapling outputs not supported in this chunking function!")
     orch, i = read_compactsize(buf, i)
     checked_count(orch, buf, i, ACTION_SIZE, "Orchard actions")
     shielded_prefix = buf[shielded_prefix_start:i]
@@ -349,8 +352,8 @@ def split_tx_v5_for_hash_input(buf: bytes) -> dict[str, object]:
 
     # Real Orchard transactions include authorization data after the digest section.
     # It is excluded from ZIP-244 hashing, so only the digest-relevant prefix is chunked.
-    if i != len(buf) and orch == 0:
-        assert i == len(buf), "Transaction splitting did not consume all bytes!"
+    if orch == 0 and i != len(buf):
+        raise ValueError("Transaction splitting did not consume all bytes!")
 
     return {
         "header": header,
@@ -440,8 +443,10 @@ def convert_raw_tx_v5_orchard_to_app_format(buf: bytes, prevout_txs: bytes | lis
     orchard_actions, i = read_compactsize(buf, i)
     checked_count(orchard_actions, buf, i, ACTION_SIZE, "Orchard actions")
 
-    assert sapling_spends == 0, "Raw Sapling spends are not supported in this converter!"
-    assert sapling_outputs == 0, "Raw Sapling outputs are not supported in this converter!"
+    if sapling_spends != 0:
+        raise ValueError("Raw Sapling spends are not supported in this converter!")
+    if sapling_outputs != 0:
+        raise ValueError("Raw Sapling outputs are not supported in this converter!")
 
     tx.extend(write_varint(sapling_spends))
     tx.extend(write_varint(sapling_outputs))
@@ -466,8 +471,10 @@ def convert_raw_tx_v5_orchard_to_app_format(buf: bytes, prevout_txs: bytes | lis
         out_ciphertext = buf[i : i + 80]
         i += 80
 
-        assert len(enc_ciphertext) == 580, "Invalid Orchard encCiphertext size!"
-        assert len(out_ciphertext) == 80, "Invalid Orchard outCiphertext size!"
+        if len(enc_ciphertext) != 580:
+            raise ValueError("Invalid Orchard encCiphertext size!")
+        if len(out_ciphertext) != 80:
+            raise ValueError("Invalid Orchard outCiphertext size!")
 
         compact_chunks.append(nullifier + cmx + ephemeral_key + enc_ciphertext[:52])
         memo_chunks.append(enc_ciphertext[52:564])
@@ -477,9 +484,12 @@ def convert_raw_tx_v5_orchard_to_app_format(buf: bytes, prevout_txs: bytes | lis
     value_balance = buf[i + 1 : i + 1 + 8]
     anchor = buf[i + 1 + 8 : i + 1 + 8 + 32]
 
-    assert len(flags) == 1, "Missing Orchard flags!"
-    assert len(value_balance) == 8, "Missing Orchard value balance!"
-    assert len(anchor) == 32, "Missing Orchard anchor!"
+    if len(flags) != 1:
+        raise ValueError("Missing Orchard flags!")
+    if len(value_balance) != 8:
+        raise ValueError("Missing Orchard value balance!")
+    if len(anchor) != 32:
+        raise ValueError("Missing Orchard anchor!")
 
     tx.extend(b"".join(compact_chunks))
     tx.extend(b"".join(memo_chunks))

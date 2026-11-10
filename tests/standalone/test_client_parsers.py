@@ -79,3 +79,15 @@ def test_chunkers_refuse_a_script_longer_than_the_buffer(chunker):
 
     with pytest.raises(ValueError, match="scriptSig"):
         chunker(one_input_with_long_script)
+
+
+@pytest.mark.parametrize(
+    "actions",
+    [pytest.param(0, id="no_action"), pytest.param(1, id="one_action")],
+)
+def test_orchard_conversion_refuses_a_bundle_cut_before_its_digest_fields(actions):
+    # Explicit checks rather than asserts: these must hold under `python -O` too.
+    cut_after_actions = _declaring(0, 0, 0, 0, actions) + bytes(actions * (32 * 5 + 580 + 80))
+
+    with pytest.raises(ValueError, match="Missing Orchard flags"):
+        convert_raw_tx_v5_orchard_to_app_format(cut_after_actions, b"")
