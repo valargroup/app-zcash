@@ -6,10 +6,10 @@
   input key is stored as a marker byte then the key. As after any update, the app draws a new
   trusted input key on first start, so trusted inputs obtained before the update are refused and
   must be requested again
-
+- Security fixes
+ 
 ## 3.11.0
 
-- Security fixes
 - Show the unified address the user entered for an output. The host sends the receivers other
   than the paid one and the device rebuilds and shows the full address, for shielded and
   transparent outputs (output extension tag `0x02`)
