@@ -44,6 +44,7 @@ from .own_account_vectors import (
     MALFORMED_OUTPUT_EXTENSIONS,
     own_account_ironwood_action,
 )
+from .refused_output import assert_output_refused_at_review
 from .unverified_address_consent import (
     confirm_unverified_address_if_shown,
     continue_past_unverified_address_if_shown,
@@ -765,6 +766,42 @@ def test_pczt_v6_both_pools_sign_independently(
 
     ironwood_sig = client.pczt_sign_ironwood(action_index=0).data
     assert len(ironwood_sig) == 64
+
+
+def test_pczt_v6_orchard_refused_output_waits_for_the_ironwood_review(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    """A refused Orchard output lets the whole Ironwood bundle parse, then ends the transaction
+    where its review would start; the next transaction is unaffected."""
+    client = ZcashCommandSender(backend)
+    orchard_bundle = _valid_orchard_bundle()
+    refused = orchard_bundle.actions[0]
+    refused.cmx = refused.cmx[:-1] + bytes([refused.cmx[-1] ^ 1])
+
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
+            pczt_global=PCZT_V6_GLOBAL,
+            transparent_inputs=[],
+            transparent_outputs=[_TRANSPARENT_OUTPUT_599K],
+            orchard_bundle=orchard_bundle,
+            ironwood_bundle=_valid_ironwood_bundle(),
+        ),
+    )
+    with pytest.raises(ExceptionRAPDU):
+        client.pczt_sign_orchard(action_index=0)
+
+    with client.send_pczt(
+        pczt_global=PCZT_V6_GLOBAL,
+        transparent_inputs=[],
+        transparent_outputs=[_TRANSPARENT_OUTPUT_599K],
+        orchard_bundle=_valid_orchard_bundle(),
+        ironwood_bundle=_valid_ironwood_bundle(),
+    ):
+        _review_approve(scenario_navigator, "test_pczt_v6_both_pools_sign_independently")
+    assert len(client.pczt_sign_orchard(action_index=0).data) == 64
+    assert len(client.pczt_sign_ironwood(action_index=0).data) == 64
 
 
 def test_pczt_v6_orchard_sign_replay_in_session_rejected(
@@ -1494,13 +1531,13 @@ def test_pczt_ironwood_max_actions_exceeded_rejected(backend):
     assert e.value.status == Errors.SW_INVALID_TRANSACTION
 
 
-def test_pczt_ironwood_cmx_mismatch_rejected(backend):
+def test_pczt_ironwood_cmx_mismatch_rejected(backend, scenario_navigator: NavigateWithScenario):
     """Ironwood output with a cmx that does not match NoteCommitment(recipient, value, rseed) is rejected.
 
     The device recomputes the note commitment from the decrypted note fields; if it differs from
     compact.cmx the decryption is treated as a failure.  When no other decryption path succeeds
     (IVK mismatch, OVK mismatch, value != 0 so dummy branch is skipped), the transaction is
-    rejected with SW_INVALID_TRANSACTION.
+    refused where its review would start.
 
     This guards the clear-signing invariant: the displayed recipient/value must match compact.cmx,
     the field that enters the signature digest.  Without this check a compromised PCZT builder
@@ -1519,18 +1556,18 @@ def test_pczt_ironwood_cmx_mismatch_rejected(backend):
         anchor=bytes(32),
     )
 
-    with pytest.raises(ExceptionRAPDU) as e:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PCZT_V6_GLOBAL,
             transparent_inputs=[_TRANSPARENT_INPUT_11K],
             transparent_outputs=[],
             ironwood_bundle=bad_bundle,
-        ):
-            pass  # device rejects during action parsing, before review
-    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+        ),
+    )
 
 
-def test_pczt_ironwood_v3_note_tampered_cmx_rejected(backend):
+def test_pczt_ironwood_v3_note_tampered_cmx_rejected(backend, scenario_navigator: NavigateWithScenario):
     """ZIP 2005 V3 Ironwood output whose compact.cmx does not match note_commitment_v3() is rejected.
 
     A V3 enc_ciphertext is constructed by XOR-flipping the first byte of _DUMMY_ENC_CIPHERTEXT:
@@ -1542,8 +1579,8 @@ def test_pczt_ironwood_v3_note_tampered_cmx_rejected(backend):
 
     The note commitment check then calls note_commitment_v3(g_d, pk_d, value, rho, rseed) which
     produces the real V3 cmx (different from _DUMMY_CMX because rcm derivation differs). Since
-    compact.cmx is set to all-zero bytes (0x00 × 32), the mismatch is detected and the action
-    is rejected with SW_INVALID_TRANSACTION.
+    compact.cmx is set to all-zero bytes (0x00 × 32), the mismatch is detected and the
+    transaction is refused where its review would start.
 
     This directly exercises the clear-signing invariant added in parse_and_validate_note_plaintext:
     a PCZT builder that knows the device's IVK cannot substitute a different cmx while presenting
@@ -1570,15 +1607,15 @@ def test_pczt_ironwood_v3_note_tampered_cmx_rejected(backend):
         anchor=bytes(32),
     )
 
-    with pytest.raises(ExceptionRAPDU) as e:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PCZT_V6_GLOBAL,
             transparent_inputs=[_TRANSPARENT_INPUT_11K],
             transparent_outputs=[],
             ironwood_bundle=bad_bundle,
-        ):
-            pass  # device rejects during action parsing, before review
-    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+        ),
+    )
 
 
 def test_pczt_ironwood_v3_real_output_accepted(
@@ -1757,7 +1794,7 @@ _NOTE_CIPHERTEXT_SIZE = 580
     [_NOTE_CIPHERTEXT_COMPACT_PREFIX_SIZE, _NOTE_CIPHERTEXT_SIZE - 1],
     ids=["memo", "tag"],
 )
-def test_pczt_ironwood_change_with_altered_ciphertext_rejected(backend, flipped_byte: int):
+def test_pczt_ironwood_change_with_altered_ciphertext_rejected(backend, scenario_navigator: NavigateWithScenario, flipped_byte: int):
     """A change output whose note ciphertext does not authenticate is refused.
 
     The change action of test_pczt_ironwood_display_shield, with one byte flipped past the compact
@@ -1770,16 +1807,15 @@ def test_pczt_ironwood_change_with_altered_ciphertext_rejected(backend, flipped_
     ciphertext[flipped_byte] ^= 0x01
     bundle.actions[0].enc_ciphertext = bytes(ciphertext)
 
-    with pytest.raises(ExceptionRAPDU) as e:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PCZT_V6_GLOBAL,
             transparent_inputs=[_TRANSPARENT_INPUT_11K],
             transparent_outputs=[],
             ironwood_bundle=bundle,
-        ):
-            pytest.fail("Device accepted an Ironwood change output whose ciphertext does not authenticate")
-
-    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+        ),
+    )
 
 
 @pytest.mark.skip(
@@ -2227,7 +2263,7 @@ def test_pczt_ironwood_dummy_before_real_reuses_account_keys(
 @pytest.mark.parametrize("field", [
     "signing_path", "rk", "nullifier", "spend_recipient", "cv_net", "ephemeral_key", "cmx",
 ])
-def test_pczt_ironwood_cached_keys_preserve_action_checks(backend, field):
+def test_pczt_ironwood_cached_keys_preserve_action_checks(backend, scenario_navigator: NavigateWithScenario, field):
     """A valid first action must not let a malformed second action reuse validation."""
     client = ZcashCommandSender(backend)
     bundle = _ironwood_bundle_with_external_recipient()
@@ -2240,13 +2276,18 @@ def test_pczt_ironwood_cached_keys_preserve_action_checks(backend, field):
         original = getattr(action, field)
         setattr(action, field, original[:-1] + bytes([original[-1] ^ 1]))
         expected = Errors.SW_INVALID_TRANSACTION
+    send = client.send_pczt(
+        pczt_global=PCZT_V6_GLOBAL,
+        transparent_inputs=[],
+        transparent_outputs=[],
+        ironwood_bundle=bundle,
+    )
+    # The output fields are checked against the account keys, so their refusal waits for the review.
+    if field in ("ephemeral_key", "cmx"):
+        assert_output_refused_at_review(scenario_navigator, send)
+        return
     with pytest.raises(ExceptionRAPDU) as error:
-        with client.send_pczt(
-            pczt_global=PCZT_V6_GLOBAL,
-            transparent_inputs=[],
-            transparent_outputs=[],
-            ironwood_bundle=bundle,
-        ):
+        with send:
             pytest.fail(f"Device accepted a cached-account action with invalid {field}")
     assert error.value.status == expected
     assert not error.value.data
@@ -2355,21 +2396,19 @@ def test_pczt_ironwood_change_split_across_notes_signs(
     assert len(client.pczt_sign_transparent(input_index=0).data) >= 70
 
 
-def test_pczt_ironwood_change_notes_count_against_the_output_budget(backend):
-    """A sixth change note beside one recipient is a seventh retained shielded output: refused."""
+def test_pczt_ironwood_change_notes_count_against_the_output_budget(backend, scenario_navigator: NavigateWithScenario):
+    """A sixth change note beside one recipient is a seventh retained shielded output: refused at the review."""
     client = ZcashCommandSender(backend)
 
-    with pytest.raises(ExceptionRAPDU) as error:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PCZT_V6_GLOBAL,
-            transparent_inputs=[_TRANSPARENT_INPUT_11K],
+            transparent_inputs=[_TRANSPARENT_INPUT_100K],
             transparent_outputs=[],
             ironwood_bundle=_split_change_bundle(6),
-        ):
-            pass
-
-    assert error.value.status == Errors.SW_NOT_ENOUGH_MEMORY_SPACE
-    assert not error.value.data
+        ),
+    )
 
 
 def test_pczt_ironwood_shield_into_split_notes_shows_each_note(
@@ -2420,7 +2459,7 @@ def test_pczt_ironwood_split_change_in_another_account_yields_no_signature(
     assert not error.value.data
 
 
-def test_pczt_ironwood_transparent_and_shielded_change_refused(backend):
+def test_pczt_ironwood_transparent_and_shielded_change_refused(backend, scenario_navigator: NavigateWithScenario):
     client = ZcashCommandSender(backend)
     pubkey = client._compressed_pubkey_from_path(_OWN_CHANGE_PATH)  # pylint: disable=W0212
     own_change = PcztTransparentOutput(
@@ -2429,34 +2468,34 @@ def test_pczt_ironwood_transparent_and_shielded_change_refused(backend):
         signing_path=_OWN_CHANGE_PATH,
     )
 
-    with pytest.raises(ExceptionRAPDU) as error:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PCZT_V6_GLOBAL,
             transparent_inputs=[_TRANSPARENT_INPUT_100K],
             transparent_outputs=[own_change],
             ironwood_bundle=_split_change_bundle(1),
-        ):
-            pass
-
-    assert error.value.status == Errors.SW_INVALID_TRANSACTION
-    assert not error.value.data
+        ),
+    )
 
 
-def test_pczt_ironwood_shield_into_too_many_notes_refused(backend):
-    """A fifth revealed note would put a fifth shielded output on the review: refused."""
+def test_pczt_ironwood_shield_into_too_many_notes_refused(backend, scenario_navigator: NavigateWithScenario):
+    """A fifth revealed note would put a fifth shielded output on the review: refused at the review.
+
+    Revealing depends on every output being the account's change, so the refusal is answered like
+    a refused output: a status word of its own would tell the host the notes belong to the account.
+    """
     client = ZcashCommandSender(backend)
 
-    with pytest.raises(ExceptionRAPDU) as error:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PCZT_V6_GLOBAL,
             transparent_inputs=[_TRANSPARENT_INPUT_100K],
             transparent_outputs=[],
             ironwood_bundle=_split_change_bundle(5, with_recipient=False),
-        ):
-            pass
-
-    assert error.value.status == Errors.SW_NOT_ENOUGH_MEMORY_SPACE
-    assert not error.value.data
+        ),
+    )
 
 
 def test_pczt_ironwood_four_recipients_and_a_change_note_sign(
@@ -2617,11 +2656,17 @@ def test_pczt_ironwood_own_account_transfer_rejected_by_user(backend, scenario_n
     [IRONWOOD_ACCOUNT_1_INTERNAL_INTERNAL_OVK, IRONWOOD_ACCOUNT_1_INTERNAL_NO_OVK],
     ids=["internal_ovk", "no_ovk"],
 )
-def test_pczt_ironwood_own_account_output_undeclared_is_refused(backend, vector):
+def test_pczt_ironwood_own_account_output_undeclared_is_refused(backend, scenario_navigator: NavigateWithScenario, vector):
+    """Without its declaration, another account's output is checked against the spent account only."""
     client = ZcashCommandSender(backend)
     bundle = _own_account_ironwood_bundle(own_account_ironwood_action(vector, declared=None))
 
-    _assert_own_account_ironwood_refused(client, bundle)
+    assert_output_refused_at_review(scenario_navigator, _send_own_account_ironwood(client, bundle))
+
+    assert client.own_account_prompts == []
+    with pytest.raises(ExceptionRAPDU):
+        client.pczt_sign_ironwood(action_index=0)
+    assert client.get_version().status == 0x9000
 
 
 def test_pczt_ironwood_own_account_declared_for_a_recipient_outside_the_seed_is_refused(

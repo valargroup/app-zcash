@@ -101,6 +101,7 @@ pub enum SwapAppErrorCode {
     UnsupportedDestinationExtraId = 0x08,
     OwnAccountDestination = 0x09,
     EmptyDestination = 0x0A,
+    ShieldedBundle = 0x0B,
 }
 
 impl SwapAppErrorCodeTrait for SwapAppErrorCode {
@@ -117,6 +118,16 @@ pub fn own_account_destination_error() -> SwapError<SwapAppErrorCode> {
         SwapErrorCommonCode::ErrorWrongDestination,
         SwapAppErrorCode::OwnAccountDestination,
         "Destination is another account of the seed".to_string(),
+    )
+}
+
+/// Refusal of a shielded bundle carrying actions: a swap spends and pays transparent funds only.
+pub fn shielded_bundle_error() -> SwapError<SwapAppErrorCode> {
+    error!("Swap transaction carries shielded actions");
+    SwapError::with_message(
+        SwapErrorCommonCode::ErrorGeneric,
+        SwapAppErrorCode::ShieldedBundle,
+        "Shielded actions are not supported in a swap".to_string(),
     )
 }
 

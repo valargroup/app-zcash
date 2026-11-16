@@ -111,6 +111,13 @@ pub const UNVERIFIED_ADDRESS_TITLE: &str = "Address cannot be checked";
 pub const UNVERIFIED_ADDRESS_DESCRIPTION: &str = "This address format can't be displayed on your device. Only continue if you can check it another way.";
 pub const UNVERIFIED_ADDRESS_ACCEPT: &str = "Continue";
 pub const UNVERIFIED_ADDRESS_REJECT: &str = "Reject transaction";
+// Shown in place of the review when an output of the transaction could not be checked. Both
+// answers reject: the screen only makes the refusal wait for the user.
+pub const REFUSED_OUTPUT_TITLE: &str = "Transaction cannot be verified";
+pub const REFUSED_OUTPUT_DESCRIPTION: &str =
+    "An output of this transaction could not be checked. It will be rejected.";
+pub const REFUSED_OUTPUT_CONFIRM: &str = "Reject transaction";
+pub const REFUSED_OUTPUT_CANCEL: &str = "Close";
 // Field value shown beside an output address that cannot be matched to the one the user entered.
 pub const UNVERIFIED_ADDRESS_FIELD_VALUE: &str =
     "This address cannot be checked against the one you entered";

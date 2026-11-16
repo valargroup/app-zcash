@@ -4,6 +4,7 @@ use ledger_device_sdk::nbgl::NbglGlyph;
 pub mod address;
 pub mod menu;
 pub mod own_account;
+pub mod refused_output;
 pub mod sign;
 pub mod unverified_address;
 

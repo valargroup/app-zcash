@@ -20,6 +20,11 @@ from application_client.zcash_command_sender import Errors, ZcashCommandSender
 from ragger.error import ExceptionRAPDU
 from ragger.navigator import NavigateWithScenario
 
+from .refused_output import (
+    REVIEWED_TRANSPARENT_INPUT,
+    REVIEWED_TRANSPARENT_OUTPUT,
+    assert_output_refused_at_review,
+)
 from .test_pczt import (
     _mixed_real_and_dummy_orchard_bundle,
     _review_approve,
@@ -101,6 +106,12 @@ def _assert_refused_then_answers(client: ZcashCommandSender, send) -> None:
         with send():
             pass
     assert error.value.status == Errors.SW_INVALID_TRANSACTION
+    assert client.get_version().status == 0x9000
+
+
+def _assert_refused_at_review_then_answers(scenario_navigator: NavigateWithScenario, client: ZcashCommandSender, send) -> None:
+    """A refused shielded output is answered where the review would start, like any other."""
+    assert_output_refused_at_review(scenario_navigator, send())
     assert client.get_version().status == 0x9000
 
 
@@ -233,30 +244,32 @@ def test_pczt_orchard_malformed_user_address_is_refused(backend, extensions: byt
     _assert_refused_then_answers(client, lambda: _send_orchard(client, _orchard_bundle(extensions)))
 
 
-def test_pczt_orchard_user_address_on_a_dummy_output_is_refused(backend):
+def test_pczt_orchard_user_address_on_a_dummy_output_is_refused(backend, scenario_navigator: NavigateWithScenario):
     client = ZcashCommandSender(backend)
     bundle = copy.deepcopy(_valid_orchard_bundle())
     dummy = bundle.actions[0]
     dummy.output_extensions = user_address_extension(SHIELDED_ITEMS)
 
-    _assert_refused_then_answers(
+    _assert_refused_at_review_then_answers(
+        scenario_navigator,
         client,
         lambda: client.send_pczt(
             pczt_global=PcztGlobal(),
-            transparent_inputs=[],
-            transparent_outputs=[],
+            transparent_inputs=[REVIEWED_TRANSPARENT_INPUT],
+            transparent_outputs=[REVIEWED_TRANSPARENT_OUTPUT],
             orchard_bundle=bundle,
         ),
     )
 
 
-def test_pczt_orchard_user_address_on_a_change_output_is_refused(backend):
+def test_pczt_orchard_user_address_on_a_change_output_is_refused(backend, scenario_navigator: NavigateWithScenario):
     client = ZcashCommandSender(backend)
     bundle = copy.deepcopy(_mixed_real_and_dummy_orchard_bundle())
     change = next(action for action in bundle.actions if action.spend_value == 0 and action.value != 0)
     change.output_extensions = user_address_extension(SHIELDED_ITEMS)
 
-    _assert_refused_then_answers(
+    _assert_refused_at_review_then_answers(
+        scenario_navigator,
         client,
         lambda: client.send_pczt(
             pczt_global=PcztGlobal(),
@@ -335,21 +348,21 @@ def test_pczt_ironwood_malformed_user_address_is_refused(backend, extensions: by
     _assert_refused_then_answers(client, lambda: _send_ironwood(client, _ironwood_bundle(extensions)))
 
 
-def test_pczt_ironwood_user_address_on_a_dummy_output_is_refused(backend):
+def test_pczt_ironwood_user_address_on_a_dummy_output_is_refused(backend, scenario_navigator: NavigateWithScenario):
     client = ZcashCommandSender(backend)
     bundle = copy.deepcopy(_mixed_real_and_dummy_ironwood_bundle())
     dummy = next(action for action in bundle.actions if action.value == 0)
     dummy.output_extensions = user_address_extension(SHIELDED_ITEMS)
     dummy.note_plaintext_version = 0x03
 
-    _assert_refused_then_answers(client, lambda: _send_ironwood(client, bundle))
+    _assert_refused_at_review_then_answers(scenario_navigator, client, lambda: _send_ironwood(client, bundle))
 
 
-def test_pczt_ironwood_user_address_on_a_change_output_is_refused(backend):
+def test_pczt_ironwood_user_address_on_a_change_output_is_refused(backend, scenario_navigator: NavigateWithScenario):
     client = ZcashCommandSender(backend)
     bundle = copy.deepcopy(_ironwood_bundle_with_external_recipient())
     bundle.actions[1] = _dummy_ironwood_action()
     bundle.actions[1].output_extensions = user_address_extension(SHIELDED_ITEMS)
     bundle.actions[1].note_plaintext_version = 0x03
 
-    _assert_refused_then_answers(client, lambda: _send_ironwood(client, bundle))
+    _assert_refused_at_review_then_answers(scenario_navigator, client, lambda: _send_ironwood(client, bundle))

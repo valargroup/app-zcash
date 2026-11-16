@@ -16,6 +16,7 @@ from application_client.zcash_verify_sign import (
     nu5_signature_digests,
 )
 from ragger.error import ExceptionRAPDU
+from .refused_output import assert_output_refused_at_review
 from .test_pczt import _mixed_real_and_dummy_orchard_bundle, _review_approve
 from .test_pczt_ironwood import (
     PCZT_V6_GLOBAL,
@@ -167,7 +168,7 @@ _DIVERSIFIER_SIZE = 11
 @pytest.mark.parametrize("dummy_first", [False, True])
 @pytest.mark.parametrize("field", ["diversifier", "pk_d", "nullifier", "cmx"])
 @pytest.mark.parametrize("scope", ["external", "internal"])
-def test_pczt_key_reuse_rejects_a_tampered_later_spend(backend, pool, dummy_first, field, scope):
+def test_pczt_key_reuse_rejects_a_tampered_later_spend(backend, scenario_navigator, pool, dummy_first, field, scope):
     """The spend validated from cached account keys gets every per-action check."""
     client = ZcashCommandSender(backend)
     if scope == "external":
@@ -181,11 +182,16 @@ def test_pczt_key_reuse_rejects_a_tampered_later_spend(backend, pool, dummy_firs
         later.spend_recipient = _flip_byte(later.spend_recipient, _DIVERSIFIER_SIZE)
     else:
         setattr(later, field, _flip_byte(getattr(later, field), 0))
+    send = client.send_pczt(
+        pczt_global=PcztGlobal() if pool == "orchard" else PCZT_V6_GLOBAL,
+        transparent_inputs=[], transparent_outputs=[_TRANSPARENT_OUTPUT_299K],
+        **{f"{pool}_bundle": bundle},
+    )
+    # cmx belongs to the output, checked against the account keys: its refusal waits for the review.
+    if field == "cmx":
+        assert_output_refused_at_review(scenario_navigator, send)
+        return
     with pytest.raises(ExceptionRAPDU) as error:
-        with client.send_pczt(
-            pczt_global=PcztGlobal() if pool == "orchard" else PCZT_V6_GLOBAL,
-            transparent_inputs=[], transparent_outputs=[_TRANSPARENT_OUTPUT_299K],
-            **{f"{pool}_bundle": bundle},
-        ):
+        with send:
             pytest.fail("Tampered later spend reached review")
     assert error.value.status == Errors.SW_INVALID_TRANSACTION and not error.value.data

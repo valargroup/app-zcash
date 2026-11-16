@@ -1,5 +1,14 @@
 use super::*;
 
+/// What a recognized output has already held when its recognition stops: its retained-output
+/// slot, then its hidden or displayed entry. A refused output completes the rest, so that it
+/// holds exactly what change holds, never a slot twice.
+#[derive(Default)]
+pub(super) struct OutputRetention {
+    pub(super) claimed: bool,
+    pub(super) pushed: bool,
+}
+
 impl PcztParser {
     /// Reuses account material only after checking the complete cached path. The validation key is
     /// derived on the first real spend and wiped before review; each real action still checks rk.
@@ -186,10 +195,99 @@ impl PcztParser {
         }
     }
 
+    /// Keeps the parse going past a refused shielded output. Whether an output decrypts under the
+    /// account's keys must not reach the host before the user acts, so the refusal is raised by
+    /// `review_outputs` instead of this action's status word.
+    pub(super) fn defer_output_refusal(&mut self, recognized: Result<(), ParserError>) {
+        if let Err(err) = recognized {
+            debug!(
+                "PCZT shielded output refused, deferred to the review: {:?}",
+                err
+            );
+            self.output_refused = true;
+        }
+    }
+
+    /// Runs the recognition steps `work` has not run yet, on the current output's fields, so that
+    /// every output that reaches this point has cost a full recognition.
+    pub(super) fn complete_output_recognition(
+        &self,
+        keys: &OrchardDecipherKeys,
+        work: &mut RecognitionWork,
+        note_version: u8,
+        enc_ciphertext: &[u8],
+    ) {
+        let rseed = self
+            .current_action
+            .output_rseed
+            .unwrap_or(self.current_action.nullifier);
+        ledger_zcash_crypto::orchard::complete_recognition_work(
+            work,
+            &keys.internal_ivk,
+            &self.current_action.output_recipient,
+            self.current_action.output_value,
+            &self.current_action.nullifier,
+            &rseed,
+            note_version,
+            enc_ciphertext,
+            &self.current_action.ephemeral_key,
+        );
+    }
+
+    /// Finishes, for a refused output, what recognizing it would have done: the recognition steps
+    /// `work` has not run, then, unless the output already holds it, the change it would have been:
+    /// its retained-output claim and a hidden entry with its encoded address. Without it the
+    /// action answers sooner, and the transaction holds less, when the output is not the
+    /// account's or opened under its keys and then failed a check, and the host learns from time
+    /// or memory what the deferred refusal hides from the status word. The entry is never read:
+    /// a refused output refuses the transaction where its review would start. Honest
+    /// transactions refuse no output, so they never pay for it.
+    #[inline(never)]
+    pub(super) fn pad_refused_output_recognition(
+        &self,
+        ctx: &mut PcztParserCtx<'_>,
+        work: &mut RecognitionWork,
+        retention: &OutputRetention,
+        note_version: u8,
+        enc_ciphertext: &[u8],
+    ) {
+        let Some(keys) = ctx.tx_info.orchard_decipher_keys.as_ref() else {
+            return;
+        };
+        let network = keys.network;
+        self.complete_output_recognition(keys, work, note_version, enc_ciphertext);
+        if retention.pushed
+            || (!retention.claimed && claim_retained_shielded_output(ctx.tx_info).is_err())
+            || ctx.tx_info.outputs.try_reserve(1).is_err()
+        {
+            return;
+        }
+        let Ok(address) = UnifiedAddress::try_from_items(
+            Revision::R0,
+            alloc::vec![Uitem::Data(Receiver::Orchard(
+                self.current_action.output_recipient
+            ))],
+        )
+        .map(|address| address.encode(&network)) else {
+            return;
+        };
+        ctx.tx_info.outputs.push(TxOutput {
+            amount: self.current_action.output_value,
+            address,
+            is_change: true,
+            memo: None,
+            pool: TxPool::Orchard,
+            own_account: None,
+            address_kind: OutputAddressKind::Owned,
+        });
+    }
+
     pub(super) fn review_outputs(
         &mut self,
         ctx: &mut PcztParserCtx<'_>,
     ) -> Result<(), ParserError> {
+        // The checks that do not depend on the account's keys come first: answered after the
+        // refusal branch, they would only ever answer a transaction whose outputs were recognized.
         if ctx.tx_info.outputs.is_empty() {
             return Err(ParserError::from_str(
                 "No PCZT outputs to display (no transparent outputs, and no Orchard outputs could be decrypted)",
@@ -218,6 +316,10 @@ impl PcztParser {
             ironwood_vb
         );
 
+        if self.output_refused {
+            return self.refuse_reviewed_outputs(ctx);
+        }
+
         // An output to another seed account is not change: it is shown and the change stays hidden.
         // In the case of internal transfers between pools (for example, transparent -> Orchard or Orchard -> transparent),
         // we have to display the internal outputs on the clear-sign screen.
@@ -226,10 +328,12 @@ impl PcztParser {
         let has_external_output = ctx.tx_info.outputs.iter().any(|output| !output.is_change);
         let reveal_self_outputs = !has_external_output && ctx.swap_params.is_none();
         if reveal_self_outputs {
-            // Revealed change notes are displayed, so they must fit the display bound.
+            // Revealed change notes are displayed, so they must fit the display bound. Whether
+            // every output is change depends on the account's keys, so the refusal is answered
+            // like a refused output rather than with its own status word.
             if ctx.tx_info.retained_shielded_outputs > MAX_PCZT_SHIELDED_DISPLAYED_OUTPUTS_NUMBER {
                 error!("Too many shielded outputs to reveal on the review");
-                return Err(ParserError::from_sw(AppSW::NotEnoughMemorySpace));
+                return self.refuse_reviewed_outputs(ctx);
             }
             debug!("PCZT has no external outputs; displaying self-transfer output");
             // PCZT does not read tx_info.outputs after review; this only affects UI filtering.
@@ -260,19 +364,44 @@ impl PcztParser {
                 &ctx.tx_info.outputs,
                 fees
             ));
-        } else if !ok!(ui_display_tx(
-            ctx.comm,
-            &ctx.tx_info.outputs,
-            fees,
-            transfer_type,
-            ctx.tx_info.locktime,
-            ctx.tx_info.expiry_height,
-        )) {
-            return Err(ParserError::user());
+        } else {
+            match ui_display_tx(
+                ctx.comm,
+                &ctx.tx_info.outputs,
+                fees,
+                transfer_type,
+                ctx.tx_info.locktime,
+                ctx.tx_info.expiry_height,
+            ) {
+                Ok(true) => {}
+                Ok(false) => return Err(ParserError::user()),
+                // A review that cannot be drawn is refused like a refused output: answered
+                // before any screen, it would tell the host the outputs were all recognized.
+                Err(sw) => {
+                    error!("PCZT review could not be drawn: {:?}", sw);
+                    return self.refuse_reviewed_outputs(ctx);
+                }
+            }
         }
 
         self.outputs_reviewed = true;
 
         Ok(())
+    }
+
+    /// Ends a transaction holding a refused output where its review would start. The screen
+    /// blocks like the review, and its refusal answers `Deny` like a rejected review, so before
+    /// and after the user's answer the host sees what an unrelated transaction would draw.
+    fn refuse_reviewed_outputs(&mut self, ctx: &mut PcztParserCtx<'_>) -> Result<(), ParserError> {
+        self.orchard_fvk = None;
+        self.orchard_validation_key = None;
+        ctx.tx_info.orchard_decipher_keys = None;
+        discard_own_account_keys(ctx.tx_info);
+        self.clear_orchard_spending_key();
+        // Exchange drives the flow without interaction, after the user approved the swap there.
+        if ctx.swap_params.is_none() {
+            ui_show_refused_output(ctx.comm);
+        }
+        Err(ParserError::user())
     }
 }

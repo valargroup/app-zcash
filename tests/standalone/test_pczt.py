@@ -44,6 +44,11 @@ from .own_account_vectors import (
     ORCHARD_ACCOUNT_1_MEMO,
     own_account_orchard_action,
 )
+from .refused_output import (
+    REVIEWED_TRANSPARENT_INPUT,
+    REVIEWED_TRANSPARENT_OUTPUT,
+    assert_output_refused_at_review,
+)
 from .test_pczt_ironwood import (
     _NU6_3_BRANCH_ID,
     _NU7_BRANCH_ID,
@@ -1013,6 +1018,7 @@ def test_pczt_sign_tx_orchard_action_count_limit(
 
 def test_pczt_sign_tx_orchard_rk_mismatch_rejected(
     backend,
+    scenario_navigator: NavigateWithScenario,
 ):
     bad_rk = bytes([PCZT_ORCHARD_RK_ALPHA_1[0] ^ 1]) + PCZT_ORCHARD_RK_ALPHA_1[1:]
     orchard_bundle = PcztOrchardBundle(
@@ -1040,16 +1046,15 @@ def test_pczt_sign_tx_orchard_rk_mismatch_rejected(
 
     client = ZcashCommandSender(backend)
 
-    with pytest.raises(ExceptionRAPDU) as e:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PcztGlobal(),
-            transparent_inputs=[],
-            transparent_outputs=[],
+            transparent_inputs=[REVIEWED_TRANSPARENT_INPUT],
+            transparent_outputs=[REVIEWED_TRANSPARENT_OUTPUT],
             orchard_bundle=orchard_bundle,
-        ):
-            pytest.fail("Device accepted a PCZT Orchard action with mismatched rk")
-
-    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+        ),
+    )
 
 
 def test_pczt_sign_tx_orchard_missing_rcv_rejected(
@@ -1176,6 +1181,7 @@ def test_pczt_sign_tx_orchard_bad_rcv_rejected(
 
 def test_pczt_sign_tx_orchard_zero_value_undecryptable_rejected(
     backend,
+    scenario_navigator: NavigateWithScenario,
 ):
     orchard_bundle = PcztOrchardBundle(
         actions=[
@@ -1202,20 +1208,20 @@ def test_pczt_sign_tx_orchard_zero_value_undecryptable_rejected(
 
     client = ZcashCommandSender(backend)
 
-    with pytest.raises(ExceptionRAPDU) as e:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PcztGlobal(),
-            transparent_inputs=[],
-            transparent_outputs=[],
+            transparent_inputs=[REVIEWED_TRANSPARENT_INPUT],
+            transparent_outputs=[REVIEWED_TRANSPARENT_OUTPUT],
             orchard_bundle=orchard_bundle,
-        ):
-            pytest.fail("Device accepted an undecryptable zero-valued Orchard output")
-
-    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+        ),
+    )
 
 
 def test_pczt_sign_tx_orchard_dummy_cmx_mismatch_rejected(
     backend,
+    scenario_navigator: NavigateWithScenario,
 ):
     bad_cmx = bytes.fromhex("825f806345d7c2ae67fe186120cc5b8a370c2cedb55ccf76527e9efa43c94d30")
     bad_cmx = bytes([bad_cmx[0] ^ 1]) + bad_cmx[1:]
@@ -1248,20 +1254,20 @@ def test_pczt_sign_tx_orchard_dummy_cmx_mismatch_rejected(
 
     client = ZcashCommandSender(backend)
 
-    with pytest.raises(ExceptionRAPDU) as e:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PcztGlobal(),
-            transparent_inputs=[],
-            transparent_outputs=[],
+            transparent_inputs=[REVIEWED_TRANSPARENT_INPUT],
+            transparent_outputs=[REVIEWED_TRANSPARENT_OUTPUT],
             orchard_bundle=orchard_bundle,
-        ):
-            pytest.fail("Device accepted a dummy Orchard output with mismatched cmx")
-
-    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+        ),
+    )
 
 
 def test_pczt_sign_tx_orchard_dummy_bad_rseed_rejected(
     backend,
+    scenario_navigator: NavigateWithScenario,
 ):
     orchard_bundle = PcztOrchardBundle(
         actions=[
@@ -1292,20 +1298,20 @@ def test_pczt_sign_tx_orchard_dummy_bad_rseed_rejected(
 
     client = ZcashCommandSender(backend)
 
-    with pytest.raises(ExceptionRAPDU) as e:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PcztGlobal(),
-            transparent_inputs=[],
-            transparent_outputs=[],
+            transparent_inputs=[REVIEWED_TRANSPARENT_INPUT],
+            transparent_outputs=[REVIEWED_TRANSPARENT_OUTPUT],
             orchard_bundle=orchard_bundle,
-        ):
-            pytest.fail("Device accepted a dummy Orchard output with invalid rseed")
-
-    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+        ),
+    )
 
 
 def test_pczt_sign_tx_orchard_nullifier_mismatch_rejected(
     backend,
+    scenario_navigator: NavigateWithScenario,
 ):
     bad_nullifier = bytes([PCZT_ORCHARD_ACCOUNT0_SPEND_NULLIFIER[0] ^ 1]) + PCZT_ORCHARD_ACCOUNT0_SPEND_NULLIFIER[1:]
     orchard_bundle = PcztOrchardBundle(
@@ -1333,16 +1339,15 @@ def test_pczt_sign_tx_orchard_nullifier_mismatch_rejected(
 
     client = ZcashCommandSender(backend)
 
-    with pytest.raises(ExceptionRAPDU) as e:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PcztGlobal(),
-            transparent_inputs=[],
-            transparent_outputs=[],
+            transparent_inputs=[REVIEWED_TRANSPARENT_INPUT],
+            transparent_outputs=[REVIEWED_TRANSPARENT_OUTPUT],
             orchard_bundle=orchard_bundle,
-        ):
-            pytest.fail("Device accepted a PCZT Orchard action with mismatched nullifier")
-
-    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+        ),
+    )
 
 
 def test_pczt_sign_tx_v5_mult_outputs(
@@ -1703,38 +1708,112 @@ _NOTE_CIPHERTEXT_SIZE = 580
     [_NOTE_CIPHERTEXT_COMPACT_PREFIX_SIZE, _NOTE_CIPHERTEXT_SIZE - 1],
     ids=["memo", "tag"],
 )
-def test_pczt_orchard_change_with_altered_ciphertext_rejected(backend, flipped_byte: int):
+@pytest.mark.parametrize("refused_first", [False, True], ids=["refused_last", "refused_first"])
+def test_pczt_orchard_change_with_altered_ciphertext_rejected(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+    flipped_byte: int,
+    refused_first: bool,
+):
     """A change output whose note ciphertext does not authenticate is refused.
 
     The change action of test_pczt_sign_tx_v5_transparent_to_orchard_with_change, with one byte
     flipped past the compact prefix: its value, recipient and commitment still check out, but the
-    wallet could not decrypt the note the transaction would carry.
+    wallet could not decrypt the note the transaction would carry. Its action, behind dummy spends
+    only, answers like an accepted one wherever it sits: the refusal comes where the review would
+    start.
     """
     change = dict(_TO_ORCHARD_CHANGE_ACTION)
     ciphertext = bytearray.fromhex(change["enc_ciphertext"])
     ciphertext[flipped_byte] ^= 0x01
     change["enc_ciphertext"] = ciphertext.hex()
+    actions = [_strict_orchard_action(_TO_ORCHARD_RECIPIENT_ACTION), _strict_orchard_action(change)]
+    if refused_first:
+        actions.reverse()
     orchard_bundle = PcztOrchardBundle(
-        actions=[
-            _strict_orchard_action(_TO_ORCHARD_RECIPIENT_ACTION),
-            _strict_orchard_action(change),
-        ],
+        actions=actions,
         flags=3,
         value_balance=-95000,
         anchor=bytes.fromhex("ae2935f1dfd8a24aed7c70df7de3a668eb7a49b1319880dde2bbd9031ae5d82f"),
     )
     client = ZcashCommandSender(backend)
 
-    with pytest.raises(ExceptionRAPDU) as e:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PcztGlobal(),
             transparent_inputs=[_TO_ORCHARD_WITH_CHANGE_INPUT],
             transparent_outputs=[],
             orchard_bundle=orchard_bundle,
-        ):
-            pytest.fail("Device accepted an Orchard change output whose ciphertext does not authenticate")
+        ),
+    )
 
-    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+
+def test_pczt_orchard_change_opened_then_rejected_waits_for_the_review(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    """A change note that opens under the account's keys and then fails a check is refused where
+    the review would start.
+
+    The change action of test_pczt_sign_tx_v5_transparent_to_orchard_with_change, committing to
+    the recipient note's `cmx` instead of its own: its ciphertext still decrypts under the
+    account's internal key, but the note it carries is not the one the transaction commits to.
+    Its action answers like an accepted one, as a note that never opens does.
+    """
+    change = dict(_TO_ORCHARD_CHANGE_ACTION)
+    change["cmx"] = _TO_ORCHARD_RECIPIENT_ACTION["cmx"]
+    orchard_bundle = PcztOrchardBundle(
+        actions=[_strict_orchard_action(_TO_ORCHARD_RECIPIENT_ACTION), _strict_orchard_action(change)],
+        flags=3,
+        value_balance=-95000,
+        anchor=bytes.fromhex("ae2935f1dfd8a24aed7c70df7de3a668eb7a49b1319880dde2bbd9031ae5d82f"),
+    )
+    client = ZcashCommandSender(backend)
+
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
+            pczt_global=PcztGlobal(),
+            transparent_inputs=[_TO_ORCHARD_WITH_CHANGE_INPUT],
+            transparent_outputs=[],
+            orchard_bundle=orchard_bundle,
+        ),
+    )
+
+
+@pytest.mark.parametrize("change_opens", [True, False], ids=["change_recognized", "change_refused"])
+def test_pczt_orchard_negative_fee_answers_alike_whatever_the_change(
+    backend,
+    change_opens: bool,
+):
+    """A transaction paying out more than it spends is refused at once, whether its change note is
+    recognized or refused: the fee does not depend on the account's keys, so its check answers
+    before the refusal of an output would."""
+    change = dict(_TO_ORCHARD_CHANGE_ACTION)
+    if not change_opens:
+        change["cmx"] = _TO_ORCHARD_RECIPIENT_ACTION["cmx"]
+    orchard_bundle = PcztOrchardBundle(
+        actions=[_strict_orchard_action(_TO_ORCHARD_RECIPIENT_ACTION), _strict_orchard_action(change)],
+        flags=3,
+        value_balance=-95000,
+        anchor=bytes.fromhex("ae2935f1dfd8a24aed7c70df7de3a668eb7a49b1319880dde2bbd9031ae5d82f"),
+    )
+    overpaying_output = PcztTransparentOutput(
+        value=_TO_ORCHARD_WITH_CHANGE_INPUT.value,
+        script_pubkey=_TO_ORCHARD_WITH_CHANGE_INPUT.script_pubkey,
+    )
+    client = ZcashCommandSender(backend)
+
+    with pytest.raises(ExceptionRAPDU) as error:
+        with client.send_pczt(
+            pczt_global=PcztGlobal(),
+            transparent_inputs=[_TO_ORCHARD_WITH_CHANGE_INPUT],
+            transparent_outputs=[overpaying_output],
+            orchard_bundle=orchard_bundle,
+        ):
+            pass
+    assert error.value.status == Errors.SW_INVALID_TRANSACTION
 
 
 def test_pczt_sign_tx_v5_transparent_to_orchard_self_transfer_displays_internal(
@@ -2542,10 +2621,54 @@ def test_pczt_orchard_own_account_transfer_rejected_by_user(backend, scenario_na
         client.pczt_sign_orchard(action_index=0)
 
 
-def test_pczt_orchard_own_account_output_undeclared_is_refused(backend):
-    client = ZcashCommandSender(backend)
+def test_pczt_orchard_own_account_past_the_retained_budget_waits_for_the_review(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    """A declared output past the retained-output budget is refused where the review would start.
 
-    _assert_own_account_orchard_refused(client, own_account_orchard_action(ORCHARD_ACCOUNT_1_INTERNAL_NO_OVK, declared=None))
+    The change notes before it fill the budget. The budget is shared with every undeclared output,
+    whose recognition must not reach the host, so running out of it on the declared output
+    answers like an accepted action, after its consent.
+    """
+    change = _mixed_real_and_dummy_orchard_bundle().actions[1]
+    # Two spends fund the six change notes that fill the budget and the declared output past it.
+    actions = [_valid_orchard_action()] * 2 + [change] * 6 + [own_account_orchard_action(ORCHARD_ACCOUNT_1_MEMO)]
+    bundle = PcztOrchardBundle(
+        actions=actions,
+        value_balance=sum(action.spend_value - action.value for action in actions),
+        flags=3,
+        anchor=bytes.fromhex("699c780066f179ff12b26a5ec5b1af3d418eb0eadec3d3b18f10c91d97b33109"),
+    )
+    client = ZcashCommandSender(backend)
+    client.own_account_consent = own_account_consent(scenario_navigator)
+
+    assert_output_refused_at_review(scenario_navigator, _send_own_account_orchard(client, bundle))
+
+    assert client.own_account_prompts == [1]
+    with pytest.raises(ExceptionRAPDU):
+        client.pczt_sign_orchard(action_index=0)
+
+
+def test_pczt_orchard_own_account_output_undeclared_is_refused(backend, scenario_navigator: NavigateWithScenario):
+    """Without its declaration, another account's output is checked against the spent account only."""
+    client = ZcashCommandSender(backend)
+    bundle = _own_account_orchard_bundle(own_account_orchard_action(ORCHARD_ACCOUNT_1_INTERNAL_NO_OVK, declared=None))
+
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
+            pczt_global=PcztGlobal(),
+            transparent_inputs=[],
+            transparent_outputs=[],
+            orchard_bundle=bundle,
+        ),
+    )
+
+    assert client.own_account_prompts == []
+    with pytest.raises(ExceptionRAPDU):
+        client.pczt_sign_orchard(action_index=0)
+    assert client.get_version().status == 0x9000
 
 
 def test_pczt_orchard_own_account_declared_for_another_account_is_refused(backend, scenario_navigator: NavigateWithScenario):

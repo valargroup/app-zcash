@@ -64,6 +64,7 @@ from .own_account_vectors import (
     OwnAccountVector,
     own_account_ironwood_action,
 )
+from .refused_output import assert_output_refused_at_review
 from .test_pczt_ironwood import (
     _TRANSPARENT_INPUT_100K,
     PCZT_V6_GLOBAL,
@@ -559,13 +560,14 @@ def test_pczt_shielded_display_budget_admits_its_full_count(
     _report(record_property, _MAX_SHIELDED_DISPLAYED_OUTPUTS, Shape.FAN_OUT, probe)
 
 
-def test_pczt_shielded_display_budget_refuses_one_output_too_many(backend):
-    """One shielded output past the budget is refused with a status word, and nothing is signed.
+def test_pczt_shielded_display_budget_refuses_one_output_too_many(backend, scenario_navigator: NavigateWithScenario):
+    """One shielded output past the budget is refused where the review would start, and nothing is signed.
 
     This is the boundary that matters. Before the budget existed, a bundle of this shape exhausted
     the heap somewhere around the ninth displayed output and the allocator's panic handler *exited
     the application* — no status word, the host left waiting on a device that had returned to its
-    dashboard. Refusing here is what makes that failure closed and reportable.
+    dashboard. Refusing here is what makes that failure closed and reportable. The refusal waits
+    for the review like any refused shielded output, whose classification depends on the account.
 
     No wallet flow reaches it: `mapOutputs` in coin-zcash emits exactly one recipient, so this is a
     bundle only a buggy or hostile host builds. The device treats APDUs as untrusted input, which is
@@ -574,16 +576,15 @@ def test_pczt_shielded_display_budget_refuses_one_output_too_many(backend):
     client = ZcashCommandSender(backend)
     over_budget = _repeated_orchard_bundle(_MAX_SHIELDED_DISPLAYED_OUTPUTS + 1)
 
-    with pytest.raises(ExceptionRAPDU) as error:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PcztGlobal(),
             transparent_inputs=[],
             transparent_outputs=[],
             orchard_bundle=over_budget,
-        ):
-            pytest.fail("Device accepted more displayed shielded outputs than the budget allows")
-
-    assert error.value.status == Errors.SW_NOT_ENOUGH_MEMORY_SPACE
+        ),
+    )
 
 
 @pytest.mark.parametrize("action_count", _SHIPPED_ACTION_COUNTS)
@@ -817,8 +818,15 @@ def test_pczt_full_transparent_inputs_and_ironwood_actions_refuse_at_the_count_p
     _assert_still_answering(client)
 
 
-def test_pczt_review_too_large_for_the_heap_refuses_before_it_is_shown(backend):
-    """Four recipients and a change note fit the output budgets but not the review beside every transparent input."""
+def test_pczt_review_too_large_for_the_heap_is_refused_where_it_would_start(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    """Four recipients and a change note fit the output budgets but not the review beside every transparent input.
+
+    Which outputs the review holds depends on the account's keys, so a review the heap cannot draw
+    is refused like a refused output rather than with its own status word.
+    """
     actions = [_external_recipient_ironwood_action() for _ in range(_MAX_SHIELDED_DISPLAYED_OUTPUTS)]
     actions.append(_dummy_ironwood_action())
     bundle = PcztIronwoodBundle(
@@ -829,16 +837,15 @@ def test_pczt_review_too_large_for_the_heap_refuses_before_it_is_shown(backend):
     )
     client = ZcashCommandSender(backend)
 
-    with pytest.raises(ExceptionRAPDU) as error:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PCZT_V6_GLOBAL,
             transparent_inputs=[_TRANSPARENT_INPUT_100K] * _SHIPPED_MAX_TRANSPARENT_INPUTS,
             transparent_outputs=[],
             ironwood_bundle=bundle,
-        ):
-            pass
-
-    assert error.value.status == Errors.SW_NOT_ENOUGH_MEMORY_SPACE
+        ),
+    )
     _assert_still_answering(client)
 
 
@@ -881,19 +888,22 @@ def test_pczt_split_change_beside_transparent_inputs_signs(
         assert len(client.pczt_sign_ironwood(action_index=0).data) == 64
 
 
-def test_pczt_shield_into_four_notes_beside_every_transparent_input_is_refused(backend):
+def test_pczt_shield_into_four_notes_beside_every_transparent_input_is_refused(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    """The revealed change notes do not fit the review beside every transparent input: refused where it would start."""
     client = ZcashCommandSender(backend)
 
-    with pytest.raises(ExceptionRAPDU) as error:
-        with client.send_pczt(
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
             pczt_global=PCZT_V6_GLOBAL,
             transparent_inputs=[_TRANSPARENT_INPUT_100K] * _SHIPPED_MAX_TRANSPARENT_INPUTS,
             transparent_outputs=[],
             ironwood_bundle=_split_change_bundle(4, with_recipient=False),
-        ):
-            pass
-
-    assert error.value.status == Errors.SW_NOT_ENOUGH_MEMORY_SPACE
+        ),
+    )
     _assert_still_answering(client)
 
 

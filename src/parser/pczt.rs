@@ -34,6 +34,7 @@ use zcash_transparent::bundle::OutPoint;
 
 use crate::AppSW;
 use crate::app_ui::own_account::ui_confirm_own_account_check;
+use crate::app_ui::refused_output::ui_show_refused_output;
 use crate::app_ui::sign::ui_display_tx;
 use crate::consts::MAX_PCZT_IRONWOOD_ACTIONS_NUMBER;
 use crate::consts::SHIELDED_ACTIONS_HEAP_HEADROOM;
@@ -50,8 +51,8 @@ use crate::parser::compute::{
 use crate::parser::orchard_decipher::{
     DecipheredOrchardOutput, ORCHARD_ENC_CIPHERTEXT_SIZE, ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE,
     ORCHARD_OUT_CIPHERTEXT_SIZE, ORCHARD_RAW_ADDRESS_SIZE, OrchardActionCiphertext,
-    OrchardCompactAction, OrchardDecipherKeys, OwnAccountKeys, decipher_change_with_ivk,
-    decipher_value_with_ivk, decipher_value_with_ovk,
+    OrchardCompactAction, OrchardDecipherKeys, OwnAccountKeys, RecognitionWork,
+    decipher_change_with_ivk_tracked, decipher_value_with_ivk, decipher_value_with_ovk_tracked,
 };
 use crate::parser::{HASH_SIZE, ORCHARD_MEMO_SIZE};
 use crate::tx::{
@@ -800,6 +801,9 @@ pub struct PcztParser {
     transparent_output_count: usize,
     transparent_output_parsed_count: usize,
     outputs_reviewed: bool,
+    /// A shielded output was refused while parsing. Its refusal waits for the review, because
+    /// answering it on the action would tell the host whether the output belongs to the account.
+    output_refused: bool,
     pczt_finished: bool,
     pczt_version: u32,
     current_input_prevout: [u8; PREVOUT_SIZE],
@@ -873,6 +877,7 @@ impl PcztParser {
             transparent_output_count: 0,
             transparent_output_parsed_count: 0,
             outputs_reviewed: false,
+            output_refused: false,
             pczt_finished: false,
             pczt_version: 0,
             current_input_prevout: [0; PREVOUT_SIZE],

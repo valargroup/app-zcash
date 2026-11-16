@@ -65,6 +65,9 @@ packet with `IncorrectData`, ending the PCZT session:
   transparent outputs, at most 32 Orchard actions, and at most 32 Ironwood
   actions. A bundle declaring more is refused at its count packet, before any
   per-action field is read.
+- Under swap, an Orchard or Ironwood bundle carrying any action is refused with
+  `IncorrectData` at its count packet: a swap spends and pays transparent funds
+  only. Count `0` stays valid.
 - Independently of the action counts, at most **4 shielded outputs across both
   shielded pools may be displayed** to the user, and at most **6 may be retained**
   for the review, change notes included. The parser refuses past either bound
@@ -254,19 +257,55 @@ action is accepted:
   internal IVK.
 - `nullifier` is recomputed from the signing FVK's `nk`, `spend_recipient`,
   `spend_value`, `spend_rho`, and `spend_rseed`.
-- The output must decrypt with the prepared Orchard decipher keys. For
-  decryptable outputs, the decrypted value and raw Orchard receiver must match
-  `value` and `recipient`.
-- A zero-valued undecryptable output is accepted only as a dummy output: the app
-  recomputes the Orchard note commitment from `recipient`, `value == 0`, the
-  action nullifier used as `rho`, and output `rseed`, and compares it with
-  `cmx`. Validated dummy outputs are omitted from the clear-sign review list.
-- Non-zero undecryptable outputs are rejected.
+- A non-zero output must decrypt with the prepared Orchard decipher keys, and
+  the decrypted value and raw Orchard receiver must match `value` and
+  `recipient`. One that does not is rejected, at the review (see "Refused
+  shielded outputs").
+- A zero-valued output is settled by its commitment alone, before any
+  decryption: the app recomputes the Orchard note commitment from `recipient`,
+  `value == 0`, the action nullifier used as `rho`, and output `rseed`, accepts
+  the output as a dummy when it equals `cmx`, and rejects it otherwise, at the
+  review. A zero-valued output is never decrypted, so it is never shown, even
+  when it pays a third party with a memo, nor counted as change.
 - The trailer's `value_sum` must equal the spends minus the outputs. Under a
   consensus branch at or after NU6.3, in V5 as in V6, it must also be
   nonnegative: ZIP 258 lets no value enter the Orchard pool.
 
 Dummy spends are not represented by this compact APDU subset.
+
+### Refused shielded outputs
+
+An output without a declared account is checked against the account named by
+`zip32_derivation`: as its change, as an output it sent, or as a dummy output.
+Whether that check succeeds would tell the host whether an output belongs to the
+account, so its failure is not answered on the action:
+
+- The action answers `9000` and the parse goes on. Any refusal from checking
+  that output, the value and recipient match, the dummy commitment and the
+  output budgets included, is held until the review.
+- At the review, the checks that do not depend on the account's keys, such as
+  the fee, run before the refusal and answer the same way whatever the outputs
+  were. A review the device cannot draw is refused like a refused output.
+- A non-zero output takes the same work whether it is recognized as change,
+  refused after its ciphertext opened under the account's keys, or refused
+  unopened, so the time
+  the action takes does not tell them apart either. A zero-valued output is
+  never decrypted, so its handling does not depend on the account.
+- A refused output holds what change holds until the review: a retained-output
+  slot and its encoded address. The outputs that follow find the same budgets
+  and memory whether it was refused or recognized as change.
+- When every output is change, the review reveals it, and more retained shielded
+  outputs than the review can show are refused the same way: whether they are all
+  change depends on the account's keys.
+- Where the review would start, at the Orchard trailer in V5 or the
+  Ironwood trailer in V6, the app shows `Transaction cannot be verified` in its
+  place. Both of its buttons reject: the screen answers `Deny`, like a rejected
+  review, and the home screen comes back.
+- An output with a declared account is checked as described under the output
+  extension block, after the user allowed that account. Its budgets and memory
+  are shared with the undeclared outputs before it, so running out of them on
+  it is held until the review as well.
+- A swap never reaches this refusal: its shielded bundles carry no action.
 
 ### Output extension block
 
@@ -364,8 +403,9 @@ before it shows it:
   is a derivation past the per-run budget or one the heap cannot serve.
 - A recognized output is an external transfer for every other rule: never change,
   never hidden, and counted against both the displayed and the retained output
-  budgets. Change notes beside it stay hidden. Under swap the transaction is
-  refused: a swap never pays another account of the seed.
+  budgets. Running out of either budget, or of memory for the output, refuses the
+  transaction at the review (see "Refused shielded outputs"). Change notes beside it stay hidden. A swap carries no shielded
+  action, so it never declares one.
 - The review shows its amount, then `Output #i account` with the value
   `Account index <n + 1>` — the ZIP 32 index numbered from 1 — then
   `Output #i address` with the output's unified address, then its memo if it
@@ -388,8 +428,7 @@ declaration of an account in a PCZT session therefore shows a confirmation,
   to the account, and ends the PCZT session like a rejected review.
 - `Allow` lasts until the account's keys are wiped, so later outputs to the same
   account in that session do not ask again; a new `PCZT_HEADER` does.
-- Under swap no confirmation is shown: a declared output is refused with
-  `IncorrectData`, as the swap check would refuse it.
+- A swap carries no shielded action, so it never reaches this confirmation.
 
 ## PCZT_IRONWOOD_ACTION
 
@@ -462,8 +501,8 @@ leaves the field at that value, so the two encodings agree.
   `value`, `rho` and `psi`. This ties the displayed recipient and value to the exact `cmx` that
   enters the signature digest.
 - Zero-value (dummy) outputs: the device recomputes `cmx` with the same V3 formula and verifies it
-  against the wire value. Dummy outputs carry no displayed value or recipient; their value
-  contribution is independently constrained via `cv_net`.
+  against the wire value, without decrypting the output. Dummy outputs carry no displayed value or
+  recipient; their value contribution is independently constrained via `cv_net`.
 
 A V2-format ciphertext therefore does not decrypt in this pool. The output is then only accepted on
 the dummy path, which requires a zero value **and** a `cmx` that matches the V3 recomputation — so a
