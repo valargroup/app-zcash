@@ -1699,9 +1699,9 @@ checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
 name = "ledger_device_sdk"
-version = "1.44.0"
+version = "1.44.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c1775ffa01a8261f1400b15a0fa208f939582a675e43a67c76ed86d7a503f3b"
+checksum = "4eefa4aee84260f40f6b5dbaa4a5078e955abf71aa8a07d6eb6ed066b59b2b76"
 dependencies = [
  "const-zero",
  "include_gif",

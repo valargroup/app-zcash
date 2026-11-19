@@ -2,7 +2,7 @@
 
 ## 3.11.1
 
-- Update `ledger_device_sdk` to 1.44.0: NVM data is declared with `nvm_data!`, and the trusted
+- Update `ledger_device_sdk` to 1.44.2: NVM data is declared with `nvm_data!`, and the trusted
   input key is stored as a marker byte then the key. As after any update, the app draws a new
   trusted input key on first start, so trusted inputs obtained before the update are refused and
   must be requested again
