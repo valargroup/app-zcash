@@ -14419,8 +14419,6 @@ pub fn sinsemilla_short_commit(
     message: &[bool],
     randomness: &pallas::Scalar,
 ) -> Result<Option<pallas::Base>, Error> {
-    debug_assert!(message.len() <= K * C);
-
     let commitment = sinsemilla_commit(domain, message, randomness)?;
     Ok(extract_x_from_pallas_point(commitment))
 }
@@ -14430,17 +14428,20 @@ pub(crate) fn sinsemilla_short_commit_point(
     message: &[bool],
     randomness: &pallas::Scalar,
 ) -> Result<Option<pallas::Point>, Error> {
-    debug_assert!(message.len() <= K * C);
-
     sinsemilla_commit(domain, message, randomness)
 }
 
+/// Fails with `SinsemillaMessageTooLong` past `K * C` bits: Sinsemilla is defined only up to that
+/// length, and a longer message would still yield a well-formed commitment.
 #[inline(never)]
 fn sinsemilla_commit(
     domain: &str,
     message: &[bool],
     randomness: &pallas::Scalar,
 ) -> Result<Option<pallas::Point>, Error> {
+    if message.len() > K * C {
+        return Err(Error::SinsemillaMessageTooLong);
+    }
     let (q_generator, r_generator) = commit_domain_generators(domain)?;
 
     // Convert q to a pure-Rust pallas::Point immediately after creation so that
@@ -14771,6 +14772,39 @@ mod tests {
                 &pallas::Scalar::from(1u64),
             );
             if result != Err(Error::UnsupportedSinsemillaDomain) {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
+
+    /// One bit past the longest message, kept in rodata like `LONGEST_MESSAGE`.
+    const OVERLONG_MESSAGE: [bool; K * C + 1] = [true; K * C + 1];
+
+    /// The length bound holds in release builds, on both entry points, and
+    /// `K * C` bits is still accepted.
+    #[test_case]
+    const OVERLONG_MESSAGE_IS_REJECTED: TestType = TestType {
+        modname: module_path!(),
+        name: "overlong_message_is_rejected",
+        f: || {
+            let randomness = pallas::Scalar::from(1u64);
+            if commit_longest_message().map_err(|_| ())?.is_none() {
+                return Err(());
+            }
+            let short = sinsemilla_short_commit(
+                ORCHARD_COMMIT_IVK_PERSONALIZATION,
+                &OVERLONG_MESSAGE,
+                &randomness,
+            );
+            let point = sinsemilla_short_commit_point(
+                ORCHARD_COMMIT_IVK_PERSONALIZATION,
+                &OVERLONG_MESSAGE,
+                &randomness,
+            );
+            if short != Err(Error::SinsemillaMessageTooLong)
+                || point.map(|_| ()) != Err(Error::SinsemillaMessageTooLong)
+            {
                 return Err(());
             }
             Ok(())

@@ -85,7 +85,18 @@ pub fn decipher_value_with_ovk(
     action: &OrchardActionCiphertext<'_>,
     expected_note_version: u8,
 ) -> Result<Option<DecipheredOrchardOutput>, Error> {
-    try_output_recovery_with_ovk(ovk, action, expected_note_version)
+    let mut work = RecognitionWork::default();
+    try_output_recovery_with_ovk(ovk, action, expected_note_version, &mut work)
+}
+
+/// [`decipher_value_with_ovk`], recording in `work` the costly steps it ran.
+pub fn decipher_value_with_ovk_tracked(
+    ovk: &[u8; HASH_SIZE],
+    action: &OrchardActionCiphertext<'_>,
+    expected_note_version: u8,
+    work: &mut RecognitionWork,
+) -> Result<Option<DecipheredOrchardOutput>, Error> {
+    try_output_recovery_with_ovk(ovk, action, expected_note_version, work)
 }
 
 pub fn decipher_compact_value(
@@ -103,7 +114,71 @@ pub fn decipher_value_with_ivk(
     action: &OrchardActionCiphertext<'_>,
     expected_note_version: u8,
 ) -> Result<Option<DecipheredOrchardOutput>, Error> {
-    try_note_decryption_with_ivk(ivk, action, expected_note_version)
+    let mut work = RecognitionWork::default();
+    try_note_decryption_with_ivk(ivk, action, expected_note_version, true, &mut work)
+}
+
+/// [`decipher_value_with_ivk`] without the memo: the whole ciphertext is still authenticated, but
+/// nothing is allocated for a memo the caller never shows.
+pub fn decipher_change_with_ivk(
+    ivk: &[u8; HASH_SIZE],
+    action: &OrchardActionCiphertext<'_>,
+    expected_note_version: u8,
+) -> Result<Option<DecipheredOrchardOutput>, Error> {
+    let mut work = RecognitionWork::default();
+    try_note_decryption_with_ivk(ivk, action, expected_note_version, false, &mut work)
+}
+
+/// [`decipher_change_with_ivk`], recording in `work` the costly steps it ran.
+pub fn decipher_change_with_ivk_tracked(
+    ivk: &[u8; HASH_SIZE],
+    action: &OrchardActionCiphertext<'_>,
+    expected_note_version: u8,
+    work: &mut RecognitionWork,
+) -> Result<Option<DecipheredOrchardOutput>, Error> {
+    try_note_decryption_with_ivk(ivk, action, expected_note_version, false, work)
+}
+
+/// The costly steps recognizing a shielded output runs once its ciphertext opens, whichever key
+/// opened it. Recognizing change under the IVK and recovering a sent output under the OVK run all
+/// of them; an output that opens and then fails a check, or never opens, runs fewer. A caller
+/// refusing an output, or accepting it as change, completes the rest with
+/// [`complete_recognition_work`], which runs each missing step once, so that how long an output takes does not depend on which key,
+/// if any, opened it.
+#[derive(Clone, Copy, Default)]
+pub struct RecognitionWork {
+    done: u16,
+    ivk_opened: bool,
+    base: Option<crate::DiversifiedBase>,
+    pk_d: Option<[u8; HASH_SIZE]>,
+}
+
+impl RecognitionWork {
+    const DIVERSIFIED_BASE: u16 = 1 << 0;
+    const FIRST_SCALAR_MUL: u16 = 1 << 1;
+    const ESK: u16 = 1 << 2;
+    const EPK: u16 = 1 << 3;
+    const NOTE_COMMITMENT: u16 = 1 << 4;
+    const NOTE_KEYSTREAM: u16 = 1 << 5;
+    const SECOND_NOTE_TAG: u16 = 1 << 6;
+    const PK_D_CHECK: u16 = 1 << 7;
+    const SECOND_KDF: u16 = 1 << 8;
+    const MEMO: u16 = 1 << 9;
+    const ALL: u16 = (1 << 10) - 1;
+
+    fn mark(&mut self, step: u16) {
+        self.done |= step;
+    }
+
+    fn has(&self, step: u16) -> bool {
+        self.done & step != 0
+    }
+
+    /// The note ciphertext authenticated under the incoming viewing key. The outgoing viewing key
+    /// can then recover nothing else, so its attempt is replaced by [`mirror_ovk_attempt`].
+    pub fn ivk_opened(&self) -> bool {
+        self.ivk_opened
+    }
 }
 
 /// Canonical nonidentity `g_d` and `pk_d`; private fields keep unchecked encodings out.
@@ -254,6 +329,7 @@ fn try_output_recovery_with_ovk(
     ovk: &[u8; HASH_SIZE],
     action: &OrchardActionCiphertext<'_>,
     expected_note_version: u8,
+    work: &mut RecognitionWork,
 ) -> Result<Option<DecipheredOrchardOutput>, Error> {
     let rho = match pallas_base_from_repr(action.compact.nullifier) {
         Ok(rho) => rho,
@@ -281,6 +357,7 @@ fn try_output_recovery_with_ovk(
     pk_d.copy_from_slice(&out_plaintext[..HASH_SIZE]);
     esk.copy_from_slice(&out_plaintext[HASH_SIZE..ORCHARD_OUT_PLAINTEXT_SIZE]);
 
+    work.mark(RecognitionWork::PK_D_CHECK);
     let Some(pk_d_point) = validated_nonidentity_pallas_point(&pk_d)? else {
         return Ok(None);
     };
@@ -288,16 +365,21 @@ fn try_output_recovery_with_ovk(
         return Ok(None);
     }
 
+    work.mark(RecognitionWork::FIRST_SCALAR_MUL);
     let shared_secret = Zeroizing::new(key_agreement_with_point(&esk, pk_d_point)?);
+    work.mark(RecognitionWork::SECOND_KDF);
     let k_enc = Zeroizing::new(kdf_orchard(&shared_secret, &action.compact.ephemeral_key)?);
 
+    work.mark(RecognitionWork::SECOND_NOTE_TAG);
     let mut note_plaintext = Zeroizing::new([0u8; ORCHARD_NOTE_PLAINTEXT_SIZE]);
     if !chacha20poly1305_decrypt(&k_enc, action.enc_ciphertext, &mut note_plaintext) {
         return Ok(None);
     }
+    work.mark(RecognitionWork::NOTE_KEYSTREAM);
 
     let mut note_plaintext_prefix = Zeroizing::new([0u8; ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE]);
     note_plaintext_prefix.copy_from_slice(&note_plaintext[..ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE]);
+    work.mark(RecognitionWork::MEMO);
     let mut memo = Vec::new();
     memo.try_reserve_exact(ORCHARD_MEMO_SIZE)
         .map_err(|_| Error::OutOfMemory)?;
@@ -313,6 +395,7 @@ fn try_output_recovery_with_ovk(
         Some(memo),
         expected_note_version,
         None,
+        work,
     )
 }
 
@@ -366,6 +449,7 @@ fn try_compact_note_decryption_with_ivk(
         None,
         expected_note_version,
         Some(&g_d),
+        &mut RecognitionWork::default(),
     )
 }
 
@@ -374,6 +458,8 @@ fn try_note_decryption_with_ivk(
     ivk: &[u8; HASH_SIZE],
     action: &OrchardActionCiphertext<'_>,
     expected_note_version: u8,
+    keep_memo: bool,
+    work: &mut RecognitionWork,
 ) -> Result<Option<DecipheredOrchardOutput>, Error> {
     let compact = &action.compact;
     let rho = match pallas_base_from_repr(compact.nullifier) {
@@ -401,6 +487,8 @@ fn try_note_decryption_with_ivk(
     if !chacha20poly1305_decrypt(&k_enc, action.enc_ciphertext, &mut note_plaintext) {
         return Ok(None);
     }
+    work.ivk_opened = true;
+    work.mark(RecognitionWork::NOTE_KEYSTREAM);
 
     let mut note_plaintext_prefix = Zeroizing::new([0u8; ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE]);
     note_plaintext_prefix.copy_from_slice(&note_plaintext[..ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE]);
@@ -410,16 +498,25 @@ fn try_note_decryption_with_ivk(
     else {
         return Ok(None);
     };
+    work.mark(RecognitionWork::DIVERSIFIED_BASE);
     let g_d = match crate::DiversifiedBase::derive(&diversifier) {
         Ok(g_d) => g_d,
         Err(_) => return Ok(None),
     };
+    work.base = Some(g_d);
+    work.mark(RecognitionWork::FIRST_SCALAR_MUL);
     let pk_d = crate::orchard_pk_d_from_base(&ivk, &g_d)?;
+    work.pk_d = Some(pk_d);
 
-    let mut memo = Vec::new();
-    memo.try_reserve_exact(ORCHARD_MEMO_SIZE)
-        .map_err(|_| Error::OutOfMemory)?;
-    memo.extend_from_slice(&note_plaintext[ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE..]);
+    let memo = if keep_memo {
+        let mut memo = Vec::new();
+        memo.try_reserve_exact(ORCHARD_MEMO_SIZE)
+            .map_err(|_| Error::OutOfMemory)?;
+        memo.extend_from_slice(&note_plaintext[ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE..]);
+        Some(memo.into_boxed_slice())
+    } else {
+        None
+    };
 
     parse_and_validate_note_plaintext(
         compact,
@@ -427,9 +524,10 @@ fn try_note_decryption_with_ivk(
         &pk_d,
         None,
         &rho,
-        Some(memo.into_boxed_slice()),
+        memo,
         expected_note_version,
         Some(&g_d),
+        work,
     )
 }
 
@@ -447,11 +545,13 @@ fn parse_and_validate_note_plaintext(
     memo: Option<Box<[u8]>>,
     expected_note_version: u8,
     known_g_d: Option<&crate::DiversifiedBase>,
+    work: &mut RecognitionWork,
 ) -> Result<Option<DecipheredOrchardOutput>, Error> {
     let Some(note_plaintext) = parse_note_plaintext_prefix(plaintext, expected_note_version) else {
         return Ok(None);
     };
 
+    work.mark(RecognitionWork::ESK);
     let derived_esk = orchard_esk(&note_plaintext.rseed, rho)?;
     if let Some(esk) = expected_esk
         && !bytes_eq(&derived_esk, esk)
@@ -461,12 +561,17 @@ fn parse_and_validate_note_plaintext(
 
     let g_d = match known_g_d {
         Some(g_d) => *g_d,
-        None => match crate::DiversifiedBase::derive(&note_plaintext.diversifier) {
-            Ok(g_d) => g_d,
-            Err(_) => return Ok(None),
-        },
+        None => {
+            work.mark(RecognitionWork::DIVERSIFIED_BASE);
+            match crate::DiversifiedBase::derive(&note_plaintext.diversifier) {
+                Ok(g_d) => g_d,
+                Err(_) => return Ok(None),
+            }
+        }
     };
+    work.base = Some(g_d);
 
+    work.mark(RecognitionWork::EPK);
     let derived_epk = key_agreement_with_point(&derived_esk, g_d.to_validated_point()?)?;
     let g_d = g_d.to_bytes();
     if !bytes_eq(&derived_epk, &compact.ephemeral_key) {
@@ -477,6 +582,7 @@ fn parse_and_validate_note_plaintext(
     // quantum-recoverable rcm derivation additionally binds g_d, pk_d, and value, which
     // prevents a malicious host from swapping cmx to commit to a different recipient
     // while presenting a valid enc_ciphertext for the device's IVK.
+    work.mark(RecognitionWork::NOTE_COMMITMENT);
     let cmx = if plaintext[0] == NOTE_VERSION_IRONWOOD {
         note_commitment_v3(&g_d, pk_d, note_plaintext.value, rho, &note_plaintext.rseed)?
     } else {
@@ -495,6 +601,120 @@ fn parse_and_validate_note_plaintext(
         raw_address,
         memo,
     }))
+}
+
+/// Does what [`decipher_value_with_ovk`] does to find out whether `out_ciphertext` opens under
+/// `ovk`, whatever the answer: the `ock` derivation and the authenticated decryption of the 80
+/// bytes. A caller that recognized the output as change runs it in place of the attempt, so that
+/// an output opening under the account's OVK as well adds nothing. Results are discarded.
+#[inline(never)]
+pub fn mirror_ovk_attempt(ovk: &[u8; HASH_SIZE], action: &OrchardActionCiphertext<'_>) {
+    let Ok(ock) = prf_ock_orchard(
+        ovk,
+        &action.cv_net,
+        &action.compact.cmx,
+        &action.compact.ephemeral_key,
+    ) else {
+        return;
+    };
+    let ock = Zeroizing::new(ock);
+    let mut out_plaintext = Zeroizing::new([0u8; ORCHARD_OUT_PLAINTEXT_SIZE]);
+    let _ = core::hint::black_box(chacha20poly1305_decrypt(
+        &ock,
+        &action.out_ciphertext,
+        &mut out_plaintext,
+    ));
+}
+
+/// Runs the steps of [`RecognitionWork`] that recognizing this output has not run yet, on the
+/// output's own fields: the receiver `raw_address`, `value`, the action nullifier as `rho`,
+/// `rseed`, the note ciphertext and `epk`. Results are discarded and failures ignored, since
+/// nothing here is checked: the caller only needs the time a full recognition takes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The output fields each step of a recognition reads"
+)]
+#[inline(never)]
+pub fn complete_recognition_work(
+    work: &mut RecognitionWork,
+    ivk: &[u8; HASH_SIZE],
+    raw_address: &[u8; ORCHARD_RAW_ADDRESS_SIZE],
+    value: u64,
+    rho: &[u8; HASH_SIZE],
+    rseed: &[u8; HASH_SIZE],
+    note_version: u8,
+    enc_ciphertext: &[u8],
+    ephemeral_key: &[u8; HASH_SIZE],
+) {
+    let mut diversifier = [0u8; DIVERSIFIER_SIZE];
+    diversifier.copy_from_slice(&raw_address[..DIVERSIFIER_SIZE]);
+    let mut receiver_pk_d = [0u8; HASH_SIZE];
+    receiver_pk_d.copy_from_slice(&raw_address[DIVERSIFIER_SIZE..]);
+
+    let mut base = work.base;
+    if !work.has(RecognitionWork::DIVERSIFIED_BASE) {
+        base = crate::DiversifiedBase::derive(&diversifier).ok();
+    }
+    let mut pk_d = work.pk_d.unwrap_or(receiver_pk_d);
+    if !work.has(RecognitionWork::FIRST_SCALAR_MUL)
+        && let Some(base) = base.as_ref()
+        && let Ok(derived) = crate::orchard_pk_d_from_base(ivk, base)
+    {
+        pk_d = derived;
+    }
+    let rho = pallas_base_from_repr(*rho).ok();
+    let mut esk = Zeroizing::new([1u8; HASH_SIZE]);
+    if !work.has(RecognitionWork::ESK)
+        && let Some(rho) = rho.as_ref()
+        && let Ok(derived) = orchard_esk(rseed, rho)
+    {
+        esk = derived;
+    }
+    if !work.has(RecognitionWork::EPK)
+        && let Some(base) = base.as_ref()
+        && let Ok(point) = base.to_validated_point()
+    {
+        let _ = core::hint::black_box(key_agreement_with_point(&esk, point));
+    }
+    if !work.has(RecognitionWork::NOTE_COMMITMENT)
+        && let (Some(base), Some(rho)) = (base.as_ref(), rho.as_ref())
+    {
+        let g_d = base.to_bytes();
+        let commitment = if note_version == NOTE_VERSION_IRONWOOD {
+            note_commitment_v3(&g_d, &pk_d, value, rho, rseed)
+        } else {
+            note_commitment(&g_d, &pk_d, value, rho, rseed)
+        };
+        let _ = core::hint::black_box(commitment);
+    }
+
+    let mut plaintext = Zeroizing::new([0u8; ORCHARD_NOTE_PLAINTEXT_SIZE]);
+    if !work.has(RecognitionWork::SECOND_NOTE_TAG) {
+        let _ = core::hint::black_box(chacha20poly1305_decrypt(
+            &esk,
+            enc_ciphertext,
+            &mut plaintext,
+        ));
+    }
+    if !work.has(RecognitionWork::NOTE_KEYSTREAM) {
+        let mut chacha = ChaCha20::new((&*esk).into(), (&[0u8; 12]).into());
+        chacha.apply_keystream(&mut plaintext[..]);
+        let _ = core::hint::black_box(&plaintext);
+    }
+    if !work.has(RecognitionWork::PK_D_CHECK) {
+        let _ = core::hint::black_box(validated_nonidentity_pallas_point(&receiver_pk_d));
+    }
+    if !work.has(RecognitionWork::SECOND_KDF) {
+        let _ = core::hint::black_box(kdf_orchard(&receiver_pk_d, ephemeral_key));
+    }
+    if !work.has(RecognitionWork::MEMO) {
+        let mut memo = Vec::new();
+        if memo.try_reserve_exact(ORCHARD_MEMO_SIZE).is_ok() {
+            memo.extend_from_slice(&plaintext[ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE..]);
+            let _ = core::hint::black_box(memo.into_boxed_slice());
+        }
+    }
+    work.done = RecognitionWork::ALL;
 }
 
 fn prf_ock_orchard(
@@ -1045,6 +1265,46 @@ mod tests {
                 tampered[offset] ^= 0x01;
                 let action = own_account_action(OWN_CMX, OWN_EPK, &tampered);
                 is_not_recognized(&OWN_ACCOUNT_1_INTERNAL_IVK, &action)?;
+            }
+            Ok(())
+        },
+    };
+
+    #[test_case]
+    const CHANGE_DECRYPTION_AUTHENTICATES_WITHOUT_KEEPING_THE_MEMO: TestType = TestType {
+        modname: module_path!(),
+        name: "change_decryption_authenticates_without_keeping_the_memo",
+        f: || {
+            let action = own_account_action(OWN_CMX, OWN_EPK, &OWN_ENC_CIPHERTEXT);
+            let output = decipher_change_with_ivk(
+                &OWN_ACCOUNT_1_INTERNAL_IVK,
+                &action,
+                NOTE_VERSION_IRONWOOD,
+            )
+            .map_err(|_| ())?
+            .ok_or(())?;
+            if output.value != OWN_VALUE
+                || output.raw_address != OWN_RECIPIENT
+                || output.memo.is_some()
+            {
+                return Err(());
+            }
+
+            for offset in [
+                ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE,
+                ORCHARD_ENC_CIPHERTEXT_SIZE - 1,
+            ] {
+                let mut tampered = OWN_ENC_CIPHERTEXT;
+                tampered[offset] ^= 0x01;
+                let action = own_account_action(OWN_CMX, OWN_EPK, &tampered);
+                match decipher_change_with_ivk(
+                    &OWN_ACCOUNT_1_INTERNAL_IVK,
+                    &action,
+                    NOTE_VERSION_IRONWOOD,
+                ) {
+                    Ok(None) => {}
+                    _ => return Err(()),
+                }
             }
             Ok(())
         },

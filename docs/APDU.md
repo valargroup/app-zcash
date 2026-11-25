@@ -30,10 +30,10 @@ stated again with the command that returns it.
 | `0x6986` | `ConditionsOfUseNotSatisfied` | The request contradicts what the user approved — chiefly a change output whose account is not the one being spent. |
 | `0xB007` | `BadState` | The command has no meaning in the current phase: a continuation opened before the review, or any round resuming a finished transaction. |
 | `0x6A80` | `IncorrectData` | Malformed payload, or a derivation path outside the shape the command accepts — including a malformed output extension block or user address receivers, and a shielded output declared for an account it does not decrypt under or for the account being spent. |
-| `0x6A84` | `NotEnoughMemorySpace` | An allocation the device refused: retained memo text past its per-transaction budget, a shielded action's ciphertext buffer the heap cannot hold, an Orchard derivation past the per-run cap, more shielded outputs than the review may hold, outputs declared for more than four other accounts, or a transaction whose remaining parse or review the heap cannot hold. |
+| `0x6A84` | `NotEnoughMemorySpace` | An allocation the device refused: retained memo text past its per-transaction budget, a shielded action's ciphertext buffer the heap cannot hold, an Orchard derivation past the per-run cap, outputs declared for more than four other accounts, or a transaction whose remaining parse the heap cannot hold. Where the outcome depends on which shielded outputs belong to the account (the output budgets, a review the heap cannot draw), the transaction is refused with `Deny` instead. |
 | `0x6B00` | `WrongP1P2` | The P1/P2 combination has no meaning for this command. |
 | `0x6F03` | `RngFailure` | The hardware random number generator reported a failure. No signature is produced. |
-| `0x6985` | `Deny` | The user rejected the review, or the warning shown before it when an output address cannot be checked against the one the user entered. |
+| `0x6985` | `Deny` | The user rejected the review, or the warning shown before it when an output address cannot be checked against the one the user entered, or the device refused the transaction with `Transaction cannot be verified` where the review would start (see `PCZT_APDU.md`). |
 
 Under swap, refusals reach the host as `IncorrectData`: the Exchange app maps
 every application error code onto it, so the finer codes this app defines serve
@@ -130,6 +130,11 @@ Zcash deviations:
   purpose, coin type and account hardened; change and address index are the host's. Any other
   shape, a ZIP-32 account path included, is refused with `ConditionsOfUseNotSatisfied`
   (`0x6986`).
+- One signature is released per transparent input of the reviewed transaction. A `0x48` that
+  asks for a signature when the transaction has no transparent input, or after each input has
+  been signed, is refused with `ConditionsOfUseNotSatisfied` (`0x6986`).
+- The outputs sent with `0x4A` start with their CompactSize count, which must be between 1 and
+  8; any other count is refused with `IncorrectData` (`0x6A80`).
 - **The review runs on the first `HASH_SIGN`, not at the end of `HASH_INPUT_FINALIZE_FULL`.**
   `locktime` and `expiry_height` only reach the device with the eleven-byte header that
   `HASH_SIGN` carries, so reviewing earlier would ask the user to approve a transaction whose

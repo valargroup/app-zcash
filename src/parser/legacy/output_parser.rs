@@ -117,6 +117,9 @@ impl LegacyOutputParser {
                     let output_count: usize = ok!(CompactSize::read_t(&mut reader));
                     info!("Output count: {}", output_count);
 
+                    if output_count == 0 {
+                        return Err(ParserError::from_str("No outputs"));
+                    }
                     if output_count > MAX_OUTPUTS_NUMBER {
                         return Err(ParserError::from_str("Too many outputs"));
                     }
@@ -130,6 +133,11 @@ impl LegacyOutputParser {
                     self.state = LegacyOutputParserState::ParsingOutput;
                 }
                 LegacyOutputParserState::ParsingOutput => {
+                    // The outputs vector stays bounded by the declared count whatever the state.
+                    if self.output_parsed_count >= self.output_count {
+                        return Err(ParserError::from_str("More outputs than declared"));
+                    }
+
                     let amount: Zatoshis = ok!({
                         let mut tmp = [0u8; 8];
                         ok!(reader.read_exact(&mut tmp));

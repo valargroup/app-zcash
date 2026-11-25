@@ -34,6 +34,7 @@ use zcash_transparent::bundle::OutPoint;
 
 use crate::AppSW;
 use crate::app_ui::own_account::ui_confirm_own_account_check;
+use crate::app_ui::refused_output::ui_show_refused_output;
 use crate::app_ui::sign::ui_display_tx;
 use crate::consts::MAX_PCZT_IRONWOOD_ACTIONS_NUMBER;
 use crate::consts::SHIELDED_ACTIONS_HEAP_HEADROOM;
@@ -50,8 +51,8 @@ use crate::parser::compute::{
 use crate::parser::orchard_decipher::{
     DecipheredOrchardOutput, ORCHARD_ENC_CIPHERTEXT_SIZE, ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE,
     ORCHARD_OUT_CIPHERTEXT_SIZE, ORCHARD_RAW_ADDRESS_SIZE, OrchardActionCiphertext,
-    OrchardCompactAction, OrchardDecipherKeys, OwnAccountKeys, decipher_compact_value,
-    decipher_value_with_ivk, decipher_value_with_ovk,
+    OrchardCompactAction, OrchardDecipherKeys, OwnAccountKeys, RecognitionWork,
+    decipher_change_with_ivk_tracked, decipher_value_with_ivk, decipher_value_with_ovk_tracked,
 };
 use crate::parser::{HASH_SIZE, ORCHARD_MEMO_SIZE};
 use crate::tx::{
@@ -704,6 +705,16 @@ struct PcztOrchardActionSigningRecord {
     signed: bool,
 }
 
+/// A spend's randomizer is the host's to choose, since the proof it built commits to `rk`. A zero
+/// randomizer is refused: it would publish the account's own `ak` as `rk`, the same in every
+/// transaction.
+fn check_spend_randomizer(alpha: &[u8; 32]) -> Result<(), ParserError> {
+    if *alpha == [0u8; 32] {
+        return Err(ParserError::from_str("Zero spend randomizer"));
+    }
+    Ok(())
+}
+
 pub struct PcztParserCtx<'ctx> {
     pub comm: &'ctx mut ledger_device_sdk::io::Comm,
     pub tx_state: &'ctx mut TxSigningState,
@@ -790,6 +801,9 @@ pub struct PcztParser {
     transparent_output_count: usize,
     transparent_output_parsed_count: usize,
     outputs_reviewed: bool,
+    /// A shielded output was refused while parsing. Its refusal waits for the review, because
+    /// answering it on the action would tell the host whether the output belongs to the account.
+    output_refused: bool,
     pczt_finished: bool,
     pczt_version: u32,
     current_input_prevout: [u8; PREVOUT_SIZE],
@@ -863,6 +877,7 @@ impl PcztParser {
             transparent_output_count: 0,
             transparent_output_parsed_count: 0,
             outputs_reviewed: false,
+            output_refused: false,
             pczt_finished: false,
             pczt_version: 0,
             current_input_prevout: [0; PREVOUT_SIZE],
@@ -1406,8 +1421,8 @@ impl PcztParser {
 mod tests {
     use super::{
         Bip32Path, ByteReader, MAX_RETAINED_MEMO_BYTES, OutputKind, UserAddressReceivers,
-        UserReceiver, memo_display, own_account_path, parse_output_extensions,
-        user_unified_address,
+        UserReceiver, check_spend_randomizer, memo_display, own_account_path,
+        parse_output_extensions, user_unified_address,
     };
     use crate::consts::{
         PCZT_OUTPUT_EXTENSION_ACCOUNT, PCZT_OUTPUT_EXTENSION_USER_ADDRESS, UA_TYPECODE_ORCHARD,
@@ -1985,6 +2000,22 @@ mod tests {
                 133
             };
             if own_account_path(&zip32_path_for_coin(other_coin_type, 0x8000_0000), 1).is_ok() {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
+
+    #[test_case]
+    const ZERO_SPEND_RANDOMIZER_IS_REFUSED: TestType = TestType {
+        modname: module_path!(),
+        name: "zero_spend_randomizer_is_refused",
+        f: || {
+            let mut smallest_nonzero = [0u8; 32];
+            smallest_nonzero[0] = 1;
+            if check_spend_randomizer(&[0; 32]).is_ok()
+                || check_spend_randomizer(&smallest_nonzero).is_err()
+            {
                 return Err(());
             }
             Ok(())

@@ -456,6 +456,13 @@ fn show_status_and_home_if_needed(
 
         // call home.show_and_return() to show home and setting screen
         tx_ctx.home.show_and_return();
+    } else if matches!(
+        ins,
+        Instruction::PcztOrchardAction { .. } | Instruction::PcztIronwoodAction { .. }
+    ) && *status != AppSW::Ok
+    {
+        // A consent answered earlier in the session would otherwise stay on screen.
+        tx_ctx.home.show_and_return();
     }
 }
 

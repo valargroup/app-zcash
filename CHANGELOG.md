@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.11.1
+
+- Update `ledger_device_sdk` to 1.44.2: NVM data is declared with `nvm_data!`, and the trusted
+  input key is stored as a marker byte then the key. As after any update, the app draws a new
+  trusted input key on first start, so trusted inputs obtained before the update are refused and
+  must be requested again
+- A shielded output the device cannot verify no longer fails the action that carries it: the
+  device shows `Transaction cannot be verified` where the review would start and answers `Deny`
+- Zero-valued shielded outputs are accepted only as dummy outputs and are never shown
+- Refuse a swap whose transaction carries Orchard or Ironwood actions
+- Security fixes
+ 
 ## 3.11.0
 
 - Show the unified address the user entered for an output. The host sends the receivers other

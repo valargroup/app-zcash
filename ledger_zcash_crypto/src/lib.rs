@@ -77,6 +77,7 @@ pub enum Error {
     InvalidKeyDiscarded,
     InvalidDiversifyHashPoint,
     UnsupportedSinsemillaDomain,
+    SinsemillaMessageTooLong,
     OutOfMemory,
     Base58EncodeFailed,
 }

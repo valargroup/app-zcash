@@ -36,6 +36,12 @@ impl PcztParser {
 
         debug!("PCZT ironwood action count: {}", action_count);
 
+        // A swap is transparent only. Refusing its shielded actions here, before any of them is
+        // decrypted, keeps every later answer of a swap independent of the account's keys.
+        if action_count != 0 && ctx.swap_params.is_some() {
+            ok!(Err::<(), _>(crate::swap::shielded_bundle_error()));
+        }
+
         if reader.remaining_len() != 0 {
             return Err(ParserError::from_str(
                 "Unexpected PCZT ironwood action data after action count",
@@ -685,40 +691,63 @@ impl PcztParser {
         ctx: &mut PcztParserCtx<'_>,
         enc_ciphertext: &[u8],
         out_ciphertext: &[u8; ORCHARD_OUT_CIPHERTEXT_SIZE],
+        work: &mut RecognitionWork,
+        retention: &mut common::OutputRetention,
     ) -> Result<bool, ParserError> {
         let Some(keys) = ctx.tx_info.orchard_decipher_keys.as_ref() else {
             debug!("No PCZT ironwood decipher keys available");
             return Ok(false);
         };
 
-        let compact = self.current_ironwood_compact_action(enc_ciphertext);
         let network = keys.network;
-
-        match decipher_compact_value(&keys.internal_ivk, &compact, NOTE_VERSION_IRONWOOD) {
-            Ok(Some(output)) => {
-                self.validate_deciphered_ironwood_output(&output)?;
-                self.push_deciphered_ironwood_output(ctx, output, network, true)?;
-                return Ok(true);
-            }
-            Ok(None) => debug!("PCZT ironwood internal IVK decryption did not match"),
-            Err(ledger_zcash_crypto::Error::OutOfMemory) => {
-                return Err(ParserError::from_sw(AppSW::NotEnoughMemorySpace));
-            }
-            Err(err) => debug!("PCZT ironwood compact decryption failed: {:?}", err),
-        }
-
         let action = OrchardActionCiphertext {
-            compact,
+            compact: self.current_ironwood_compact_action(enc_ciphertext),
             rk: self.current_action.rk,
             cv_net: self.current_action.cv_net,
             enc_ciphertext,
             out_ciphertext: *out_ciphertext,
         };
 
-        match decipher_value_with_ovk(&keys.external_ovk, &action, NOTE_VERSION_IRONWOOD) {
+        // Change is hidden from the review, so its whole ciphertext is authenticated, not only the
+        // compact prefix that carries the value: the signed transaction must hold a note the
+        // wallet can decrypt.
+        match decipher_change_with_ivk_tracked(
+            &keys.internal_ivk,
+            &action,
+            NOTE_VERSION_IRONWOOD,
+            work,
+        ) {
+            Ok(Some(output)) => {
+                // Recognizing change costs what recovering a sent output costs: the OVK attempt,
+                // then the recovery steps the IVK decryption does not run.
+                ledger_zcash_crypto::orchard::mirror_ovk_attempt(&keys.external_ovk, &action);
+                self.complete_output_recognition(keys, work, NOTE_VERSION_IRONWOOD, enc_ciphertext);
+                self.validate_deciphered_ironwood_output(&output)?;
+                self.push_deciphered_ironwood_output(ctx, output, network, true, retention)?;
+                return Ok(true);
+            }
+            Ok(None) => debug!("PCZT ironwood internal IVK decryption did not match"),
+            Err(ledger_zcash_crypto::Error::OutOfMemory) => {
+                return Err(ParserError::from_sw(AppSW::NotEnoughMemorySpace));
+            }
+            Err(err) => debug!("PCZT ironwood internal IVK decryption failed: {:?}", err),
+        }
+
+        if work.ivk_opened() {
+            // The OVK cannot open a note the IVK opened and rejected into anything else.
+            ledger_zcash_crypto::orchard::mirror_ovk_attempt(&keys.external_ovk, &action);
+            return Ok(false);
+        }
+
+        match decipher_value_with_ovk_tracked(
+            &keys.external_ovk,
+            &action,
+            NOTE_VERSION_IRONWOOD,
+            work,
+        ) {
             Ok(Some(output)) => {
                 self.validate_deciphered_ironwood_output(&output)?;
-                self.push_deciphered_ironwood_output(ctx, output, network, false)?;
+                self.push_deciphered_ironwood_output(ctx, output, network, false, retention)?;
                 return Ok(true);
             }
             Ok(None) => debug!("PCZT ironwood external OVK recovery did not match"),
@@ -748,17 +777,54 @@ impl PcztParser {
                 "PCZT ironwood output does not belong to the declared account",
             )?;
             self.validate_deciphered_ironwood_output(&output)?;
-            return push_own_account_output(ctx.tx_info, output, account);
-        }
-
-        if self.try_decipher_current_ironwood_output(ctx, enc_ciphertext, out_ciphertext)? {
+            // Its budgets and memory are shared with the undeclared outputs before it, whose
+            // recognition must not reach the host, so running out of them waits for the review.
+            let pushed = push_own_account_output(ctx.tx_info, output, account);
+            self.defer_output_refusal(pushed);
             return Ok(());
         }
 
-        if self.validate_current_ironwood_dummy_output()? {
+        let recognized =
+            self.recognize_undeclared_ironwood_output(ctx, enc_ciphertext, out_ciphertext);
+        self.defer_output_refusal(recognized);
+        Ok(())
+    }
+
+    fn recognize_undeclared_ironwood_output(
+        &mut self,
+        ctx: &mut PcztParserCtx<'_>,
+        enc_ciphertext: &[u8],
+        out_ciphertext: &[u8; ORCHARD_OUT_CIPHERTEXT_SIZE],
+    ) -> Result<(), ParserError> {
+        // A zero-valued output is settled by its commitment alone, before any decryption, so how
+        // long it takes never depends on whether it pays the account.
+        if self.current_action.output_value == 0 {
+            return self.validate_current_ironwood_dummy_output().map(|_| ());
+        }
+
+        let mut work = RecognitionWork::default();
+        let mut retention = common::OutputRetention::default();
+        let recognized = self.try_decipher_current_ironwood_output(
+            ctx,
+            enc_ciphertext,
+            out_ciphertext,
+            &mut work,
+            &mut retention,
+        );
+        if matches!(recognized, Ok(true)) {
             return Ok(());
         }
 
+        // Refused before its ciphertext opened, or after: either way it finishes what a
+        // recognized output runs, so the refusal takes as long.
+        self.pad_refused_output_recognition(
+            ctx,
+            &mut work,
+            &retention,
+            NOTE_VERSION_IRONWOOD,
+            enc_ciphertext,
+        );
+        recognized?;
         Err(ParserError::from_str(
             "PCZT ironwood output could not be decrypted",
         ))
@@ -865,6 +931,7 @@ impl PcztParser {
         output: DecipheredOrchardOutput,
         network: NetworkType,
         is_change: bool,
+        retention: &mut common::OutputRetention,
     ) -> Result<(), ParserError> {
         let user_address = self.current_action.output_user_address.as_ref();
         // Change is hidden from the review, so an address declared for it would never be shown.
@@ -881,6 +948,7 @@ impl PcztParser {
 
         // Claimed before the address is encoded, since the budgets bound that allocation.
         claim_retained_shielded_output(ctx.tx_info)?;
+        retention.claimed = true;
         if !is_change {
             claim_displayed_shielded_output(ctx.tx_info)?;
         } else {
@@ -943,6 +1011,7 @@ impl PcztParser {
             own_account: None,
             address_kind,
         });
+        retention.pushed = true;
 
         Ok(())
     }
@@ -1064,6 +1133,7 @@ impl PcztParser {
             .current_action
             .alpha
             .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
+        check_spend_randomizer(&alpha)?;
 
         let alpha = ledger_zcash_crypto::pallas_scalar_from_repr(alpha)
             .map_err(|_| ParserError::from_str("Bad PCZT ironwood alpha"))?;

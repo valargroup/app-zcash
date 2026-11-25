@@ -3,12 +3,12 @@ members = ["ledger_zcash_crypto"]
 default-members = ["."]
 
 [workspace.dependencies]
-ledger_device_sdk = { version = "1.42.0", features = ["sys", "io_new"] }
+ledger_device_sdk = { version = "1.44.2", features = ["sys", "io_new"] }
 zeroize = { version = "1.6.0", default-features = false }
 
 [package]
 name = "zcash"
-version = "3.11.0"
+version = "3.11.1"
 authors = ["Ledger"]
 edition = "2024"
 

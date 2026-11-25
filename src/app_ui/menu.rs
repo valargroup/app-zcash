@@ -32,7 +32,8 @@ pub fn ui_menu_main(_: &mut Comm) -> NbglHomeAndSettings {
     // Display the home screen.
     let home = NbglHomeAndSettings::new()
         .glyph(load_ui_menu_glyph())
-        .settings(settings.get_mut(), &settings_strings)
+        // SAFETY: the app reads this storage nowhere else, and builds one home screen at a time.
+        .nvm_settings(unsafe { settings.get_mut() }, &settings_strings)
         .infos(
             APP_DISPLAY_NAME,
             env!("CARGO_PKG_VERSION"),
