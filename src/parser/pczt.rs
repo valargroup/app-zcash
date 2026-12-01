@@ -539,10 +539,12 @@ fn own_account_path(source: &Bip32Path, account: u32) -> Result<Bip32Path, Parse
     let mut encoded = [0u8; 4 * crate::consts::ZIP32_PATH_LEN];
     for (chunk, component) in
         encoded
-            .chunks_exact_mut(4)
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
             .zip([source[0], source[1], hardened_account])
     {
-        chunk.copy_from_slice(&component.to_be_bytes());
+        *chunk = component.to_be_bytes();
     }
     let path = Bip32Path::from_dpath(crate::consts::ZIP32_PATH_LEN, &encoded)
         .map_err(ParserError::from_sw)?;

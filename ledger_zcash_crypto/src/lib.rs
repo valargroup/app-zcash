@@ -1,5 +1,5 @@
 #![no_std]
-#![feature(custom_test_frameworks)]
+#![cfg_attr(test, feature(custom_test_frameworks))]
 #![cfg_attr(test, no_main)]
 #![cfg_attr(test, test_runner(ledger_device_sdk::testing::sdk_test_runner))]
 #![cfg_attr(test, reexport_test_harness_main = "test_main")]

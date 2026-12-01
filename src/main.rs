@@ -17,7 +17,7 @@
 
 #![no_std]
 #![no_main]
-#![feature(custom_test_frameworks)]
+#![cfg_attr(test, feature(custom_test_frameworks))]
 // Under `test` the harness replaces `sample_main`, so nothing reaches the app's own entry points
 // — the swap library path in particular. Their dead-code warnings would bury the test output.
 // The release build lints clean, which is what `check_clippy` gates.

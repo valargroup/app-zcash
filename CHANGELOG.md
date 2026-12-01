@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.11.2
+
+- Build with the built-in Rust targets (`thumbv6m-none-eabi` for Nano X, `thumbv8m.main-none-eabi`
+  for the other devices) instead of the custom target specs, and update `ledger_device_sdk` to
+  1.47.1. Device-specific code is selected with the `ledger_device` cfg, and the vendored `spin` and
+  `secp256k1` select the single-core `portable-atomic` on the targets without compare-and-swap
+  (Nano X) rather than by target name
+- Pin `nightly-2026-09-15`
+
 ## 3.11.1
 
 - Update `ledger_device_sdk` to 1.44.2: NVM data is declared with `nvm_data!`, and the trusted
