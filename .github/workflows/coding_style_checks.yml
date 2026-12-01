@@ -44,4 +44,5 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Clippy
-        run: cargo clippy --locked -p zcash -p ledger_zcash_crypto --target ${{ matrix.target }} --features "${{ matrix.features }}" -- -D warnings
+        # `cargo ledger clippy` lints on the built-in triple with the `ledger_device` cfg.
+        run: cargo ledger clippy ${{ matrix.target }} -- --locked -p zcash -p ledger_zcash_crypto --features "${{ matrix.features }}" -- -D warnings
