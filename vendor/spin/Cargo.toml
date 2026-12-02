@@ -15,9 +15,9 @@ rust-version = "1.38"
 [dependencies]
 lock_api_crate = { package = "lock_api", version = "0.4", optional = true }
 
-[target.'cfg(target_os = "nanox")'.dependencies]
+[target.'cfg(not(target_has_atomic = "ptr"))'.dependencies]
 portable-atomic = { version = "1", default-features = false, features = ["unsafe-assume-single-core"] }
-[target.'cfg(not(target_os = "nanox"))'.dependencies]
+[target.'cfg(target_has_atomic = "ptr")'.dependencies]
 portable-atomic = { version = "1", default-features = false }
 
 [features]

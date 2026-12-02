@@ -95,8 +95,8 @@ Vendored forks of `orchard`, `sapling-crypto` and `reddsa` live in `vendor/`; th
 **Settings Storage**: NVM via `AtomicStorage` in `src/settings.rs`, linked to the `.nvm_data` section and
 surfaced through the `NbglHomeAndSettings` switch UI.
 
-**Device-Specific Code**: `#[cfg(target_os = "...")]` for glyphs, icons and screen differences between Nano
-and the touch devices.
+**Device-Specific Code**: `#[cfg(ledger_device = "...")]` for glyphs, icons and screen differences between Nano
+and the touch devices. Never `target_os`: it is `none` on the built-in targets the app builds with.
 
 ## Critical Constraints
 

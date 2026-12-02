@@ -1,5 +1,9 @@
 [target.apex_p]
 runner = "speculos -m apex_p"
+# For `cargo test --target apex_p`, which builds on the custom target spec without `cargo ledger`:
+# passes the `ledger_device` cfg that `cargo ledger` passes on the built-in triples. A
+# `[target]` rustflags entry replaces `build.rustflags`, hence the repeated flag.
+rustflags = ["-Zlocation-detail=none", '--cfg=ledger_device="apex_p"']
 
 [build]
 target = "apex_p"
