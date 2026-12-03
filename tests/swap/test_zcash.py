@@ -1,6 +1,12 @@
+import functools
+
 import pytest
 from application_client.pczt import (
     PcztGlobal,
+    PcztIronwoodAction,
+    PcztIronwoodBundle,
+    PcztOrchardAction,
+    PcztOrchardBundle,
     PcztTransparentInput,
     PcztTransparentOutput,
     pczt_transaction_bytes,
@@ -49,6 +55,26 @@ OP_CHECKSIG: int = 0xAC
 # 32-byte identifier does; it only has to stay stable, since it enters the signature digest.
 PCZT_PREVOUT_TXID: bytes = bytes.fromhex("58854aa4e2e3b82aa2040c0bc3a6dc9b8ac6acb5e15bf0cfeacd09e77249c18a")
 PCZT_SEQUENCE: bytes = bytes.fromhex("00000000")
+
+# A V6 transaction at NU6.3, the only shape that carries an Ironwood bundle.
+PCZT_V6_GLOBAL = PcztGlobal(tx_version=6, version_group_id=0xD884B698, consensus_branch_id=0x37A5165B)
+
+# Shielded action fields the swap refusal never reads: it comes at the action count.
+SHIELDED_ACTION_FIELDS = {
+    "cv_net": bytes(32),
+    "nullifier": bytes(32),
+    "spend_recipient": bytes(43),
+    "spend_rho": bytes(32),
+    "spend_rseed": bytes(32),
+    "rk": bytes(32),
+    "alpha": bytes(32),
+    "signing_path": "m/32'/133'/0'",
+    "cmx": bytes(32),
+    "ephemeral_key": bytes(32),
+    "enc_ciphertext": bytes(580),
+    "out_ciphertext": bytes(80),
+    "rcv": bytes(32),
+}
 
 
 def p2pkh_script(pubkey_hash: bytes) -> bytes:
@@ -351,6 +377,44 @@ class ZcashPcztTests(ZcashTests):
             input_value=send_amount + fees,
         )
 
+    def perform_final_tx_with_shielded_action(self, destination, send_amount, fees, memo, pool):
+        """Pay the approved transparent output, and carry one shielded action of `pool` beside it.
+
+        The refusal comes at the action count, before any action field is read, so the action's
+        content plays no part: only its presence does.
+        """
+        client = ZcashCommandSender(self.backend)
+        if pool == "orchard":
+            pczt_global = PcztGlobal()
+            bundles = {
+                "orchard_bundle": PcztOrchardBundle(
+                    actions=[PcztOrchardAction(**SHIELDED_ACTION_FIELDS)], flags=0, value_balance=0, anchor=bytes(32)
+                )
+            }
+        else:
+            pczt_global = PCZT_V6_GLOBAL
+            bundles = {
+                "ironwood_bundle": PcztIronwoodBundle(
+                    actions=[PcztIronwoodAction(**SHIELDED_ACTION_FIELDS)], flags=0, value_balance=0, anchor=bytes(32)
+                )
+            }
+        with client.send_pczt(
+            pczt_global=pczt_global,
+            transparent_inputs=[
+                PcztTransparentInput(
+                    prevout_txid=PCZT_PREVOUT_TXID,
+                    prevout_index=INPUT_INDEX,
+                    value=send_amount + fees,
+                    script_pubkey=FORGED_UTXO_SCRIPT_PUBKEY,
+                    sequence=PCZT_SEQUENCE,
+                    signing_path=ZCASH_PATH,
+                )
+            ],
+            transparent_outputs=[PcztTransparentOutput(value=send_amount, script_pubkey=script_for_destination(destination))],
+            **bundles,
+        ):
+            pass
+
 
 # We use a class to reuse the same Speculos instance (faster performances)
 class TestsZcash:
@@ -456,3 +520,17 @@ class TestsZcashPcztRestartAfterPartialSignature:
             }[restart_entry_point]
             test_class.run_test("swap_valid_1")
         assert e.value.status == ZcashErrors.SW_BAD_STATE
+
+
+class TestsZcashPcztShieldedAction:
+    # Its own name, and so its own snapshots: it drives `swap_valid_1` to a refusal, where that
+    # scenario's shared golden records a success. Both pools share them: the Exchange screens are
+    # the same, and the Zcash app draws nothing in swap mode.
+    @pytest.mark.parametrize("pool", ["orchard", "ironwood"])
+    def test_zcash_pczt_shielded_action(self, backend, exchange_navigation_helper, pool):
+        # A swap is transparent only; a shielded action is refused before anything reads it.
+        with pytest.raises(ExceptionRAPDU) as e:
+            test_class = ZcashPcztTests(backend, exchange_navigation_helper)
+            test_class.perform_final_tx = functools.partial(test_class.perform_final_tx_with_shielded_action, pool=pool)
+            test_class.run_test("swap_valid_1")
+        assert e.value.status == ZcashErrors.SW_INVALID_TRANSACTION

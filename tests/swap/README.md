@@ -17,7 +17,7 @@ swap/
 |── cal_helper.py                     	# A fake CAL configuration for the BOL currency
 ├── conftest.py                       	# Pytest fixtures and device setup
 ├── test_boilerplate.py                	# Functional test cases
-├── helper_tool_clone_dependencies.py 	# A helper script to pull Exchange and Ethereum applications (needed for Speculos to emulate a swap)
+├── helper_tool_clone_dependencies.py 	# A helper script to clone fresh copies of the Exchange and Ethereum applications (needed for Speculos to emulate a swap)
 ├── helper_tool_build_dependencies.py 	# A helper script to compile pulled Exchange and Ethereum applications (run after helper_tool_build_dependencies.py INSIDE the Docker)
 ├── snapshots/                        	# Ragger UI snapshots
 ├── snapshots-tmp/                    	# Temporary snapshot diffs (not tracked in git)

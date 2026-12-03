@@ -65,6 +65,9 @@ packet with `IncorrectData`, ending the PCZT session:
   transparent outputs, at most 32 Orchard actions, and at most 32 Ironwood
   actions. A bundle declaring more is refused at its count packet, before any
   per-action field is read.
+- Under swap, an Orchard or Ironwood bundle carrying any action is refused with
+  `IncorrectData` at its count packet: a swap spends and pays transparent funds
+  only. Count `0` stays valid.
 - Independently of the action counts, at most **4 shielded outputs across both
   shielded pools may be displayed** to the user, and at most **6 may be retained**
   for the review, change notes included. The parser refuses past either bound
@@ -80,7 +83,8 @@ packet with `IncorrectData`, ending the PCZT session:
   is refused.
 - The bounds above are each within what the device holds, but not all at once:
   shielding into four notes, for instance, fits beside a couple of dozen
-  transparent inputs but not beside 32. A
+  transparent inputs but not beside 32, and one recipient whose address cannot be
+  checked, beside five change notes, fits beside 31 transparent inputs. A
   payload combining them past what the heap can hold is refused with
   `NotEnoughMemorySpace` — at a shielded action count packet when the remaining
   actions would not fit, or before the review when its screens would not. Before
@@ -96,6 +100,10 @@ packet with `IncorrectData`, ending the PCZT session:
   signs for. Two change outputs naming different accounts are refused with
   `IncorrectData` while the payload is parsed: whichever one a signing command
   matched, the other would stay hidden.
+- A shielded output is accepted as **change only once its whole `enc_ciphertext`
+  authenticates** under the internal viewing key, memo and tag included, in both
+  the Orchard and the Ironwood pool. An output whose compact prefix decrypts but
+  whose ciphertext does not authenticate is refused like any undecryptable output.
 - A transparent `script_pubkey` is at most 252 bytes — the largest value a
   one-byte CompactSize encodes, which is the limit the host applies on its own
   side.
@@ -177,9 +185,21 @@ Packet sequence:
      - if present, compressed public key `[u8; 33]`
      - if present, seed fingerprint `[u8; 32]`
      - if present, derivation path as `Bip32Path`
+     - when the count is `0`, an optional extension block — see "Transparent
+       output extension block" below
 
 Accepted `script_pubkey` forms are P2PKH and P2SH. OP_RETURN and any other
 form are refused.
+
+### Transparent output extension block
+
+When the `bip32_derivation` count is `0`, the packet may continue with an
+extension block in the same `tag u8 · len u8 · value[len]` format as the shielded
+one. Only tag `0x02` (user address receivers, below) is accepted, with the
+receivers allowed for a transparent output. The block is accepted from app
+version 3.11.0. After a derivation (a change output) nothing may follow the
+derivation: trailing bytes are refused, as an app that predates the block
+refuses them. A packet without the block is unchanged.
 
 ## PCZT_ORCHARD_ACTION
 
@@ -230,24 +250,62 @@ action is accepted:
 
 - `rk` is recomputed from the signing key selected by `zip32_derivation` and the
   disclosed `alpha`.
+- A real spend's `alpha` must be non-zero: a zero `alpha` would publish the account's
+  own `ak` as `rk`.
 - `cv_net` must match `ValueCommitment(spend_value - value, rcv)`.
 - `spend_recipient` must derive from the signing Orchard FVK's external or
   internal IVK.
 - `nullifier` is recomputed from the signing FVK's `nk`, `spend_recipient`,
   `spend_value`, `spend_rho`, and `spend_rseed`.
-- The output must decrypt with the prepared Orchard decipher keys. For
-  decryptable outputs, the decrypted value and raw Orchard receiver must match
-  `value` and `recipient`.
-- A zero-valued undecryptable output is accepted only as a dummy output: the app
-  recomputes the Orchard note commitment from `recipient`, `value == 0`, the
-  action nullifier used as `rho`, and output `rseed`, and compares it with
-  `cmx`. Validated dummy outputs are omitted from the clear-sign review list.
-- Non-zero undecryptable outputs are rejected.
+- A non-zero output must decrypt with the prepared Orchard decipher keys, and
+  the decrypted value and raw Orchard receiver must match `value` and
+  `recipient`. One that does not is rejected, at the review (see "Refused
+  shielded outputs").
+- A zero-valued output is settled by its commitment alone, before any
+  decryption: the app recomputes the Orchard note commitment from `recipient`,
+  `value == 0`, the action nullifier used as `rho`, and output `rseed`, accepts
+  the output as a dummy when it equals `cmx`, and rejects it otherwise, at the
+  review. A zero-valued output is never decrypted, so it is never shown, even
+  when it pays a third party with a memo, nor counted as change.
 - The trailer's `value_sum` must equal the spends minus the outputs. Under a
   consensus branch at or after NU6.3, in V5 as in V6, it must also be
   nonnegative: ZIP 258 lets no value enter the Orchard pool.
 
 Dummy spends are not represented by this compact APDU subset.
+
+### Refused shielded outputs
+
+An output without a declared account is checked against the account named by
+`zip32_derivation`: as its change, as an output it sent, or as a dummy output.
+Whether that check succeeds would tell the host whether an output belongs to the
+account, so its failure is not answered on the action:
+
+- The action answers `9000` and the parse goes on. Any refusal from checking
+  that output, the value and recipient match, the dummy commitment and the
+  output budgets included, is held until the review.
+- At the review, the checks that do not depend on the account's keys, such as
+  the fee, run before the refusal and answer the same way whatever the outputs
+  were. A review the device cannot draw is refused like a refused output.
+- A non-zero output takes the same work whether it is recognized as change,
+  refused after its ciphertext opened under the account's keys, or refused
+  unopened, so the time
+  the action takes does not tell them apart either. A zero-valued output is
+  never decrypted, so its handling does not depend on the account.
+- A refused output holds what change holds until the review: a retained-output
+  slot and its encoded address. The outputs that follow find the same budgets
+  and memory whether it was refused or recognized as change.
+- When every output is change, the review reveals it, and more retained shielded
+  outputs than the review can show are refused the same way: whether they are all
+  change depends on the account's keys.
+- Where the review would start, at the Orchard trailer in V5 or the
+  Ironwood trailer in V6, the app shows `Transaction cannot be verified` in its
+  place. Both of its buttons reject: the screen answers `Deny`, like a rejected
+  review, and the home screen comes back.
+- An output with a declared account is checked as described under the output
+  extension block, after the user allowed that account. Its budgets and memory
+  are shared with the undeclared outputs before it, so running out of them on
+  it is held until the review as well.
+- A swap never reaches this refusal: its shielded bundles carry no action.
 
 ### Output extension block
 
@@ -261,17 +319,64 @@ from app version 3.10.0: a host sends it only to that version or a later one.
 
 | Tag | `len` | Value |
 | --- | --- | --- |
-| `0x01` | `4` | Destination account: the ZIP 32 account index the output pays, `u32` little-endian, from `0` to `100`. |
+| `0x01` | `4` | Destination account: the ZIP 32 account index the output pays, `u32` little-endian, from `0` to `100`. Shielded outputs only. |
+| `0x02` | `0` to `88` | User address receivers: the receivers of the unified address the user entered, other than the one the output pays. Both output kinds; see "User address receivers". |
 
 The block follows `rcv` in an Orchard packet. In an Ironwood packet it follows
 the `notePlaintextVersion` byte, which is then mandatory: the version byte is
 what keeps the two optional parts apart, so a 117-byte packet, or an extension
 sent without the version byte, is refused.
 
+Tags `0x01` and `0x02` are mutually exclusive on one output. Tag `0x02` is
+accepted from app version 3.11.0.
+
 Refused with `IncorrectData`, ending the PCZT session: an unknown tag, a tag
 repeated within one block, a `len` other than the one its tag requires, a value
 cut short by the end of the packet, and an account index with the hardened bit
 set or above `100`, the highest account the app accepts for a change output too.
+
+### User address receivers
+
+Tag `0x02` lets the user compare the whole unified address they entered with what
+the device shows. Its value is a sequence of items `typecode u8 · receiver[n]`,
+where `n` is fixed by the typecode: P2PKH `0x00` (20 bytes), P2SH `0x01` (20),
+Sapling `0x02` (43), Orchard `0x03` (43). Items are in strictly ascending
+typecode order. The host sends the receivers other than the one the output pays;
+the device inserts the paid receiver itself, rebuilds the unified address
+(ZIP 316 Revision 0, human-readable part `u` on mainnet and `utest` on testnet,
+chosen by the app build) and shows it.
+
+- Shielded output (Orchard or Ironwood): P2PKH, P2SH and Sapling are allowed.
+  The paid receiver is the Orchard receiver the note decrypts to, so an Orchard
+  item is refused. An empty value means the user entered an Orchard-only address.
+- Transparent output: Sapling and Orchard are allowed. The paid receiver is the
+  P2PKH or P2SH hash of the output's `script_pubkey`, so a transparent item is
+  refused, and the value must not be empty.
+
+Refused with `IncorrectData`: an unknown typecode or one not allowed for the
+output kind, items out of order or repeated, P2PKH and P2SH together, an item cut
+short, the tag repeated, the tag on a change output or a dummy output, and the tag
+together with tag `0x01`.
+
+The rebuilt address is shown in full (about 213 characters with three receivers),
+never shortened. The receivers other than the paid one are not verified by the
+device: the host chooses them, so the user has to compare the whole address, not
+its first and last characters.
+
+Without the tag, a transparent output shows its t-address as before: when the user
+entered a unified address, that t-address is visibly not what they entered and
+they should reject the transaction. A shielded output without the tag shows the
+Orchard receiver as an Orchard-only address under the usual field name
+`Output #n address`, preceded by a field `Output #n warning` stating that the
+address cannot be checked against the one entered, and one warning screen precedes
+the review whenever at least one displayed shielded output lacks the tag. Rejecting
+the warning refuses the transaction with `Deny`. The warning is not shown for an
+output to another account of the seed, nor under swap.
+
+The device cannot check what the user entered, only that the address it shows
+pays the output. A tag with an empty value therefore shows the same Orchard-only
+address as no tag, without the warning: the warning tells the user that a host
+sent no user address, not that the one it sent is what the user typed.
 
 ### Transfers to another account of the seed
 
@@ -298,8 +403,9 @@ before it shows it:
   is a derivation past the per-run budget or one the heap cannot serve.
 - A recognized output is an external transfer for every other rule: never change,
   never hidden, and counted against both the displayed and the retained output
-  budgets. Change notes beside it stay hidden. Under swap the transaction is
-  refused: a swap never pays another account of the seed.
+  budgets. Running out of either budget, or of memory for the output, refuses the
+  transaction at the review (see "Refused shielded outputs"). Change notes beside it stay hidden. A swap carries no shielded
+  action, so it never declares one.
 - The review shows its amount, then `Output #i account` with the value
   `Account index <n + 1>` — the ZIP 32 index numbered from 1 — then
   `Output #i address` with the output's unified address, then its memo if it
@@ -322,8 +428,7 @@ declaration of an account in a PCZT session therefore shows a confirmation,
   to the account, and ends the PCZT session like a rejected review.
 - `Allow` lasts until the account's keys are wiped, so later outputs to the same
   account in that session do not ask again; a new `PCZT_HEADER` does.
-- Under swap no confirmation is shown: a declared output is refused with
-  `IncorrectData`, as the swap check would refuse it.
+- A swap carries no shielded action, so it never reaches this confirmation.
 
 ## PCZT_IRONWOOD_ACTION
 
@@ -396,8 +501,8 @@ leaves the field at that value, so the two encodings agree.
   `value`, `rho` and `psi`. This ties the displayed recipient and value to the exact `cmx` that
   enters the signature digest.
 - Zero-value (dummy) outputs: the device recomputes `cmx` with the same V3 formula and verifies it
-  against the wire value. Dummy outputs carry no displayed value or recipient; their value
-  contribution is independently constrained via `cv_net`.
+  against the wire value, without decrypting the output. Dummy outputs carry no displayed value or
+  recipient; their value contribution is independently constrained via `cv_net`.
 
 A V2-format ciphertext therefore does not decrypt in this pool. The output is then only accepted on
 the dummy path, which requires a zero value **and** a `cmx` that matches the V3 recomputation — so a

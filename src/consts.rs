@@ -84,6 +84,44 @@ pub const MAX_PCZT_OWN_ACCOUNTS: usize = MAX_PCZT_SHIELDED_DISPLAYED_OUTPUTS_NUM
 // Tag of the output-metadata extension naming the ZIP 32 account an output pays.
 pub const PCZT_OUTPUT_EXTENSION_ACCOUNT: u8 = 0x01;
 
+// Tag of the output-metadata extension carrying the receivers of the unified address the user
+// entered, other than the one the output pays. The device inserts the paid receiver itself.
+pub const PCZT_OUTPUT_EXTENSION_USER_ADDRESS: u8 = 0x02;
+
+// ZIP 316 receiver typecodes and the fixed byte length of each receiver.
+pub const UA_TYPECODE_P2PKH: u8 = 0x00;
+pub const UA_TYPECODE_P2SH: u8 = 0x01;
+pub const UA_TYPECODE_SAPLING: u8 = 0x02;
+pub const UA_TYPECODE_ORCHARD: u8 = 0x03;
+pub const UA_TRANSPARENT_RECEIVER_LEN: usize = 20;
+pub const UA_SHIELDED_RECEIVER_LEN: usize = 43;
+
+// Most receivers a transport can carry beside the paid one: a shielded output allows P2PKH or
+// P2SH plus Sapling, a transparent output allows Sapling plus Orchard.
+pub const UA_MAX_TRANSPORTED_RECEIVERS: usize = 2;
+
+// Free heap required before a rebuilt unified address is encoded: the encoder allocates the roughly
+// 213-byte string and its working copies infallibly, so refusing early keeps the failure a status
+// word.
+pub const USER_ADDRESS_ENCODE_HEAP_HEADROOM: usize = 1024;
+
+// Warning shown once before the review when an output's address cannot be matched to the one the
+// user entered.
+pub const UNVERIFIED_ADDRESS_TITLE: &str = "Address cannot be checked";
+pub const UNVERIFIED_ADDRESS_DESCRIPTION: &str = "This address format can't be displayed on your device. Only continue if you can check it another way.";
+pub const UNVERIFIED_ADDRESS_ACCEPT: &str = "Continue";
+pub const UNVERIFIED_ADDRESS_REJECT: &str = "Reject transaction";
+// Shown in place of the review when an output of the transaction could not be checked. Both
+// answers reject: the screen only makes the refusal wait for the user.
+pub const REFUSED_OUTPUT_TITLE: &str = "Transaction cannot be verified";
+pub const REFUSED_OUTPUT_DESCRIPTION: &str =
+    "An output of this transaction could not be checked. It will be rejected.";
+pub const REFUSED_OUTPUT_CONFIRM: &str = "Reject transaction";
+pub const REFUSED_OUTPUT_CANCEL: &str = "Close";
+// Field value shown beside an output address that cannot be matched to the one the user entered.
+pub const UNVERIFIED_ADDRESS_FIELD_VALUE: &str =
+    "This address cannot be checked against the one you entered";
+
 // Free heap required once signing records are reserved: an infallible allocation on the key or
 // decryption path exits the app, so refusing early keeps the failure a status word.
 pub const SHIELDED_ACTIONS_HEAP_HEADROOM: usize = 2560;

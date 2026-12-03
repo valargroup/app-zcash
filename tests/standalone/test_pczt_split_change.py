@@ -14,6 +14,7 @@ from application_client.zcash_utils import ripemd160
 from ragger.error import ExceptionRAPDU
 from ragger.navigator import NavigateWithScenario
 
+from .refused_output import assert_output_refused_at_review
 from .test_pczt import _mixed_real_and_dummy_orchard_bundle
 from .test_pczt_ironwood import (
     PCZT_V6_GLOBAL,
@@ -47,40 +48,37 @@ def _ironwood_change_bundle(change_notes: int) -> PcztIronwoodBundle:
     )
 
 
-def _refused(client: ZcashCommandSender, **pczt) -> ExceptionRAPDU:
-    # The refusal comes with the last packet, answered when the block exits.
-    with pytest.raises(ExceptionRAPDU) as error:
-        with client.send_pczt(**pczt):
-            pass
-    assert not error.value.data
-    return error.value
-
-
-def test_pczt_orchard_change_notes_count_against_the_output_budget(backend):
-    """A sixth change note beside one recipient is a seventh retained shielded output: refused."""
-    error = _refused(
-        ZcashCommandSender(backend),
-        pczt_global=PcztGlobal(),
-        transparent_inputs=[_TRANSPARENT_INPUT_100K],
-        transparent_outputs=[],
-        orchard_bundle=_orchard_split_change_bundle(6),
+def test_pczt_orchard_change_notes_count_against_the_output_budget(backend, scenario_navigator: NavigateWithScenario):
+    """A sixth change note beside one recipient is a seventh retained shielded output: refused at the review."""
+    assert_output_refused_at_review(
+        scenario_navigator,
+        ZcashCommandSender(backend).send_pczt(
+            pczt_global=PcztGlobal(),
+            transparent_inputs=[_TRANSPARENT_INPUT_100K],
+            transparent_outputs=[],
+            orchard_bundle=_orchard_split_change_bundle(6),
+        ),
     )
-    assert error.status == Errors.SW_NOT_ENOUGH_MEMORY_SPACE
 
 
-def test_pczt_orchard_shield_into_too_many_notes_refused(backend):
-    """A fifth revealed note would put a fifth shielded output on the review: refused."""
-    error = _refused(
-        ZcashCommandSender(backend),
-        pczt_global=PcztGlobal(),
-        transparent_inputs=[_TRANSPARENT_INPUT_100K],
-        transparent_outputs=[],
-        orchard_bundle=_orchard_split_change_bundle(5, with_recipient=False),
+def test_pczt_orchard_shield_into_too_many_notes_refused(backend, scenario_navigator: NavigateWithScenario):
+    """A fifth revealed note would put a fifth shielded output on the review: refused at the review.
+
+    Revealing depends on every output being the account's change, so the refusal is answered like
+    a refused output: a status word of its own would tell the host the notes belong to the account.
+    """
+    assert_output_refused_at_review(
+        scenario_navigator,
+        ZcashCommandSender(backend).send_pczt(
+            pczt_global=PcztGlobal(),
+            transparent_inputs=[_TRANSPARENT_INPUT_100K],
+            transparent_outputs=[],
+            orchard_bundle=_orchard_split_change_bundle(5, with_recipient=False),
+        ),
     )
-    assert error.status == Errors.SW_NOT_ENOUGH_MEMORY_SPACE
 
 
-def test_pczt_orchard_transparent_and_shielded_change_refused(backend):
+def test_pczt_orchard_transparent_and_shielded_change_refused(backend, scenario_navigator: NavigateWithScenario):
     client = ZcashCommandSender(backend)
     pubkey = client._compressed_pubkey_from_path(_OWN_CHANGE_PATH)  # pylint: disable=W0212
     own_change = PcztTransparentOutput(
@@ -88,14 +86,15 @@ def test_pczt_orchard_transparent_and_shielded_change_refused(backend):
         script_pubkey=bytes.fromhex("76a914") + ripemd160(hashlib.sha256(pubkey).digest()) + bytes.fromhex("88ac"),
         signing_path=_OWN_CHANGE_PATH,
     )
-    error = _refused(
-        client,
-        pczt_global=PcztGlobal(),
-        transparent_inputs=[_TRANSPARENT_INPUT_100K],
-        transparent_outputs=[own_change],
-        orchard_bundle=_orchard_split_change_bundle(1),
+    assert_output_refused_at_review(
+        scenario_navigator,
+        client.send_pczt(
+            pczt_global=PcztGlobal(),
+            transparent_inputs=[_TRANSPARENT_INPUT_100K],
+            transparent_outputs=[own_change],
+            orchard_bundle=_orchard_split_change_bundle(1),
+        ),
     )
-    assert error.status == Errors.SW_INVALID_TRANSACTION
 
 
 def test_pczt_orchard_split_change_in_another_account_yields_no_signature(
@@ -128,17 +127,18 @@ def test_pczt_orchard_split_change_in_another_account_yields_no_signature(
     assert not error.value.data
 
 
-def test_pczt_split_change_across_both_pools_counts_against_one_budget(backend):
-    """Three Orchard and four Ironwood outputs exceed the budget although neither pool alone does."""
-    error = _refused(
-        ZcashCommandSender(backend),
-        pczt_global=PCZT_V6_GLOBAL,
-        transparent_inputs=[_TRANSPARENT_INPUT_100K],
-        transparent_outputs=[],
-        orchard_bundle=_orchard_split_change_bundle(2),
-        ironwood_bundle=_ironwood_change_bundle(4),
+def test_pczt_split_change_across_both_pools_counts_against_one_budget(backend, scenario_navigator: NavigateWithScenario):
+    """Three Orchard and four Ironwood outputs exceed the budget although neither pool alone does: refused at the review."""
+    assert_output_refused_at_review(
+        scenario_navigator,
+        ZcashCommandSender(backend).send_pczt(
+            pczt_global=PCZT_V6_GLOBAL,
+            transparent_inputs=[_TRANSPARENT_INPUT_100K],
+            transparent_outputs=[],
+            orchard_bundle=_orchard_split_change_bundle(2),
+            ironwood_bundle=_ironwood_change_bundle(4),
+        ),
     )
-    assert error.status == Errors.SW_NOT_ENOUGH_MEMORY_SPACE
 
 
 def test_pczt_split_change_across_both_pools_signs(

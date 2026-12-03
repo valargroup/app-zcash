@@ -17,7 +17,7 @@
 
 #![no_std]
 #![no_main]
-#![feature(custom_test_frameworks)]
+#![cfg_attr(test, feature(custom_test_frameworks))]
 // Under `test` the harness replaces `sample_main`, so nothing reaches the app's own entry points
 // — the swap library path in particular. Their dead-code warnings would bury the test output.
 // The release build lints clean, which is what `check_clippy` gates.
@@ -455,6 +455,13 @@ fn show_status_and_home_if_needed(
         }
 
         // call home.show_and_return() to show home and setting screen
+        tx_ctx.home.show_and_return();
+    } else if matches!(
+        ins,
+        Instruction::PcztOrchardAction { .. } | Instruction::PcztIronwoodAction { .. }
+    ) && *status != AppSW::Ok
+    {
+        // A consent answered earlier in the session would otherwise stay on screen.
         tx_ctx.home.show_and_return();
     }
 }

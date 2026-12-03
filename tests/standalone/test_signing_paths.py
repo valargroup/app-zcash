@@ -66,6 +66,28 @@ def test_legacy_signing_path_shape(backend, scenario_navigator: NavigateWithScen
     assert len(e.value.data) == 0
 
 
+def test_legacy_signing_stops_after_the_last_input(backend, scenario_navigator: NavigateWithScenario):
+    """The review authorizes one signature per transparent input, and no more.
+
+    The transaction has one input, so the first HASH_SIGN finishes the signing and a second one,
+    for any path, must not yield a signature over the same digest.
+    """
+    transport = ZcashCommandSender(backend)
+    open_legacy_signing(transport, lambda: _approve_without_comparing(scenario_navigator))
+
+    sw, signature = transport.exchange_raw(hash_sign_apdu([PURPOSE_BIP44, COIN_TYPE, HARDENED, 0, 2]))
+    assert sw == 0x9000
+    assert signature
+    # The last signature puts the transient status screen up, and an APDU sent while it is showing is
+    # answered `CmdNotAccepted`; the transaction state outlives it.
+    backend.wait_for_home_screen()
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        transport.exchange_raw(hash_sign_apdu([PURPOSE_BIP44, COIN_TYPE, HARDENED, 0, 3]))
+    assert e.value.status == Errors.SW_CONDITIONS_OF_USE_NOT_SATISFIED
+    assert len(e.value.data) == 0
+
+
 @pytest.mark.parametrize(
     "signing_path, accepted",
     [

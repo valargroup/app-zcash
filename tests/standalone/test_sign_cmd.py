@@ -1449,3 +1449,26 @@ def test_legacy_signing_input_script_size_is_bounded(backend):
         transport.exchange_raw("e04480053f0138" + trusted_input.hex() + "fe00001000")
 
     assert e.value.status == Errors.SW_INVALID_TRANSACTION
+
+
+def test_legacy_outputs_reject_a_zero_output_count(backend):
+    """A transaction declaring no output is refused when the count is read.
+
+    The output parser finishes when the number of outputs parsed reaches the declared count, so a
+    declared count of zero would never finish, and each output streamed after it would add an
+    address to the heap.
+
+    The packet is the one-output packet of `test_sign_tx_v5_old`, with its count set to zero.
+    """
+    transport = ZcashCommandSender(backend)
+
+    _open_legacy_change_info_state(transport)
+
+    output_count = "00"
+    amount = struct.pack("<q", 81_628_565).hex()
+    p2pkh_script = "1976a91431352ad6f20315d1233d6e6da7ec1d6958f2bf1988ac"
+    data = output_count + amount + p2pkh_script
+    with pytest.raises(ExceptionRAPDU) as e:
+        transport.exchange_raw("e04a8000" + f"{len(bytes.fromhex(data)):02x}" + data)
+
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION

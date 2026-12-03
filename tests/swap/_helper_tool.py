@@ -1,4 +1,6 @@
 import os
+import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -36,20 +38,21 @@ DEVICES_CONF = {
 }
 
 
-def run_cmd(cmd: str, cwd: Path = Path("."), print_output: bool = False, no_throw: bool = False) -> str:
-
-    print(f"[run_cmd] Running: '{cmd}'' inside '{cwd}'")
+def run_cmd(cmd: list[str], cwd: Path = Path("."), print_output: bool = False, no_throw: bool = False) -> str:
+    # An argument list, never a shell string: paths come from wherever the checkout lives, and a
+    # shell would read any metacharacter in them as syntax.
+    print(f"[run_cmd] Running: '{shlex.join(cmd)}' inside '{cwd}'")
 
     ret = subprocess.run(
         cmd,
-        shell=True,
+        check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
         cwd=cwd,
     )
     if no_throw is False and ret.returncode:
-        print(f"[run_cmd] Error {ret.returncode} raised while running cmd: {cmd}")
+        print(f"[run_cmd] Error {ret.returncode} raised while running cmd: {shlex.join(cmd)}")
         print("[run_cmd] Output was:")
         print(ret.stdout)
         raise ValueError()
@@ -60,41 +63,33 @@ def run_cmd(cmd: str, cwd: Path = Path("."), print_output: bool = False, no_thro
     return ret.stdout.strip()
 
 
-def clone_or_pull(repo_url: str, clone_dir: str):
-    # Only needed when cloning / pulling, not when building.
+def fresh_clone(repo_url: str, clone_dir: Path):
+    # Only needed when cloning, not when building.
     # By putting the import here we allow the script to be imported inside the docker image
     from git import Repo
 
-    git_dir = os.path.join(clone_dir, ".git")
-    if not os.path.exists(git_dir):
-        print(f"Cloning into {clone_dir}")
-        run_cmd(f"rm -rf {clone_dir}")
-        Repo.clone_from(repo_url, clone_dir, recursive=True)
-    else:
-        print(f"Pulling latest changes in {clone_dir}")
-        repo = Repo(clone_dir)
-        origin = repo.remotes.origin
-        origin.fetch()
-        repo.git.reset("--hard", "origin/develop")
-
-        # Update submodules
-        print(f"Updating submodules in {clone_dir}")
-        run_cmd("git submodule sync", cwd=Path(clone_dir))
-        run_cmd("git submodule update --init --recursive", cwd=Path(clone_dir))
+    # Always a fresh clone of `develop`, the branch CI builds. Refreshing an existing tree with a
+    # reset would keep its untracked and ignored files (a GNUmakefile, an included build fragment)
+    # and its local git configuration, which `make` then runs. The new clone is made beside the
+    # old one and only replaces it once complete.
+    staging_dir = clone_dir.with_name(clone_dir.name + ".staging")
+    shutil.rmtree(staging_dir, ignore_errors=True)
+    print(f"Cloning into {clone_dir}")
+    Repo.clone_from(repo_url, staging_dir, branch="develop", recursive=True)
+    shutil.rmtree(clone_dir, ignore_errors=True)
+    staging_dir.rename(clone_dir)
 
 
-def build_app(clone_dir: str, flags: str):
-    cmd = "make clean"
-    run_cmd(cmd, cwd=Path(clone_dir))
+def build_app(clone_dir: Path, flags: str):
+    run_cmd(["make", "clean"], cwd=clone_dir)
     for d in DEVICES_CONF.values():
-        sdk = d["sdk"]
-        cmd = f"make -j BOLOS_SDK=${sdk} {flags}"
-        run_cmd(cmd, cwd=Path(clone_dir))
+        sdk_path = os.environ[d["sdk"]]
+        run_cmd(["make", "-j", f"BOLOS_SDK={sdk_path}", *shlex.split(flags)], cwd=clone_dir)
 
 
-def copy_build_output(clone_dir: str, dest_dir: str):
-    run_cmd(f"mkdir -p {dest_dir}")
-    run_cmd(f"cp -rT {clone_dir}/build {dest_dir}/build")
+def copy_build_output(clone_dir: Path, dest_dir: Path):
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(clone_dir / "build", dest_dir / "build", dirs_exist_ok=True)
 
 
 def use_case_flags(clone_dir: Path, use_case: str) -> str:
@@ -119,7 +114,7 @@ def use_case_flags(clone_dir: Path, use_case: str) -> str:
 
 # ==== Build app-exchange ====
 def clone_and_pull_exchange():
-    clone_or_pull(APP_EXCHANGE_URL, APP_EXCHANGE_CLONE_DIR)
+    fresh_clone(APP_EXCHANGE_URL, APP_EXCHANGE_CLONE_DIR)
 
 
 def build_and_copy_exchange():
@@ -131,7 +126,7 @@ def build_and_copy_exchange():
 
 # ==== Build app-ethereum ====
 def clone_and_pull_ethereum():
-    clone_or_pull(APP_ETHEREUM_URL, APP_ETHEREUM_CLONE_DIR)
+    fresh_clone(APP_ETHEREUM_URL, APP_ETHEREUM_CLONE_DIR)
 
 
 def build_and_copy_ethereum():

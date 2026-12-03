@@ -10,12 +10,19 @@ def pop_sized_buf_from_buffer(buffer: bytes, size: int) -> tuple[bytes, bytes]:
 
 # remainder, data_len, data
 def pop_size_prefixed_buf_from_buf(buffer: bytes) -> tuple[bytes, int, bytes]:
+    if not buffer:
+        raise ValueError("Response ends before a length prefix")
     data_len = buffer[0]
+    if len(buffer) < 1 + data_len:
+        raise ValueError(f"Response announces {data_len} bytes but holds {len(buffer) - 1}")
     return buffer[1 + data_len :], data_len, buffer[1 : data_len + 1]
 
 
+# remainder, data
 def pop_fixed_len_from_buf(buffer: bytes, data_len: int) -> tuple[bytes, bytes]:
-    return buffer[1 + data_len :], buffer[: data_len + 1]
+    if len(buffer) < data_len:
+        raise ValueError(f"Response holds {len(buffer)} bytes where {data_len} are expected")
+    return buffer[data_len:], buffer[:data_len]
 
 
 # Unpack from response:
@@ -29,7 +36,8 @@ def unpack_get_app_name_response(response: bytes) -> str:
 #            MINOR (1)
 #            PATCH (1)
 def unpack_get_version_response(response: bytes) -> tuple[int, int, int]:
-    assert len(response) == 8
+    if len(response) != 8:
+        raise ValueError("Malformed response: expected len(response) == 8")
     major, minor, patch = unpack("BBB", response[2:5])
     return (major, minor, patch)
 
@@ -48,7 +56,8 @@ def unpack_get_app_and_version_response(response: bytes) -> tuple[str, str]:
     response, _, version_raw = pop_size_prefixed_buf_from_buf(response)
     response, _, _ = pop_size_prefixed_buf_from_buf(response)
 
-    assert len(response) == 0
+    if len(response) != 0:
+        raise ValueError("Malformed response: expected len(response) == 0")
 
     return app_name_raw.decode("ascii"), version_raw.decode("ascii")
 
@@ -63,9 +72,12 @@ def unpack_get_public_key_response(response: bytes) -> tuple[bytes, str, bytes]:
 
     addr_str = addr.decode("ascii")
 
-    assert pub_key_len == 65
-    assert address_len > 0
-    assert len(response) == 0
+    if pub_key_len != 65:
+        raise ValueError("Malformed response: expected pub_key_len == 65")
+    if address_len <= 0:
+        raise ValueError("Malformed response: expected address_len > 0")
+    if len(response) != 0:
+        raise ValueError("Malformed response: expected len(response) == 0")
 
     return pub_key, addr_str, chain_code
 
@@ -81,9 +93,11 @@ def unpack_get_public_key_response(response: bytes) -> tuple[bytes, str, bytes]:
 def unpack_trusted_input_response(
     response: bytes,
 ) -> tuple[bytes, int, int, bytes, bytes]:
-    assert len(response) == 56
+    if len(response) != 56:
+        raise ValueError("Malformed response: expected len(response) == 56")
     magic, _flags, nonce, txid, trusted_input_idx, amount, sign = unpack("<BBH32sIQ8s", response)
-    assert magic == MAGIC_TRUSTED_INPUT
+    if magic != MAGIC_TRUSTED_INPUT:
+        raise ValueError("Malformed response: expected magic == MAGIC_TRUSTED_INPUT")
 
     return (txid, trusted_input_idx, amount, sign, nonce)
 
@@ -92,6 +106,7 @@ def unpack_len_prefixed_utf8_response(response: bytes) -> str:
     str_len = int.from_bytes(response[:2], byteorder="big")
     utf8_str = response[2 : 2 + str_len].decode("utf-8")
 
-    assert len(response) == 2 + str_len
+    if len(response) != 2 + str_len:
+        raise ValueError("Malformed response: expected len(response) == 2 + str_len")
 
     return utf8_str

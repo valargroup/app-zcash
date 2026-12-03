@@ -24,7 +24,14 @@ use alloc::{string::String, vec::Vec};
 use ledger_device_sdk::io::Comm;
 use ledger_device_sdk::nbgl::{Field, NbglReview, nbgl_tag_value::TagValue};
 
-use crate::tx::{TransferType, TxOutput};
+use crate::app_ui::unverified_address::{
+    ui_confirm_unverified_addresses, unverified_address_count,
+};
+use crate::consts::{
+    MAX_PCZT_SHIELDED_DISPLAYED_OUTPUTS_NUMBER, MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER,
+    UNVERIFIED_ADDRESS_FIELD_VALUE,
+};
+use crate::tx::{OutputAddressKind, TransferType, TxOutput};
 use crate::utils::ensure_heap_headroom;
 use alloc::boxed::Box;
 use core::fmt;
@@ -50,6 +57,38 @@ pub(super) fn try_format(args: fmt::Arguments<'_>) -> Result<String, AppSW> {
         .map_err(|_| AppSW::NotEnoughMemorySpace)?;
     fmt::write(&mut text, args).map_err(|_| AppSW::TechnicalProblem)?;
     Ok(text)
+}
+
+/// Labels of the warning field, one per displayed output position. Static so that the field costs
+/// the review no allocation beyond the copies the SDK makes, which matters at the heap ceiling.
+const UNVERIFIED_FIELD_LABELS: [&str; 14] = [
+    "Output #1 warning",
+    "Output #2 warning",
+    "Output #3 warning",
+    "Output #4 warning",
+    "Output #5 warning",
+    "Output #6 warning",
+    "Output #7 warning",
+    "Output #8 warning",
+    "Output #9 warning",
+    "Output #10 warning",
+    "Output #11 warning",
+    "Output #12 warning",
+    "Output #13 warning",
+    "Output #14 warning",
+];
+const _: () = assert!(
+    UNVERIFIED_FIELD_LABELS.len()
+        == MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER + MAX_PCZT_SHIELDED_DISPLAYED_OUTPUTS_NUMBER
+);
+
+/// Warning label of the output displayed at 1-based `position`.
+fn unverified_field_label(position: usize) -> Result<&'static str, AppSW> {
+    position
+        .checked_sub(1)
+        .and_then(|index| UNVERIFIED_FIELD_LABELS.get(index))
+        .copied()
+        .ok_or(AppSW::TechnicalProblem)
 }
 
 fn format_zec_amount(amount: u64) -> Result<String, AppSW> {
@@ -159,6 +198,7 @@ pub fn ui_display_tx(
         ));
     }
 
+    let unverified = unverified_address_count(outputs);
     let own_accounts = outputs
         .iter()
         .filter(|output| !output.is_change && output.own_account.is_some())
@@ -167,7 +207,7 @@ pub fn ui_display_tx(
     // Two per output, its account and memo, then fees, lock time and expiry.
     let mut my_fields = Vec::new();
     my_fields
-        .try_reserve_exact(2 * displayed + own_accounts + memos + 3)
+        .try_reserve_exact(2 * displayed + own_accounts + unverified + memos + 3)
         .map_err(|_| AppSW::NotEnoughMemorySpace)?;
 
     // Only display non-change outputs
@@ -186,6 +226,12 @@ pub fn ui_display_tx(
             my_fields.push(Field {
                 name: label.as_str(),
                 value: account.as_str(),
+            });
+        }
+        if output.address_kind == OutputAddressKind::ShieldedReceiverOnly {
+            my_fields.push(Field {
+                name: unverified_field_label(idx + 1)?,
+                value: UNVERIFIED_ADDRESS_FIELD_VALUE,
             });
         }
         my_fields.push(Field {
@@ -228,5 +274,12 @@ pub fn ui_display_tx(
         .glyph(load_glyph());
 
     ensure_heap_headroom(review_build_heap(&my_fields))?;
+
+    // One warning for the whole transaction, after the heap checks so that a review too large to
+    // draw is refused before the user is asked anything.
+    if unverified > 0 && !ui_confirm_unverified_addresses(comm, unverified)? {
+        return Ok(false);
+    }
+
     Ok(review.show(comm, &my_fields))
 }

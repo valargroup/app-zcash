@@ -142,6 +142,11 @@ def _check_redpallas_signature(
     except ValueError:
         return False
 
+    # The identity key (a zero signing key) satisfies the equation for R = identity and s = 0,
+    # whatever the message: it proves nothing, so it never verifies.
+    if verification_key is None:
+        return False
+
     s = int.from_bytes(signature[32:], byteorder="little")
     if s >= PALLAS_SCALAR_MODULUS:
         return False

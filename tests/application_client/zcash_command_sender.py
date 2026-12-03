@@ -419,6 +419,11 @@ class ZcashCommandSender:
     ) -> None:
         # Send outputs chunks
         outputs: list[dict] = self.tx_chunks["outputs"]  # type: ignore
+        # The legacy flow streams at least one transparent output, and the last one goes out in a
+        # separate APDU below. A transaction without any is valid Zcash, but not something this
+        # flow can send: say so rather than fail on an index.
+        if not outputs:
+            raise ValueError("The legacy signing flow needs at least one transparent output")
         outputs_num = len(outputs)
         outputs_num_bytes = outputs_num.to_bytes(1, byteorder="big")
 
@@ -523,6 +528,7 @@ class ZcashCommandSender:
         self,
         signing_path: str | None,
         pubkey: bytes | None = None,
+        extensions: bytes = b"",
     ) -> bytes:
         payload = bytearray()
         if signing_path is None:
@@ -539,6 +545,7 @@ class ZcashCommandSender:
             payload.extend(PCZT_DEFAULT_SEED_FINGERPRINT)
             payload.extend(pack_derivation_path(signing_path))
 
+        payload.extend(extensions)
         return self._checked_pczt_packet(bytes(payload), "bip32_derivation")
 
     def _build_pczt_zip32_derivation_packet(self, signing_path: str) -> bytes:
@@ -601,6 +608,7 @@ class ZcashCommandSender:
                 self._build_pczt_bip32_derivation_packet(
                     out.signing_path,
                     out.bip32_derivation_pubkey,
+                    out.output_extensions,
                 )
             )
 

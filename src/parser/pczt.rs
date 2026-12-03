@@ -8,11 +8,15 @@ use core::fmt::Write as _;
 use core::{cmp, mem};
 
 use crate::consts::{
-    MAX_ACCOUNT_INDEX, MAX_PCZT_OWN_ACCOUNTS, PCZT_OUTPUT_EXTENSION_ACCOUNT, UNHARDENED_MASK,
-    V6_TX_VERSION, V6_VERSION_GROUP_ID, ZCASH_NETWORK,
+    MAX_ACCOUNT_INDEX, MAX_PCZT_OWN_ACCOUNTS, PCZT_OUTPUT_EXTENSION_ACCOUNT,
+    PCZT_OUTPUT_EXTENSION_USER_ADDRESS, UA_MAX_TRANSPORTED_RECEIVERS, UA_SHIELDED_RECEIVER_LEN,
+    UA_TRANSPARENT_RECEIVER_LEN, UA_TYPECODE_ORCHARD, UA_TYPECODE_P2PKH, UA_TYPECODE_P2SH,
+    UA_TYPECODE_SAPLING, UNHARDENED_MASK, USER_ADDRESS_ENCODE_HEAP_HEADROOM, V6_TX_VERSION,
+    V6_VERSION_GROUP_ID, ZCASH_NETWORK,
 };
 use crate::parser::personalization::ZCASH_ORCHARD_HASH_PERSONALIZATION_V6;
 use ::orchard::keys::Scope as OrchardScope;
+use arrayvec::ArrayVec;
 use corez::io::Read;
 use ledger_device_sdk::ecc::Secret;
 use ledger_device_sdk::hash::HashInit as _;
@@ -30,6 +34,7 @@ use zcash_transparent::bundle::OutPoint;
 
 use crate::AppSW;
 use crate::app_ui::own_account::ui_confirm_own_account_check;
+use crate::app_ui::refused_output::ui_show_refused_output;
 use crate::app_ui::sign::ui_display_tx;
 use crate::consts::MAX_PCZT_IRONWOOD_ACTIONS_NUMBER;
 use crate::consts::SHIELDED_ACTIONS_HEAP_HEADROOM;
@@ -46,11 +51,14 @@ use crate::parser::compute::{
 use crate::parser::orchard_decipher::{
     DecipheredOrchardOutput, ORCHARD_ENC_CIPHERTEXT_SIZE, ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE,
     ORCHARD_OUT_CIPHERTEXT_SIZE, ORCHARD_RAW_ADDRESS_SIZE, OrchardActionCiphertext,
-    OrchardCompactAction, OrchardDecipherKeys, OwnAccountKeys, decipher_compact_value,
-    decipher_value_with_ivk, decipher_value_with_ovk,
+    OrchardCompactAction, OrchardDecipherKeys, OwnAccountKeys, RecognitionWork,
+    decipher_change_with_ivk_tracked, decipher_value_with_ivk, decipher_value_with_ovk_tracked,
 };
 use crate::parser::{HASH_SIZE, ORCHARD_MEMO_SIZE};
-use crate::tx::{Hashers, TransferType, TxInfo, TxOutput, TxOutputMemo, TxPool, TxSigningState};
+use crate::tx::{
+    Hashers, OutputAddressKind, TransferType, TxInfo, TxOutput, TxOutputMemo, TxPool,
+    TxSigningState,
+};
 use crate::utils::blake2b_256_pers::{AsWriter as _, Blake2b256Personalization as _};
 use crate::utils::ensure_heap_headroom;
 use crate::utils::{
@@ -256,12 +264,160 @@ fn try_retain(text: &str) -> Result<String, ParserError> {
 
 const OUTPUT_EXTENSION_ACCOUNT_LEN: usize = 4;
 
-/// Parse `tag u8 · len u8 · value[len]` output extensions, returning the declared account.
+/// Output family an extension block belongs to; it decides which extensions and which receivers
+/// are allowed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum OutputKind {
+    Shielded,
+    Transparent,
+}
+
+/// A receiver of the unified address the user entered.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum UserReceiver {
+    P2pkh([u8; UA_TRANSPARENT_RECEIVER_LEN]),
+    P2sh([u8; UA_TRANSPARENT_RECEIVER_LEN]),
+    Sapling([u8; UA_SHIELDED_RECEIVER_LEN]),
+    Orchard([u8; UA_SHIELDED_RECEIVER_LEN]),
+}
+
+impl UserReceiver {
+    fn typecode(&self) -> u8 {
+        match self {
+            Self::P2pkh(_) => UA_TYPECODE_P2PKH,
+            Self::P2sh(_) => UA_TYPECODE_P2SH,
+            Self::Sapling(_) => UA_TYPECODE_SAPLING,
+            Self::Orchard(_) => UA_TYPECODE_ORCHARD,
+        }
+    }
+
+    fn into_receiver(self) -> Receiver {
+        match self {
+            Self::P2pkh(hash) => Receiver::P2pkh(hash),
+            Self::P2sh(hash) => Receiver::P2sh(hash),
+            Self::Sapling(bytes) => Receiver::Sapling(bytes),
+            Self::Orchard(bytes) => Receiver::Orchard(bytes),
+        }
+    }
+}
+
+/// Receivers of the user's unified address other than the paid one, in ascending typecode order.
+type UserAddressReceivers = ArrayVec<UserReceiver, UA_MAX_TRANSPORTED_RECEIVERS>;
+
+/// What the output extension block declared.
+#[derive(Default, Debug)]
+struct OutputExtensions {
+    account: Option<u32>,
+    user_address: Option<UserAddressReceivers>,
+}
+
+/// Whether a receiver of this typecode may travel beside the paid one for this kind of output. The
+/// paid receiver itself never travels: it comes from the output.
+fn is_transportable_receiver(kind: OutputKind, typecode: u8) -> bool {
+    match kind {
+        OutputKind::Shielded => matches!(
+            typecode,
+            UA_TYPECODE_P2PKH | UA_TYPECODE_P2SH | UA_TYPECODE_SAPLING
+        ),
+        OutputKind::Transparent => {
+            matches!(typecode, UA_TYPECODE_SAPLING | UA_TYPECODE_ORCHARD)
+        }
+    }
+}
+
+/// One refusal for every malformed user address: the exact reason is of no use to the host and each
+/// distinct message costs flash.
+fn refused_user_address() -> ParserError {
+    ParserError::from_str("Refused PCZT user address")
+}
+
+fn read_user_receiver<const N: usize>(
+    reader: &mut ByteReader<'_>,
+    remaining: &mut usize,
+) -> Result<[u8; N], ParserError> {
+    if *remaining < N {
+        return Err(refused_user_address());
+    }
+    let mut bytes = [0u8; N];
+    reader
+        .read_exact(&mut bytes)
+        .map_err(|_| refused_user_address())?;
+    *remaining -= N;
+    Ok(bytes)
+}
+
+/// Parse the `len` bytes of a user-address extension: `typecode u8 · receiver[n]` items in strictly
+/// ascending typecode order.
+///
+/// Everything is checked on the stack before any allocation. The order rule also refuses a
+/// duplicate, and the allowed set refuses the paid receiver's own kind.
+#[inline(never)]
+fn parse_user_address_receivers(
+    reader: &mut ByteReader<'_>,
+    len: usize,
+    kind: OutputKind,
+) -> Result<UserAddressReceivers, ParserError> {
+    let mut receivers = UserAddressReceivers::new();
+    let mut remaining = len;
+    let mut previous: Option<u8> = None;
+
+    while remaining > 0 {
+        let typecode = reader.read_u8().map_err(|_| refused_user_address())?;
+        remaining -= 1;
+
+        if !is_transportable_receiver(kind, typecode) {
+            return Err(refused_user_address());
+        }
+        if previous.is_some_and(|last| typecode <= last) {
+            return Err(refused_user_address());
+        }
+        previous = Some(typecode);
+
+        let receiver = match typecode {
+            UA_TYPECODE_P2PKH => UserReceiver::P2pkh(read_user_receiver(reader, &mut remaining)?),
+            UA_TYPECODE_P2SH => {
+                // A unified address cannot hold both transparent receivers.
+                if receivers
+                    .iter()
+                    .any(|held| matches!(held, UserReceiver::P2pkh(_)))
+                {
+                    return Err(refused_user_address());
+                }
+                UserReceiver::P2sh(read_user_receiver(reader, &mut remaining)?)
+            }
+            UA_TYPECODE_SAPLING => {
+                UserReceiver::Sapling(read_user_receiver(reader, &mut remaining)?)
+            }
+            UA_TYPECODE_ORCHARD => {
+                UserReceiver::Orchard(read_user_receiver(reader, &mut remaining)?)
+            }
+            _ => {
+                return Err(refused_user_address());
+            }
+        };
+        receivers
+            .try_push(receiver)
+            .map_err(|_| refused_user_address())?;
+    }
+
+    // A transparent output pays a transparent receiver, so the address needs a shielded one.
+    if kind == OutputKind::Transparent && receivers.is_empty() {
+        return Err(refused_user_address());
+    }
+
+    Ok(receivers)
+}
+
+/// Parse `tag u8 · len u8 · value[len]` output extensions.
 ///
 /// Strict: an unknown extension may change the output's meaning, so any unknown, repeated,
-/// mis-sized or truncated entry is refused.
-fn parse_output_extensions(reader: &mut ByteReader<'_>) -> Result<Option<u32>, ParserError> {
-    let mut account = None;
+/// mis-sized or truncated entry is refused. An account declaration and a user address are mutually
+/// exclusive: the first names an output the wallet owns, the second one it pays.
+fn parse_output_extensions(
+    reader: &mut ByteReader<'_>,
+    kind: OutputKind,
+) -> Result<OutputExtensions, ParserError> {
+    let mut extensions = OutputExtensions::default();
 
     while reader.remaining_len() > 0 {
         let tag = reader
@@ -275,12 +431,16 @@ fn parse_output_extensions(reader: &mut ByteReader<'_>) -> Result<Option<u32>, P
 
         match tag {
             PCZT_OUTPUT_EXTENSION_ACCOUNT => {
+                // A transparent output accepts only the user address tag.
+                if kind != OutputKind::Shielded {
+                    return Err(ParserError::from_str("Unknown PCZT output extension"));
+                }
                 if len != OUTPUT_EXTENSION_ACCOUNT_LEN {
                     return Err(ParserError::from_str(
                         "Bad PCZT output account extension length",
                     ));
                 }
-                if account.is_some() {
+                if extensions.account.is_some() {
                     return Err(ParserError::from_str("Repeated PCZT output extension"));
                 }
                 let mut value = [0u8; OUTPUT_EXTENSION_ACCOUNT_LEN];
@@ -297,13 +457,67 @@ fn parse_output_extensions(reader: &mut ByteReader<'_>) -> Result<Option<u32>, P
                         "PCZT output account index out of range",
                     ));
                 }
-                account = Some(index);
+                extensions.account = Some(index);
+            }
+            PCZT_OUTPUT_EXTENSION_USER_ADDRESS => {
+                if extensions.user_address.is_some() {
+                    return Err(ParserError::from_str("Repeated PCZT output extension"));
+                }
+                if len > reader.remaining_len() {
+                    return Err(ParserError::from_str("Truncated PCZT output extension"));
+                }
+                extensions.user_address = Some(parse_user_address_receivers(reader, len, kind)?);
             }
             _ => return Err(ParserError::from_str("Unknown PCZT output extension")),
         }
     }
 
-    Ok(account)
+    if extensions.account.is_some() && extensions.user_address.is_some() {
+        return Err(refused_user_address());
+    }
+
+    Ok(extensions)
+}
+
+/// Rebuild and encode the unified address the user entered: the receivers the host sent plus the
+/// receiver the output pays, which comes from the output and never from the host.
+///
+/// The network comes from the device. ZIP 316 checks in `try_from_items` stay as a second line
+/// after the parser's own.
+#[inline(never)]
+fn user_unified_address(
+    receivers: &UserAddressReceivers,
+    paid: UserReceiver,
+    network: NetworkType,
+) -> Result<String, ParserError> {
+    let mut items: Vec<Uitem<Receiver>> = Vec::new();
+    items
+        .try_reserve_exact(receivers.len() + 1)
+        .map_err(|_| ParserError::from_sw(AppSW::NotEnoughMemorySpace))?;
+
+    let mut paid = Some(paid);
+    for receiver in receivers.iter().copied() {
+        if let Some(own) = paid {
+            if own.typecode() == receiver.typecode() {
+                return Err(refused_user_address());
+            }
+            if own.typecode() < receiver.typecode() {
+                items.push(Uitem::Data(own.into_receiver()));
+                paid = None;
+            }
+        }
+        items.push(Uitem::Data(receiver.into_receiver()));
+    }
+    if let Some(own) = paid {
+        items.push(Uitem::Data(own.into_receiver()));
+    }
+
+    let address =
+        UnifiedAddress::try_from_items(Revision::R0, items).map_err(|_| refused_user_address())?;
+
+    // The encoder allocates the string and its jumbled copies without a way to report failure.
+    ensure_heap_headroom(USER_ADDRESS_ENCODE_HEAP_HEADROOM).map_err(ParserError::from_sw)?;
+    Ok(address.encode(&network))
 }
 
 /// Another seed account's ZIP 32 path, keeping the source's purpose and coin type (no cross-network
@@ -325,10 +539,12 @@ fn own_account_path(source: &Bip32Path, account: u32) -> Result<Bip32Path, Parse
     let mut encoded = [0u8; 4 * crate::consts::ZIP32_PATH_LEN];
     for (chunk, component) in
         encoded
-            .chunks_exact_mut(4)
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
             .zip([source[0], source[1], hardened_account])
     {
-        chunk.copy_from_slice(&component.to_be_bytes());
+        *chunk = component.to_be_bytes();
     }
     let path = Bip32Path::from_dpath(crate::consts::ZIP32_PATH_LEN, &encoded)
         .map_err(ParserError::from_sw)?;
@@ -379,6 +595,7 @@ fn push_own_account_output(
         memo,
         pool: TxPool::Orchard,
         own_account: Some(account),
+        address_kind: OutputAddressKind::Owned,
     });
 
     Ok(())
@@ -490,6 +707,16 @@ struct PcztOrchardActionSigningRecord {
     signed: bool,
 }
 
+/// A spend's randomizer is the host's to choose, since the proof it built commits to `rk`. A zero
+/// randomizer is refused: it would publish the account's own `ak` as `rk`, the same in every
+/// transaction.
+fn check_spend_randomizer(alpha: &[u8; 32]) -> Result<(), ParserError> {
+    if *alpha == [0u8; 32] {
+        return Err(ParserError::from_str("Zero spend randomizer"));
+    }
+    Ok(())
+}
+
 pub struct PcztParserCtx<'ctx> {
     pub comm: &'ctx mut ledger_device_sdk::io::Comm,
     pub tx_state: &'ctx mut TxSigningState,
@@ -535,6 +762,8 @@ struct PcztCurrentActionState {
     note_plaintext_version: u8,
     /// Account declared by the output-metadata extension block.
     output_account: Option<u32>,
+    /// Receivers of the user's unified address declared by the same block.
+    output_user_address: Option<UserAddressReceivers>,
 }
 
 impl PcztCurrentActionState {
@@ -561,6 +790,7 @@ impl PcztCurrentActionState {
             path: None,
             note_plaintext_version: NOTE_VERSION_ORCHARD,
             output_account: None,
+            output_user_address: None,
         }
     }
 }
@@ -573,6 +803,9 @@ pub struct PcztParser {
     transparent_output_count: usize,
     transparent_output_parsed_count: usize,
     outputs_reviewed: bool,
+    /// A shielded output was refused while parsing. Its refusal waits for the review, because
+    /// answering it on the action would tell the host whether the output belongs to the account.
+    output_refused: bool,
     pczt_finished: bool,
     pczt_version: u32,
     current_input_prevout: [u8; PREVOUT_SIZE],
@@ -629,6 +862,8 @@ pub struct PcztParser {
     ironwood_spend_value_sum: u64,
     ironwood_output_value_sum: u64,
     script_bytes: Vec<u8>,
+    /// Receivers of the user's address declared for the transparent output being parsed.
+    transparent_output_user_address: Option<UserAddressReceivers>,
     pool_field_bytes: Vec<u8>,
 }
 
@@ -644,6 +879,7 @@ impl PcztParser {
             transparent_output_count: 0,
             transparent_output_parsed_count: 0,
             outputs_reviewed: false,
+            output_refused: false,
             pczt_finished: false,
             pczt_version: 0,
             current_input_prevout: [0; PREVOUT_SIZE],
@@ -679,6 +915,7 @@ impl PcztParser {
             ironwood_spend_value_sum: 0,
             ironwood_output_value_sum: 0,
             script_bytes: Vec::new(),
+            transparent_output_user_address: None,
             pool_field_bytes: Vec::new(),
         }
     }
@@ -1185,12 +1422,19 @@ impl PcztParser {
 #[cfg(test)]
 mod tests {
     use super::{
-        Bip32Path, ByteReader, MAX_RETAINED_MEMO_BYTES, memo_display, own_account_path,
-        parse_output_extensions,
+        Bip32Path, ByteReader, MAX_RETAINED_MEMO_BYTES, OutputKind, UserAddressReceivers,
+        UserReceiver, check_spend_randomizer, memo_display, own_account_path,
+        parse_output_extensions, user_unified_address,
+    };
+    use crate::consts::{
+        PCZT_OUTPUT_EXTENSION_ACCOUNT, PCZT_OUTPUT_EXTENSION_USER_ADDRESS, UA_TYPECODE_ORCHARD,
+        UA_TYPECODE_P2PKH, UA_TYPECODE_P2SH, UA_TYPECODE_SAPLING,
     };
     use crate::parser::{HASH_SIZE, ORCHARD_MEMO_SIZE};
     use crate::tx::TxInfo;
+    use alloc::vec::Vec;
     use ledger_device_sdk::testing::TestType;
+    use zcash_protocol::consensus::NetworkType;
 
     /// Build the 512-byte memo field a shielded note carries, zero-padded like the real one.
     fn memo_field(content: &[u8]) -> [u8; ORCHARD_MEMO_SIZE] {
@@ -1354,7 +1598,9 @@ mod tests {
     };
 
     fn extensions(block: &[u8]) -> Result<Option<u32>, ()> {
-        parse_output_extensions(&mut ByteReader::new(block)).map_err(|_| ())
+        parse_output_extensions(&mut ByteReader::new(block), OutputKind::Shielded)
+            .map(|extensions| extensions.account)
+            .map_err(|_| ())
     }
 
     #[test_case]
@@ -1389,6 +1635,324 @@ mod tests {
                 &[0x01],
             ];
             if malformed.iter().any(|block| extensions(block).is_ok()) {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
+
+    // Receivers of the three-receiver unified address in the ZIP 316 test vectors
+    // (librustzcash, `components/zcash_address/src/kind/unified/address/test_vectors.rs`).
+    const VECTOR_P2PKH: [u8; 20] = [
+        0xca, 0xd2, 0x68, 0x75, 0x8c, 0x5e, 0x71, 0x49, 0x30, 0x66, 0x44, 0x6b, 0x98, 0xe7, 0x1d,
+        0xf9, 0xd1, 0xd6, 0xa5, 0xca,
+    ];
+    const VECTOR_SAPLING: [u8; 43] = [
+        0x9f, 0x6e, 0x0b, 0xf9, 0x0a, 0x18, 0xfc, 0x0b, 0x9b, 0x83, 0xae, 0x9f, 0x23, 0xad, 0x43,
+        0x58, 0x64, 0x86, 0x38, 0x48, 0x2b, 0x5d, 0xef, 0x89, 0x75, 0x63, 0x5b, 0x66, 0xfd, 0x8a,
+        0x70, 0x83, 0x35, 0xf9, 0x23, 0x5a, 0x31, 0x86, 0xec, 0x0f, 0x03, 0x3f, 0x84,
+    ];
+    const VECTOR_ORCHARD: [u8; 43] = [
+        0xce, 0xcb, 0xe5, 0xe6, 0x89, 0xa4, 0x53, 0xa3, 0xfe, 0x10, 0xcc, 0xf7, 0x61, 0x7e, 0x6c,
+        0x1f, 0xb3, 0x82, 0x81, 0x9d, 0x7f, 0xc9, 0x20, 0x0a, 0x1f, 0x42, 0x09, 0x2a, 0xc8, 0x4a,
+        0x30, 0x37, 0x8f, 0x8c, 0x1f, 0xb9, 0x0d, 0xff, 0x71, 0xa6, 0xd5, 0x04, 0x2d,
+    ];
+    const VECTOR_ADDRESS: &str = "u1pg2aaph7jp8rpf6yhsza25722sg5fcn3vaca6ze27hqjw7jvvhhuxkpcg0ge9xh6drsgdkda8qjq5chpehkcpxf87rnjryjqwymdheptpvnljqqrjqzjwkc2ma6hcq666kgwfytxwac8eyex6ndgr6ezte66706e3vaqrd25dzvzkc69kw0jgywtd0cmq52q5lkw6uh7hyvzjse8ksx";
+
+    fn items_bytes(items: &[(u8, &[u8])]) -> Vec<u8> {
+        let mut value = Vec::new();
+        for (typecode, receiver) in items {
+            value.push(*typecode);
+            value.extend_from_slice(receiver);
+        }
+        value
+    }
+
+    fn user_address_block(value: &[u8]) -> Vec<u8> {
+        let mut block = alloc::vec![PCZT_OUTPUT_EXTENSION_USER_ADDRESS, value.len() as u8];
+        block.extend_from_slice(value);
+        block
+    }
+
+    fn user_address(kind: OutputKind, block: &[u8]) -> Result<Option<UserAddressReceivers>, ()> {
+        parse_output_extensions(&mut ByteReader::new(block), kind)
+            .map(|extensions| extensions.user_address)
+            .map_err(|_| ())
+    }
+
+    #[test_case]
+    const USER_ADDRESS_ACCEPTS_THE_ALLOWED_SETS: TestType = TestType {
+        modname: module_path!(),
+        name: "user_address_accepts_the_allowed_sets",
+        f: || {
+            let shielded_side: [&[u8]; 4] = [
+                &items_bytes(&[
+                    (UA_TYPECODE_P2PKH, &VECTOR_P2PKH),
+                    (UA_TYPECODE_SAPLING, &VECTOR_SAPLING),
+                ]),
+                &items_bytes(&[
+                    (UA_TYPECODE_P2SH, &VECTOR_P2PKH),
+                    (UA_TYPECODE_SAPLING, &VECTOR_SAPLING),
+                ]),
+                &items_bytes(&[(UA_TYPECODE_SAPLING, &VECTOR_SAPLING)]),
+                &items_bytes(&[(UA_TYPECODE_P2PKH, &VECTOR_P2PKH)]),
+            ];
+            for value in shielded_side {
+                if user_address(OutputKind::Shielded, &user_address_block(value))?.is_none() {
+                    return Err(());
+                }
+            }
+            // An empty value is an Orchard-only address, which is valid on a shielded output.
+            let empty = user_address(OutputKind::Shielded, &user_address_block(&[]))?;
+            if empty.map(|receivers| receivers.len()) != Some(0) {
+                return Err(());
+            }
+
+            let transparent_side: [&[u8]; 3] = [
+                &items_bytes(&[(UA_TYPECODE_SAPLING, &VECTOR_SAPLING)]),
+                &items_bytes(&[(UA_TYPECODE_ORCHARD, &VECTOR_ORCHARD)]),
+                &items_bytes(&[
+                    (UA_TYPECODE_SAPLING, &VECTOR_SAPLING),
+                    (UA_TYPECODE_ORCHARD, &VECTOR_ORCHARD),
+                ]),
+            ];
+            for value in transparent_side {
+                if user_address(OutputKind::Transparent, &user_address_block(value))?.is_none() {
+                    return Err(());
+                }
+            }
+            Ok(())
+        },
+    };
+
+    #[test_case]
+    const USER_ADDRESS_REFUSES_MALFORMED_VALUES: TestType = TestType {
+        modname: module_path!(),
+        name: "user_address_refuses_malformed_values",
+        f: || {
+            let sapling = (UA_TYPECODE_SAPLING, &VECTOR_SAPLING[..]);
+            let orchard = (UA_TYPECODE_ORCHARD, &VECTOR_ORCHARD[..]);
+            let p2pkh = (UA_TYPECODE_P2PKH, &VECTOR_P2PKH[..]);
+            let p2sh = (UA_TYPECODE_P2SH, &VECTOR_P2PKH[..]);
+
+            let truncated = items_bytes(&[sapling]);
+            let truncated = &truncated[..truncated.len() - 1];
+            let unknown_typecode = items_bytes(&[(0x04, &VECTOR_P2PKH)]);
+            let metadata_typecode = items_bytes(&[(0xC0, &VECTOR_P2PKH)]);
+            let transparent_value: [&[u8]; 4] = [
+                &[],
+                &items_bytes(&[p2pkh]),
+                &items_bytes(&[p2sh]),
+                truncated,
+            ];
+
+            // Refused on both kinds.
+            let both: [&[u8]; 6] = [
+                &unknown_typecode,
+                &metadata_typecode,
+                // Out of order, then a duplicate.
+                &items_bytes(&[sapling, p2pkh]),
+                &items_bytes(&[sapling, sapling]),
+                // The typecode byte alone, with no receiver behind it.
+                &[UA_TYPECODE_SAPLING],
+                truncated,
+            ];
+            for value in both {
+                for kind in [OutputKind::Shielded, OutputKind::Transparent] {
+                    if user_address(kind, &user_address_block(value)).is_ok() {
+                        return Err(());
+                    }
+                }
+            }
+
+            // Shielded outputs refuse their own paid kind and both transparent receivers at once.
+            let shielded_only: [&[u8]; 2] =
+                [&items_bytes(&[orchard]), &items_bytes(&[p2pkh, p2sh])];
+            for value in shielded_only {
+                if user_address(OutputKind::Shielded, &user_address_block(value)).is_ok() {
+                    return Err(());
+                }
+            }
+
+            // Transparent outputs refuse an empty value and any transparent receiver.
+            for value in transparent_value {
+                if user_address(OutputKind::Transparent, &user_address_block(value)).is_ok() {
+                    return Err(());
+                }
+            }
+            Ok(())
+        },
+    };
+
+    #[test_case]
+    const USER_ADDRESS_REFUSES_REPEATED_OR_CUT_SHORT_BLOCKS: TestType = TestType {
+        modname: module_path!(),
+        name: "user_address_refuses_repeated_or_cut_short_blocks",
+        f: || {
+            let value = items_bytes(&[(UA_TYPECODE_SAPLING, &VECTOR_SAPLING)]);
+            let mut repeated = user_address_block(&value);
+            repeated.extend_from_slice(&user_address_block(&value));
+            // Declared length past the end of the block.
+            let mut cut_short = user_address_block(&value);
+            cut_short.truncate(cut_short.len() - 1);
+
+            for block in [&repeated, &cut_short] {
+                if user_address(OutputKind::Shielded, block).is_ok() {
+                    return Err(());
+                }
+            }
+            Ok(())
+        },
+    };
+
+    #[test_case]
+    const USER_ADDRESS_REFUSES_AN_ACCOUNT_DECLARATION_BESIDE_IT: TestType = TestType {
+        modname: module_path!(),
+        name: "user_address_refuses_an_account_declaration_beside_it",
+        f: || {
+            let account = [PCZT_OUTPUT_EXTENSION_ACCOUNT, 4, 1, 0, 0, 0];
+            let address = user_address_block(&[]);
+            let mut account_first = Vec::from(account);
+            account_first.extend_from_slice(&address);
+            let mut address_first = address.clone();
+            address_first.extend_from_slice(&account);
+
+            for block in [&account_first, &address_first] {
+                if user_address(OutputKind::Shielded, block).is_ok() {
+                    return Err(());
+                }
+            }
+            // An account declaration means nothing on a transparent output.
+            if user_address(OutputKind::Transparent, &account).is_ok() {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
+
+    #[test_case]
+    const USER_ADDRESS_REBUILDS_THE_VECTOR_WITH_ORCHARD_PAID: TestType = TestType {
+        modname: module_path!(),
+        name: "user_address_rebuilds_the_vector_with_orchard_paid",
+        f: || {
+            let value = items_bytes(&[
+                (UA_TYPECODE_P2PKH, &VECTOR_P2PKH),
+                (UA_TYPECODE_SAPLING, &VECTOR_SAPLING),
+            ]);
+            let Some(receivers) = user_address(OutputKind::Shielded, &user_address_block(&value))?
+            else {
+                return Err(());
+            };
+            let rebuilt = user_unified_address(
+                &receivers,
+                UserReceiver::Orchard(VECTOR_ORCHARD),
+                NetworkType::Main,
+            )
+            .map_err(|_| ())?;
+            if rebuilt.as_str() != VECTOR_ADDRESS {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
+
+    #[test_case]
+    const USER_ADDRESS_REBUILDS_THE_VECTOR_WITH_P2PKH_PAID: TestType = TestType {
+        modname: module_path!(),
+        name: "user_address_rebuilds_the_vector_with_p2pkh_paid",
+        f: || {
+            let value = items_bytes(&[
+                (UA_TYPECODE_SAPLING, &VECTOR_SAPLING),
+                (UA_TYPECODE_ORCHARD, &VECTOR_ORCHARD),
+            ]);
+            let Some(receivers) =
+                user_address(OutputKind::Transparent, &user_address_block(&value))?
+            else {
+                return Err(());
+            };
+            let rebuilt = user_unified_address(
+                &receivers,
+                UserReceiver::P2pkh(VECTOR_P2PKH),
+                NetworkType::Main,
+            )
+            .map_err(|_| ())?;
+            if rebuilt.as_str() != VECTOR_ADDRESS {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
+
+    // The vector's receivers with its P2PKH hash taken as a P2SH one, encoded by `zcash_address`.
+    const VECTOR_ADDRESS_WITH_P2SH: &str = "u1ctv3kl3zvdekkau0surr0lzyvc6uq9pczvadgcv5a7ahlcfx8cnshcervrs5m5nnm87knrxq5yglfrrfcyyzjn62vcz3ttqtfq74xazsxjnxl3qk84a6hljj73plt8qpfa6p5mnavf90kk896mpevut60lvdr6p8crgumu5y3nafu8l2mdr39al5ejv665afezpu6cmgnz8pxr8x9e2";
+
+    #[test_case]
+    const USER_ADDRESS_REBUILDS_THE_VECTOR_WITH_P2SH_PAID: TestType = TestType {
+        modname: module_path!(),
+        name: "user_address_rebuilds_the_vector_with_p2sh_paid",
+        f: || {
+            let value = items_bytes(&[
+                (UA_TYPECODE_SAPLING, &VECTOR_SAPLING),
+                (UA_TYPECODE_ORCHARD, &VECTOR_ORCHARD),
+            ]);
+            let Some(receivers) =
+                user_address(OutputKind::Transparent, &user_address_block(&value))?
+            else {
+                return Err(());
+            };
+            let rebuilt = user_unified_address(
+                &receivers,
+                UserReceiver::P2sh(VECTOR_P2PKH),
+                NetworkType::Main,
+            )
+            .map_err(|_| ())?;
+            if rebuilt.as_str() != VECTOR_ADDRESS_WITH_P2SH {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
+
+    #[test_case]
+    const USER_ADDRESS_USES_THE_TESTNET_PREFIX_ON_TESTNET: TestType = TestType {
+        modname: module_path!(),
+        name: "user_address_uses_the_testnet_prefix_on_testnet",
+        f: || {
+            let value = items_bytes(&[(UA_TYPECODE_SAPLING, &VECTOR_SAPLING)]);
+            let Some(receivers) = user_address(OutputKind::Shielded, &user_address_block(&value))?
+            else {
+                return Err(());
+            };
+            let rebuilt = user_unified_address(
+                &receivers,
+                UserReceiver::Orchard(VECTOR_ORCHARD),
+                NetworkType::Test,
+            )
+            .map_err(|_| ())?;
+            if !rebuilt.starts_with("utest1") {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
+
+    #[test_case]
+    const USER_ADDRESS_REFUSES_A_REPEAT_OF_THE_PAID_RECEIVER: TestType = TestType {
+        modname: module_path!(),
+        name: "user_address_refuses_a_repeat_of_the_paid_receiver",
+        f: || {
+            let value = items_bytes(&[(UA_TYPECODE_SAPLING, &VECTOR_SAPLING)]);
+            let Some(receivers) = user_address(OutputKind::Shielded, &user_address_block(&value))?
+            else {
+                return Err(());
+            };
+            if user_unified_address(
+                &receivers,
+                UserReceiver::Sapling(VECTOR_SAPLING),
+                NetworkType::Main,
+            )
+            .is_ok()
+            {
                 return Err(());
             }
             Ok(())
@@ -1438,6 +2002,22 @@ mod tests {
                 133
             };
             if own_account_path(&zip32_path_for_coin(other_coin_type, 0x8000_0000), 1).is_ok() {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
+
+    #[test_case]
+    const ZERO_SPEND_RANDOMIZER_IS_REFUSED: TestType = TestType {
+        modname: module_path!(),
+        name: "zero_spend_randomizer_is_refused",
+        f: || {
+            let mut smallest_nonzero = [0u8; 32];
+            smallest_nonzero[0] = 1;
+            if check_spend_randomizer(&[0; 32]).is_ok()
+                || check_spend_randomizer(&smallest_nonzero).is_err()
+            {
                 return Err(());
             }
             Ok(())

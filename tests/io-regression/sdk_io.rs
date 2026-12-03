@@ -12,6 +12,21 @@ use io_new as io;
 #[path = "sdk_seph.rs"]
 mod sdk_seph;
 
+// Stand-ins for the SDK's on-device test helpers, used by the unit tests the copied SDK modules
+// carry (`io_new/bolos.rs` and `seph.rs` since 1.44.0), so those tests run here as well.
+macro_rules! assert_eq_err {
+    ($left:expr, $right:expr $(,)?) => {
+        // By path: the SDK tests import this macro as `assert_eq`.
+        ::core::assert_eq!($left, $right)
+    };
+}
+pub(crate) use assert_eq_err;
+mod testing {
+    pub struct TestType;
+}
+extern crate self as testmacro;
+pub use std::prelude::v1::test as test_item;
+
 pub const OS_IO_PACKET_TYPE_NONE: u8 = 0;
 pub const OS_IO_PACKET_TYPE_SEPH: u8 = 1;
 pub const OS_IO_PACKET_TYPE_SE_EVT: u8 = 2;
@@ -115,8 +130,14 @@ mod seph {
             packet.bytes.len() as i32
         })
     }
+    // As `ledger_secure_sdk_sys::seph::io_tx` (1.18.1): a length past the buffer or past the
+    // 65535 bytes the OS accepts sends nothing and fails.
     pub fn io_tx(transport: u8, buffer: &[u8], length: usize) -> i32 {
-        super::OS.with_borrow_mut(|os| os.replies.push((transport, buffer[..length].to_vec())));
+        let Some(data) = buffer.get(..length).filter(|data| data.len() <= usize::from(u16::MAX))
+        else {
+            return -1;
+        };
+        super::OS.with_borrow_mut(|os| os.replies.push((transport, data.to_vec())));
         super::OS.with_borrow(|os| if os.fail_send { -1 } else { length as i32 })
     }
 }

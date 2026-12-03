@@ -90,7 +90,7 @@ fn ui_display_fvk(
     fvk: &str,
     account: u32,
 ) -> Result<bool, AppSW> {
-    let viewing_key = if cfg!(any(target_os = "nanosplus", target_os = "nanox")) {
+    let viewing_key = if cfg!(any(ledger_device = "nanosplus", ledger_device = "nanox")) {
         const ELLIPSIS: &str = "\n ... \n";
         const ROW_LEN: usize = 18;
         const SHORTENED_DISPLAY_LEN: usize = ROW_LEN * 3 * 3 - ROW_LEN;
@@ -99,7 +99,11 @@ fn ui_display_fvk(
         shorten_fvk_to_display(fvk, SHORTENED_DISPLAY_LEN, PREFIX_LEN, ELLIPSIS)
     } else {
         const ELLIPSIS: &str = " ... ";
-        const SHORTENED_DISPLAY_LEN: usize = if cfg!(target_os = "apex_p") { 125 } else { 132 };
+        const SHORTENED_DISPLAY_LEN: usize = if cfg!(ledger_device = "apex_p") {
+            125
+        } else {
+            132
+        };
         const PREFIX_LEN: usize = (SHORTENED_DISPLAY_LEN - ELLIPSIS.len()) / 2;
 
         shorten_fvk_to_display(fvk, SHORTENED_DISPLAY_LEN, PREFIX_LEN, ELLIPSIS)
@@ -118,7 +122,7 @@ fn ui_display_fvk(
         .review_title(review_title)
         .set_tag_value_list(&account_field);
 
-    #[cfg(not(any(target_os = "nanosplus", target_os = "nanox")))]
+    #[cfg(not(any(ledger_device = "nanosplus", ledger_device = "nanox")))]
     {
         review = review.review_subtitle("This lets the connected wallet access your accounts info");
     }

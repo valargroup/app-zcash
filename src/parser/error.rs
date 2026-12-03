@@ -11,6 +11,25 @@ use zcash_protocol::value::BalanceError;
 use crate::AppSW;
 use crate::swap::SwapAppErrorCode;
 
+/// Why a parse failed, in words. Only the debug logs read it, so without the `debug` feature it
+/// is empty and the reason strings stay out of flash.
+#[cfg(feature = "debug")]
+pub type Reason = &'static str;
+#[cfg(not(feature = "debug"))]
+#[derive(Debug)]
+pub struct Reason;
+
+#[inline(always)]
+fn reason(text: &'static str) -> Reason {
+    #[cfg(feature = "debug")]
+    return text;
+    #[cfg(not(feature = "debug"))]
+    {
+        let _ = text;
+        Reason
+    }
+}
+
 // NOTE: `#[allow(unused)]` is used due to false positive unused warnings, as it is only used for debug logs.
 // Derived `Debug` impls don't count towards "using" code in Rust compiler.
 #[allow(unused)]
@@ -20,7 +39,7 @@ pub enum ParserSourceError {
     Hash(HashError),
     Hmac(HMACError),
     Balance(BalanceError),
-    Custom(&'static str),
+    Custom(Reason),
     AppSW(AppSW),
     SwapError {
         common_code: u8,
@@ -55,8 +74,9 @@ impl From<BalanceError> for ParserSourceError {
 }
 
 impl From<&'static str> for ParserSourceError {
+    #[inline(always)]
     fn from(e: &'static str) -> Self {
-        ParserSourceError::Custom(e)
+        ParserSourceError::Custom(reason(e))
     }
 }
 
@@ -80,42 +100,45 @@ impl From<SwapError<SwapAppErrorCode>> for ParserSourceError {
 pub struct ParserError {
     pub source: ParserSourceError,
     // NOTE: `#[allow(unused)]` is used due to false positive unused warnings, as it is only used for debug logs.
+    #[cfg(feature = "debug")]
     #[allow(unused)]
     pub file: &'static str,
-    // NOTE: `#[allow(unused)]` is used due to false positive unused warnings, as it is only used for debug logs.
+    #[cfg(feature = "debug")]
     #[allow(unused)]
     pub line: u32,
 }
 
 impl ParserError {
+    /// Inlined so that, without the `debug` feature, the caller's reason literal is dead code.
+    #[inline(always)]
     #[track_caller]
     pub fn from_str(reason: &'static str) -> ParserError {
-        // `file!()`/`line!()` would expand here, in this file, and report the same line for every
-        // caller. `Location::caller()` is what `#[track_caller]` actually provides.
-        let caller = core::panic::Location::caller();
-        ParserError {
-            source: reason.into(),
-            file: caller.file(),
-            line: caller.line(),
-        }
+        Self::located(reason.into())
     }
 
     #[track_caller]
     pub fn from_sw(sw: AppSW) -> ParserError {
-        let caller = core::panic::Location::caller();
-        ParserError {
-            source: sw.into(),
-            file: caller.file(),
-            line: caller.line(),
-        }
+        Self::located(sw.into())
     }
 
     #[track_caller]
     pub fn user() -> ParserError {
+        Self::located(ParserSourceError::UserDenied)
+    }
+
+    #[inline(always)]
+    #[track_caller]
+    fn located(source: ParserSourceError) -> ParserError {
+        // `file!()`/`line!()` would expand here, in this file, and report the same line for every
+        // caller. `Location::caller()` is what `#[track_caller]` actually provides.
+        #[cfg(feature = "debug")]
+        let caller = core::panic::Location::caller();
         ParserError {
-            source: ParserSourceError::UserDenied,
-            file: file!(),
-            line: line!(),
+            source,
+            #[cfg(feature = "debug")]
+            file: caller.file(),
+            #[cfg(feature = "debug")]
+            line: caller.line(),
         }
     }
 }
@@ -126,7 +149,9 @@ macro_rules! _ok {
             Ok(v) => Ok(v),
             Err(e) => Err(ParserError {
                 source: e.into(),
+                #[cfg(feature = "debug")]
                 file: file!(),
+                #[cfg(feature = "debug")]
                 line: line!(),
             }),
         }?
@@ -136,7 +161,9 @@ macro_rules! _ok {
             Ok(v) => Ok(v),
             Err(()) => Err(ParserError {
                 source: $reason.into(),
+                #[cfg(feature = "debug")]
                 file: file!(),
+                #[cfg(feature = "debug")]
                 line: line!(),
             }),
         }?

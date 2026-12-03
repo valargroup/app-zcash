@@ -1,43 +1,29 @@
-use ledger_device_sdk::NVMData;
 use ledger_device_sdk::nvm::*;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 // Backing store for the NBGL home screen's settings pane. The app exposes no toggles, but
-// `NbglHomeAndSettings::settings()` still requires a storage handle, so this slot is what
+// `NbglHomeAndSettings::nvm_settings()` still requires a storage handle, so this slot is what
 // `Settings::get_mut` hands it — not a spare slot awaiting a use.
 const SETTINGS_SIZE: usize = 10;
-#[unsafe(link_section = ".nvm_data")]
-static mut DATA: NVMData<AtomicStorage<[u8; SETTINGS_SIZE]>> =
-    NVMData::new(AtomicStorage::new(&[0u8; SETTINGS_SIZE]));
 
-#[derive(Clone, Copy)]
-#[repr(C, packed)]
-struct TrustedKeySettings {
-    is_initialized: bool,
-    key: [u8; 32],
-}
+/// First byte of [`TRUSTED_INPUT_KEY`] once a key is stored. Any other value, including the
+/// bytes of a slot never written, reads as no key.
+const TRUSTED_KEY_SET: u8 = 1;
 
-impl TrustedKeySettings {
-    const fn default() -> Self {
-        TrustedKeySettings {
-            is_initialized: false,
-            key: [0u8; 32],
-        }
-    }
-}
+/// Size of [`TRUSTED_INPUT_KEY`]: the marker byte, then the key.
+const TRUSTED_KEY_STORAGE_SIZE: usize = 1 + 32;
 
-impl Zeroize for TrustedKeySettings {
-    fn zeroize(&mut self) {
-        self.is_initialized = false;
-        self.key.zeroize();
-    }
+ledger_device_sdk::nvm_data! {
+    static mut DATA: AtomicStorage<[u8; SETTINGS_SIZE]> =
+        AtomicStorage::new(&[0u8; SETTINGS_SIZE]);
+
+    // Stored as bytes, decoded and checked on read: NVM storages hold types every bit pattern
+    // of which is a valid value, which a `bool` flag is not.
+    static mut TRUSTED_INPUT_KEY: AtomicStorage<[u8; TRUSTED_KEY_STORAGE_SIZE]> =
+        AtomicStorage::new(&[0u8; TRUSTED_KEY_STORAGE_SIZE]);
 }
 
 pub type TrustedInputKey = Zeroizing<[u8; 32]>;
-
-#[unsafe(link_section = ".nvm_data")]
-static mut TRUSTED_INPUT_KEY: NVMData<AtomicStorage<TrustedKeySettings>> =
-    NVMData::new(AtomicStorage::new(&TrustedKeySettings::default()));
 
 #[derive(Clone, Copy)]
 pub struct Settings;
@@ -49,8 +35,14 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The settings storage, for `nvm_settings`.
+    ///
+    /// # Safety
+    /// No other reference to the storage may be in use while the returned one is: call it once
+    /// per home screen, and do not read the storage through another reference while that screen
+    /// is shown.
     #[inline(never)]
-    pub fn get_mut(&mut self) -> &mut AtomicStorage<[u8; SETTINGS_SIZE]> {
+    pub unsafe fn get_mut(&mut self) -> &'static mut AtomicStorage<[u8; SETTINGS_SIZE]> {
         let data = &raw mut DATA;
         unsafe { (*data).get_mut() }
     }
@@ -60,23 +52,22 @@ impl Settings {
         let storage = unsafe { (*data).get_ref() };
         let s = storage.get_ref();
 
-        if !s.is_initialized {
+        if s[0] != TRUSTED_KEY_SET {
             return None;
         }
 
         let mut key = Zeroizing::new([0u8; 32]);
-        key.copy_from_slice(&s.key);
+        key.copy_from_slice(&s[1..]);
         Some(key)
     }
 
     pub fn set_trusted_input_key(&mut self, trusted_input_key: &TrustedInputKey) {
         let data = &raw mut TRUSTED_INPUT_KEY;
         let storage = unsafe { (*data).get_mut() };
-        let trusted_key_settings = Zeroizing::new(TrustedKeySettings {
-            is_initialized: true,
-            key: **trusted_input_key,
-        });
+        let mut stored = Zeroizing::new([0u8; TRUSTED_KEY_STORAGE_SIZE]);
+        stored[0] = TRUSTED_KEY_SET;
+        stored[1..].copy_from_slice(&**trusted_input_key);
 
-        storage.update(&trusted_key_settings);
+        storage.update(&stored);
     }
 }

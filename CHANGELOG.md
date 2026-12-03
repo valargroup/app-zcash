@@ -1,5 +1,40 @@
 # Changelog
 
+## 3.11.2
+
+- Build with the built-in Rust targets (`thumbv6m-none-eabi` for Nano X, `thumbv8m.main-none-eabi`
+  for the other devices) instead of the custom target specs, and update `ledger_device_sdk` to
+  1.47.1. Device-specific code is selected with the `ledger_device` cfg, and the vendored `spin` and
+  `secp256k1` select the single-core `portable-atomic` on the targets without compare-and-swap
+  (Nano X) rather than by target name
+- Pin `nightly-2026-09-15`
+
+## 3.11.1
+
+- Update `ledger_device_sdk` to 1.44.2: NVM data is declared with `nvm_data!`, and the trusted
+  input key is stored as a marker byte then the key. As after any update, the app draws a new
+  trusted input key on first start, so trusted inputs obtained before the update are refused and
+  must be requested again
+- A shielded output the device cannot verify no longer fails the action that carries it: the
+  device shows `Transaction cannot be verified` where the review would start and answers `Deny`
+- Zero-valued shielded outputs are accepted only as dummy outputs and are never shown
+- Refuse a swap whose transaction carries Orchard or Ironwood actions
+- Security fixes
+ 
+## 3.11.0
+
+- Show the unified address the user entered for an output. The host sends the receivers other
+  than the paid one and the device rebuilds and shows the full address, for shielded and
+  transparent outputs (output extension tag `0x02`)
+- Warn before the review when a shielded output carries no user address, since its address
+  cannot be matched to the one entered in the wallet
+- Move `zcash_primitives`, `zcash_protocol`, `zcash_transparent` and `zcash_address` from their
+  pre-releases to their final releases
+- Update `ctutils` to fix RUSTSEC-2026-0385 (non-constant-time mask generation)
+- Shrink the binary by about 90 kB: F4Jumble hashes with the SDK BLAKE2b, Orchard diversifiers
+  are derived with the SDK AES, parser error details are kept in debug builds only, release
+  builds use a single codegen unit, and the Pallas field arithmetic is no longer inlined
+
 ## 3.10.0
 
 Performance and hardening release.
