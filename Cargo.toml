@@ -121,7 +121,8 @@ icon = "icons/apex_app_zcash.gif"
 
 [package.metadata.ledger.variants.0]
 name = "Zcash Test"
-path = ["44'/1'", "32'/1'"]
+# 65535'/1' is the registered ZIP 32 subtree that holds Bonsai keys. See `src/bonsai/derive.rs`.
+path = ["44'/1'", "32'/1'", "65535'/1'"]
 
 [package.metadata.ledger.variants.0.nanox]
 icon = "icons/nanox_app_zcash_test.gif"

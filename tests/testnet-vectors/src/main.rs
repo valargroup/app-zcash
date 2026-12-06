@@ -5,6 +5,10 @@
 //!
 //! The Orchard action mirrors the standalone single-spend fixture, whose anchor is reused as is:
 //! the device cannot relate an anchor to a note.
+//!
+//! On testnet it also prints the Bonsai keys the device must set up, derived the way the software
+//! wallet derives them: the registered ZIP 32 cryptovalue at `0xffff' / 1' / account' / index'`
+//! (tag `[1, 1, 0, 2]`), split into the regular key's three seeds.
 
 use orchard::keys::{FullViewingKey, Scope, SpendValidatingKey, SpendingKey};
 use orchard::note::{ExtractedNoteCommitment, Note, NoteVersion, RandomSeed, Rho};
@@ -14,7 +18,9 @@ use pasta_curves::pallas;
 use transparent::keys::AccountPrivKey;
 use zcash_address::unified::{Address, Encoding, Fvk, Receiver, Revision, Ufvk, Uitem};
 use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType, TEST_NETWORK};
-use zip32::AccountId;
+use zip32::registered::{PathElement, cryptovalue_from_subpath};
+use zip32::{AccountId, ChildIndex};
+use zpq_sha2_160::{KeyMode, SigningKey};
 
 const SPECULOS_DEFAULT_MNEMONIC: &str = "glory promote mansion idle axis finger extra february uncover one trip \
      resource lawn turtle enact monster seven myth punch hobby comfort wild raise skin";
@@ -31,6 +37,19 @@ fn bip39_seed(mnemonic: &str) -> [u8; 64] {
     let mut seed = [0u8; 64];
     pbkdf2::pbkdf2_hmac::<sha2::Sha512>(mnemonic.as_bytes(), b"mnemonic", 2048, &mut seed);
     seed
+}
+
+/// The public key of regular Bonsai key `index` of `account`.
+fn bonsai_public_key(seed: &[u8], account: u32, index: u32) -> [u8; 40] {
+    let path = [
+        PathElement::new(ChildIndex::hardened(1), &[]),
+        PathElement::new(ChildIndex::hardened(account), &[]),
+        PathElement::new(ChildIndex::hardened(index), &[1, 1, 0, 2]),
+    ];
+    let material = cryptovalue_from_subpath(b"Zakura PQ transparent keys PROVISIONAL", seed, 0xffff, &path)
+        .expect("the path is short and the seed is 64 bytes");
+    let part = |i: usize| material[i * 20..(i + 1) * 20].try_into().unwrap();
+    SigningKey::from_seeds(KeyMode::Regular, part(0), part(1), part(2)).public_key()
 }
 
 fn py_bytes(name: &str, bytes: &[u8]) {
@@ -108,4 +127,12 @@ fn main() {
     py_bytes("ORCHARD_CMX", &cmx.to_bytes());
     py_bytes("ORCHARD_CV_NET", &cv_net.to_bytes());
     py_bytes("ORCHARD_RK_ALPHA_1", &rk);
+
+    if network == NetworkType::Test {
+        println!();
+        for (account, index) in [(0, 0), (0, 1), (1, 0)] {
+            let public_key = bonsai_public_key(&seed, account, index);
+            py_bytes(&format!("BONSAI_PUBLIC_KEY_{account}_{index}"), &public_key);
+        }
+    }
 }

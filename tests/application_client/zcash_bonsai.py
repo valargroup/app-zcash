@@ -1,0 +1,84 @@
+"""Host side of Bonsai key setup: rebuilds a key's top tree from the leaves the device sends.
+
+The hashes follow the ZPQ-SHA2-160 reference verifier (valargroup/bonsai `host/verify.py`). They
+need only the public seed, so the host checks the device's public key without any secret.
+"""
+
+import hashlib
+import struct
+from dataclasses import dataclass
+
+from .zcash_command_sender import ZcashCommandSender
+
+NODE_BYTES = 20
+TOP_LAYER = 2
+TOP_HEIGHT = 16
+# The device computes the leaves of the top tree's live subtree, below this height.
+LIVE_HEIGHT = 9
+TOP_LEAVES = 1 << LIVE_HEIGHT
+UPPER_SIBLINGS = TOP_HEIGHT - LIVE_HEIGHT
+LEAVES_PER_PAGE = 12
+TAG_BYTES = 32
+TREE_NODE = 2
+
+
+def address(layer: int, tree: int, kind: int, first: int = 0, second: int = 0, third: int = 0) -> bytes:
+    """The 32-byte hash address."""
+    return struct.pack(">BQBIII", layer, tree, kind, first, second, third)
+
+
+def parent_hash(pk_seed: bytes):
+    """H: SHA-512 over the public seed padded to a block, an address and two child nodes."""
+    prefix = hashlib.sha512(pk_seed.ljust(128, b"\0"))
+
+    def digest(adrs: bytes, data: bytes) -> bytes:
+        state = prefix.copy()
+        state.update(adrs + data)
+        return state.digest()[:NODE_BYTES]
+
+    return digest
+
+
+@dataclass
+class BonsaiKey:
+    public_key: bytes
+    tag: bytes
+    # levels[h] holds the top tree's nodes at height h, from the leaves to the root.
+    levels: list[list[bytes]]
+
+
+def top_tree(public_key: bytes, leaves: list[bytes], upper: list[bytes]) -> list[list[bytes]]:
+    """The top tree's levels, from the live leaves and the derived siblings above them. Raises
+    when they don't hash to the public key's root."""
+    parent = parent_hash(public_key[:NODE_BYTES])
+    levels = [leaves]
+    for height in range(1, LIVE_HEIGHT + 1):
+        nodes = levels[-1]
+        levels.append(
+            [
+                parent(address(TOP_LAYER, 0, TREE_NODE, 0, height, i // 2), nodes[i] + nodes[i + 1])
+                for i in range(0, len(nodes), 2)
+            ]
+        )
+    for sibling in upper:
+        levels[-1].append(sibling)
+        height = len(levels)
+        levels.append([parent(address(TOP_LAYER, 0, TREE_NODE, 0, height, 0), b"".join(levels[-1]))])
+    if levels[-1][0] != public_key[NODE_BYTES:]:
+        raise ValueError("top leaves do not hash to the device's public key")
+    return levels
+
+
+def set_up_key(client: ZcashCommandSender, account: int, index: int) -> BonsaiKey:
+    """Sets up key `index` of `account` on the device and checks its top tree."""
+    client.bonsai_key_setup(account, index)
+    raw = b"".join(client.bonsai_top_leaves().data for _ in range(-(-TOP_LEAVES // LEAVES_PER_PAGE)))
+    leaves = [raw[i : i + NODE_BYTES] for i in range(0, len(raw), NODE_BYTES)]
+    if len(leaves) != TOP_LEAVES:
+        raise ValueError(f"device sent {len(leaves)} leaves")
+    reply = client.bonsai_key().data
+    if len(reply) != (2 + UPPER_SIBLINGS) * NODE_BYTES + TAG_BYTES:
+        raise ValueError("invalid key reply")
+    public_key = reply[: 2 * NODE_BYTES]
+    upper = [reply[at : at + NODE_BYTES] for at in range(2 * NODE_BYTES, (2 + UPPER_SIBLINGS) * NODE_BYTES, NODE_BYTES)]
+    return BonsaiKey(public_key, reply[-TAG_BYTES:], top_tree(public_key, leaves, upper))
