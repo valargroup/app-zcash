@@ -33,7 +33,9 @@ packet with `IncorrectData`, ending the PCZT session:
 - The bundle command order is fixed:
   `PCZT_HEADER`, then `PCZT_TRANSPARENT_INPUT`, then
   `PCZT_TRANSPARENT_OUTPUT`, then `PCZT_ORCHARD_ACTION`, and for V6
-  transactions `PCZT_IRONWOOD_ACTION`.
+  transactions `PCZT_IRONWOOD_ACTION`. A V7 transaction sends
+  `PCZT_PQ_OUTPUT` after `PCZT_TRANSPARENT_OUTPUT` instead of any shielded
+  command. See "PCZT_PQ_OUTPUT" below.
 - `PCZT_HEADER` is sent exactly once and contains only the `Pczt` header and
   `common::Global` fields.
 - `PCZT_TRANSPARENT_INPUT` and `PCZT_TRANSPARENT_OUTPUT` are always sent. Use
@@ -52,8 +54,8 @@ packet with `IncorrectData`, ending the PCZT session:
   command**. For V5 transactions this is the last packet of
   `PCZT_ORCHARD_ACTION`. For V6 transactions this is the last packet of
   `PCZT_IRONWOOD_ACTION`; the last `PCZT_ORCHARD_ACTION` packet must use
-  `P2_PCZT_CONTINUE` instead. Signing commands are accepted only after this
-  marker.
+  `P2_PCZT_CONTINUE` instead. For V7 transactions this is the last packet of
+  `PCZT_PQ_OUTPUT`. Signing commands are accepted only after this marker.
 - Small neighboring fields may be grouped into one APDU packet.
 - Large `Vec<u8>` fields are sent as their own APDU packet sequence. The first
   packet contains the CompactSize byte length followed by field bytes. If the
@@ -131,15 +133,17 @@ Single packet:
   - `tx_modifiable u8`
 
 The app accepts a `consensus_branch_id` only if it is a consensus branch id defined by the protocol
-(Sprout's `0`, then Overwinter through NU7) and rejects any other value, ending the session with
+(Sprout's `0`, then Overwinter through NU8) and rejects any other value, ending the session with
 `SW_INVALID_TRANSACTION`. The transaction version must also be one that branch carries — V5 from
-NU5, V6 from NU6.3 — so a V6 transaction under NU5, or any version under Sprout's `0`, is refused the
-same way: the network could never mine it.
+NU5, V6 from NU6.3, V7 under NU8 only — so a V6 transaction under NU5, or any version under Sprout's
+`0`, is refused the same way: the network could never mine it.
 
 The PCZT version field encodes the PCZT wire-format revision:
 
 - Version `1` is required for V5 (Orchard) transactions.
 - Version `2` is required for V6 (Ironwood) transactions.
+- Version `3` is required for V7 (ZIP 248) transactions. `fallback_lock_time` is still sent: V7 moves
+  the lock time into the transparent bundle, which commits to it when it has inputs.
 
 The app rejects a mismatch between the PCZT version and the transaction version.
 
@@ -535,3 +539,25 @@ basepoints.
 Computed randomized verification keys stay typed as compressed keys until their
 bytes are compared with the action's wire encoding. This does not add curve-point
 decoding or change the key comparison.
+
+## PCZT_PQ_OUTPUT
+
+Sent only for V7 transactions, after `PCZT_TRANSPARENT_OUTPUT`, as their last bundle command. It
+carries the post-quantum outputs of the transparent bundle (ZIP 248):
+
+- output count `CompactSize`, at most `10`
+- per output, 42 bytes: `value u64`, `format u8`, `scheme u8`, `commitment [u8; 32]`
+
+Outputs follow the count in the same packet and in later ones, each whole within one packet. Only
+format `0` with scheme `1` (Bonsai) is accepted. Each output is shown on the review as a Revision 2
+`tu` unified address holding one PQ receiver (typecode `0x04`, data `scheme || commitment`), for the
+app's network. The last output runs the review.
+
+This version pays PQ outputs but does not spend them, and refuses shielded bundles in V7:
+`PCZT_ORCHARD_ACTION` and `PCZT_IRONWOOD_ACTION` end the session with `SW_INVALID_TRANSACTION`. The
+fee is the transparent inputs less every legacy and PQ output.
+
+`PCZT_SIGN_TRANSPARENT` signs a V7 input with the ZIP 248 variant 0 digest: the transaction id
+(header, value pool deltas, and the transparent bundle's effects including the PQ outputs), the
+amounts and scripts of every transparent input, the transparent bundle id, then the input's outpoint,
+amount, script, sequence and two-byte index. Variant 0 allows `SIGHASH_ALL` only.

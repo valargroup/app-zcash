@@ -1,5 +1,6 @@
-//! ZIP 244 signature digests of the `fixtures.json` PCZTs under NU8, NU7 and NU6.3, computed
-//! with Zakura's `zcash_primitives` independently of the firmware.
+//! ZIP 244 signature digests of the `fixtures.json` PCZTs under NU8, NU7 and NU6.3, and the ZIP 248
+//! digest of a v7 transaction that pays one of them to a PQ output, computed with Zakura's
+//! `zcash_primitives` independently of the firmware.
 //!
 //! Run outside the repository so its `.cargo/config.toml` (device `core` rebuild) does not apply:
 //!
@@ -28,10 +29,12 @@ use transparent::{
     },
     sighash::{SighashType, SignableInput as TransparentInput, TransparentAuthorizingContext},
 };
+use transparent::pq::ParameterSet;
 use zcash_primitives::transaction::{
     Authorization, TransactionData,
     sighash::{SignableInput, signature_hash},
     txid::TxIdDigester,
+    v7::{PqParts, PqTxOut, V7Fields},
 };
 use zcash_protocol::{
     consensus::{BlockHeight, BranchId},
@@ -149,7 +152,8 @@ fn ironwood_bundle(fields: &BundleFields) -> Bundle<EffectsOnly, ZatBalance> {
     .unwrap()
 }
 
-fn transaction(fixture: &Fixture, branch: BranchId) -> TransactionData<Unsigned> {
+/// The fixture's transparent bundle, carrying the outputs its inputs spend.
+fn transparent_bundle(fixture: &Fixture) -> Option<TransparentBundle<SpentOutputs>> {
     let vin = fixture
         .transparent_inputs
         .iter()
@@ -165,8 +169,12 @@ fn transaction(fixture: &Fixture, branch: BranchId) -> TransactionData<Unsigned>
         .iter()
         .map(|output| TxOut::new(Zatoshis::from_u64(output.value).unwrap(), script(&output.script)))
         .collect::<Vec<_>>();
-    let transparent = (!vin.is_empty() || !vout.is_empty())
-        .then(|| TransparentBundle { vin, vout, authorization: SpentOutputs(spent) });
+    (!vin.is_empty() || !vout.is_empty())
+        .then(|| TransparentBundle { vin, vout, authorization: SpentOutputs(spent) })
+}
+
+fn transaction(fixture: &Fixture, branch: BranchId) -> TransactionData<Unsigned> {
+    let transparent = transparent_bundle(fixture);
 
     TransactionData::from_parts_v6(
         branch,
@@ -177,6 +185,42 @@ fn transaction(fixture: &Fixture, branch: BranchId) -> TransactionData<Unsigned>
         None,
         fixture.ironwood.as_ref().map(ironwood_bundle),
     )
+}
+
+/// Value of the PQ output the v7 vector adds to `transparent_only`, which leaves a 500 zatoshi fee.
+const V7_PQ_OUTPUT_VALUE: u64 = 500;
+
+/// The commitment of the `pq_only` case in Common's PQ address vectors, so the review shows a
+/// known address.
+fn v7_pq_commitment() -> [u8; 32] {
+    core::array::from_fn(|i| 0x20 + u8::try_from(i).unwrap())
+}
+
+/// `fixture` as a v7 transaction under NU8 that also pays `V7_PQ_OUTPUT_VALUE` to a Bonsai output.
+fn v7_transaction(fixture: &Fixture) -> TransactionData<Unsigned> {
+    let spent: i64 = fixture.transparent_inputs.iter().map(|input| i64::try_from(input.value).unwrap()).sum();
+    let paid: i64 = fixture.transparent_outputs.iter().map(|output| i64::try_from(output.value).unwrap()).sum();
+    let delta = spent - paid - i64::try_from(V7_PQ_OUTPUT_VALUE).unwrap();
+    let mut fields = V7Fields::default();
+    fields.value_deltas.transparent = ZatBalance::from_i64(delta).unwrap();
+    fields.value_deltas.fee = ZatBalance::from_i64(-delta).unwrap();
+    let pq_output = PqTxOut::new(
+        Zatoshis::from_u64(V7_PQ_OUTPUT_VALUE).unwrap(),
+        ParameterSet::Bonsai,
+        v7_pq_commitment(),
+    );
+    TransactionData::from_parts_v7_with_pq(
+        BranchId::Nu8,
+        0,
+        BlockHeight::from_u32(0),
+        transparent_bundle(fixture),
+        None,
+        None,
+        None,
+        fields,
+        Some(PqParts::from_parts(Vec::new(), vec![pq_output])),
+    )
+    .unwrap()
 }
 
 fn shielded_sighash(tx: &TransactionData<Unsigned>) -> [u8; 32] {
@@ -215,4 +259,9 @@ fn main() {
             hex::encode(transparent_sighash(&transaction(transparent_only, branch), transparent_only))
         );
     }
+    let transparent_only = &fixtures["transparent_only"];
+    println!(
+        "_NU8_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex(\"{}\")",
+        hex::encode(transparent_sighash(&v7_transaction(transparent_only), transparent_only))
+    );
 }

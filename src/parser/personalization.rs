@@ -62,3 +62,15 @@ pub const ZCASH_IRONWOOD_AUTH_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxAuthIrnwdH_
 pub const ZCASH_ORCHARD_HASH_PERSONALIZATION_V6: &[u8; 16] = b"ZTxIdOrchardH_v6";
 #[allow(dead_code)]
 pub const ZCASH_ORCHARD_AUTH_HASH_PERSONALIZATION_V6: &[u8; 16] = b"ZTxAuthOrchaH_v6";
+
+// --- NU8 / v7 personalizations (ZIP 248) ---
+//
+// Byte-identical to Common's `zcash_primitives::transaction::{v7, sighash_v7}`, which the v7 vectors
+// in `tests/sighash-vectors` come from. The amounts and scripts digests keep their ZIP 244 strings.
+
+pub const ZCASH_HEADERS_HASH_PERSONALIZATION_V7: &[u8; 16] = b"ZTxIdHeadersH_v7";
+pub const ZCASH_TRANSPARENT_HASH_PERSONALIZATION_V7: &[u8; 16] = b"ZTxIdTranspaH_v7";
+pub const ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdPqTrnspHash";
+pub const ZCASH_VALUE_POOL_DELTAS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdVPDeltaHash";
+pub const ZCASH_EFFECTS_BUNDLES_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdEffBnd_Hash";
+pub const ZCASH_SIGHASH_V7_PERSONALIZATION: &[u8; 16] = b"ZcashSigHash_v7_";

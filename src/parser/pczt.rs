@@ -12,7 +12,7 @@ use crate::consts::{
     PCZT_OUTPUT_EXTENSION_USER_ADDRESS, UA_MAX_TRANSPORTED_RECEIVERS, UA_SHIELDED_RECEIVER_LEN,
     UA_TRANSPARENT_RECEIVER_LEN, UA_TYPECODE_ORCHARD, UA_TYPECODE_P2PKH, UA_TYPECODE_P2SH,
     UA_TYPECODE_SAPLING, UNHARDENED_MASK, USER_ADDRESS_ENCODE_HEAP_HEADROOM, V6_TX_VERSION,
-    V6_VERSION_GROUP_ID, ZCASH_NETWORK,
+    V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID, ZCASH_NETWORK,
 };
 use crate::parser::personalization::ZCASH_ORCHARD_HASH_PERSONALIZATION_V6;
 use ::orchard::keys::Scope as OrchardScope;
@@ -82,11 +82,13 @@ use super::{ParserError, finalize_and_log_hash, ok};
 mod common;
 mod ironwood;
 mod orchard;
+mod pq;
 mod transparent;
 
 const MAGIC_BYTES: &[u8; 4] = b"PCZT";
 const PCZT_VERSION_1: u32 = 1;
 const PCZT_VERSION_2: u32 = 2;
+const PCZT_VERSION_3: u32 = 3;
 const NOTE_VERSION_ORCHARD: u8 = 0x02;
 const NOTE_VERSION_IRONWOOD: u8 = 0x03;
 const DEFAULT_SEQUENCE: u32 = 0xFFFF_FFFF;
@@ -648,6 +650,8 @@ enum PcztParserState {
     WaitIronwoodOutputMetadata,
     WaitIronwoodTrailer,
     IronwoodActionsDone,
+    WaitPqOutput,
+    PqOutputsDone,
 }
 
 impl PcztParserState {
@@ -865,6 +869,8 @@ pub struct PcztParser {
     /// Receivers of the user's address declared for the transparent output being parsed.
     transparent_output_user_address: Option<UserAddressReceivers>,
     pool_field_bytes: Vec<u8>,
+    pq_output_count: usize,
+    pq_output_parsed_count: usize,
 }
 
 impl PcztParser {
@@ -917,6 +923,8 @@ impl PcztParser {
             script_bytes: Vec::new(),
             transparent_output_user_address: None,
             pool_field_bytes: Vec::new(),
+            pq_output_count: 0,
+            pq_output_parsed_count: 0,
         }
     }
 
@@ -1009,6 +1017,11 @@ impl PcztParser {
 
     pub fn is_ironwood_actions_finished(&self) -> bool {
         matches!(self.state, PcztParserState::IronwoodActionsDone)
+    }
+
+    /// Whether every PQ output of a v7 transaction is parsed, which means it was reviewed.
+    pub fn is_pq_outputs_finished(&self) -> bool {
+        matches!(self.state, PcztParserState::PqOutputsDone)
     }
 
     pub fn is_ready_to_sign(&self) -> bool {
@@ -1147,6 +1160,43 @@ impl PcztParser {
                     PcztParserState::WaitTransparentOutputBip32Derivation => {
                         self.parse_transparent_output_bip32_derivation(ctx, &mut reader)?
                     }
+                    _ => {
+                        return Err(ParserError::from_sw(AppSW::BadState));
+                    }
+                }
+
+                if self.state != prev_state {
+                    info!(
+                        "PCZT parser state changed: {:?} -> {:?}",
+                        prev_state, self.state
+                    );
+                }
+            }
+
+            Ok(())
+        })();
+
+        self.reset_on_error(result)
+    }
+
+    /// Parses the PQ outputs of a v7 transaction: a compactSize count, then one 42-byte output
+    /// per entry, each whole within one APDU. The last one runs the review.
+    pub fn parse_pq_outputs(
+        &mut self,
+        ctx: &mut PcztParserCtx<'_>,
+        data: &[u8],
+    ) -> Result<(), ParserError> {
+        let result = (|| {
+            let mut reader = ByteReader::new(data);
+
+            while reader.remaining_len() > 0 {
+                let prev_state = self.state;
+
+                match self.state {
+                    PcztParserState::TransparentOutputsDone => {
+                        self.parse_pq_outputs_start(ctx, &mut reader)?
+                    }
+                    PcztParserState::WaitPqOutput => self.parse_pq_output(ctx, &mut reader)?,
                     _ => {
                         return Err(ParserError::from_sw(AppSW::BadState));
                     }

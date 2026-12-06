@@ -3507,6 +3507,7 @@ name = "zcash"
 version = "3.11.2"
 dependencies = [
  "arrayvec",
+ "bech32",
  "bs58",
  "corez",
  "f4jumble",

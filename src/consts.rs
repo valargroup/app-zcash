@@ -46,6 +46,9 @@ pub const MAX_PCZT_TRANSPARENT_INPUTS_NUMBER: usize = 32;
 pub const MAX_PCZT_TRANSPARENT_INPUTS_NUMBER: usize = MAX_PCZT_ADDRESSABLE_ACTIONS_NUMBER;
 // Limit the number of PCZT transparent outputs due to device memory constraints.
 pub const MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER: usize = 10;
+// Post-quantum outputs of a v7 transaction. Each is shown on the review like a transparent output,
+// so it shares that bound.
+pub const MAX_PCZT_PQ_OUTPUTS_NUMBER: usize = MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER;
 // Notes one shielded bundle may spend. Measured on the smallest device rather than chosen: a
 // transaction of this many actions parses, reviews and signs on Nano X in both shapes a wallet
 // builds — notes gathered to one transparent recipient, and a shielded send with its change note —
@@ -154,6 +157,7 @@ pub const INS_PCZT_ORCHARD_ACTION: u8 = 0x56;
 pub const INS_PCZT_SIGN_ORCHARD: u8 = 0x57;
 pub const INS_PCZT_IRONWOOD_ACTION: u8 = 0x58;
 pub const INS_PCZT_SIGN_IRONWOOD: u8 = 0x59;
+pub const INS_PCZT_PQ_OUTPUT: u8 = 0x5A;
 
 // Measurement-only instruction, outside the range the protocol assigns and absent from a released
 // application. See `crate::heap_probe` for why it must stay that way.
@@ -227,3 +231,6 @@ impl TryFrom<u8> for P2ShieldedAddrMode {
 pub const OVERWINTERED_FLAG: u32 = 0x8000_0000;
 pub const V6_TX_VERSION: u32 = 6;
 pub const V6_VERSION_GROUP_ID: u32 = 0xD884B698;
+// ZIP 248. A v7 header has no lock time: it moves into the transparent bundle's effects.
+pub const V7_TX_VERSION: u32 = 7;
+pub const V7_VERSION_GROUP_ID: u32 = 0xFFFF_FFF7;

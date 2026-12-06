@@ -19,6 +19,7 @@ from application_client.pczt import (
     PcztGlobal,
     PcztIronwoodBundle,
     PcztOrchardBundle,
+    PcztPqOutput,
     PcztTransparentInput,
     PcztTransparentOutput,
     declared_output_account,
@@ -120,6 +121,7 @@ class InsType(IntEnum):
     PCZT_SIGN_ORCHARD = 0x57
     PCZT_IRONWOOD_ACTION = 0x58
     PCZT_SIGN_IRONWOOD = 0x59
+    PCZT_PQ_OUTPUT = 0x5A
     # Answered only by a build carrying the `heap_probe` cargo feature, which no released
     # application does. A build without it refuses this instruction, and a test relying on it
     # must treat that refusal as the expected answer rather than a failure.
@@ -503,7 +505,7 @@ class ZcashCommandSender:
         pczt_version: int | None = None,
     ) -> bytes:
         if pczt_version is None:
-            pczt_version = 2 if pczt_global.tx_version == 6 else 1
+            pczt_version = {6: 2, 7: 3}.get(pczt_global.tx_version, 1)
         payload = bytearray(b"PCZT")
         payload.extend(pczt_version.to_bytes(4, byteorder="little"))
         payload.extend(pczt_global.tx_version.to_bytes(4, byteorder="little"))
@@ -1043,6 +1045,40 @@ class ZcashCommandSender:
             data=b"",
         )
 
+    def _build_pczt_pq_output_packets(self, pq_outputs: list[PcztPqOutput]) -> list[bytes]:
+        """The count, then whole 42-byte outputs, packed into as few APDUs as fit."""
+        packets = [bytearray(write_varint(len(pq_outputs)))]
+        for output in pq_outputs:
+            encoded = output.serialize()
+            if len(packets[-1]) + len(encoded) > MAX_APDU_LEN:
+                packets.append(bytearray())
+            packets[-1].extend(encoded)
+        return [bytes(packet) for packet in packets]
+
+    @contextmanager
+    def _send_pczt_pq_outputs(
+        self,
+        pq_outputs: list[PcztPqOutput],
+        pczt_finished: bool = True,
+    ) -> Generator[None, None, None]:
+        packets = self._build_pczt_pq_output_packets(pq_outputs)
+        for idx, packet in enumerate(packets[:-1]):
+            self.backend.exchange(
+                cla=CLA,
+                ins=InsType.PCZT_PQ_OUTPUT,
+                p1=self._pczt_chunk_p1(idx, len(packets)),
+                p2=P2.P2_NONE,
+                data=packet,
+            )
+        with self.backend.exchange_async(
+            cla=CLA,
+            ins=InsType.PCZT_PQ_OUTPUT,
+            p1=self._pczt_chunk_p1(len(packets) - 1, len(packets)),
+            p2=self._pczt_chunk_p2(len(packets) - 1, len(packets), pczt_finished),
+            data=packets[-1],
+        ) as response:
+            yield response
+
     @contextmanager
     def send_pczt(
         self,
@@ -1052,7 +1088,9 @@ class ZcashCommandSender:
         orchard_bundle: PcztOrchardBundle | None = None,
         ironwood_bundle: PcztIronwoodBundle | None = None,
         pczt_version: int | None = None,
+        pq_outputs: list[PcztPqOutput] | None = None,
     ) -> Generator[None, None, None]:
+        """Sends a PCZT. A v7 one (`pq_outputs` given) ends with its PQ outputs, which run the review."""
         self.trusted_inputs = []
         self.pczt_transparent_inputs = transparent_inputs
         self.pczt_transparent_outputs = transparent_outputs
@@ -1063,7 +1101,10 @@ class ZcashCommandSender:
             self.pczt_transparent_outputs,
         )
 
-        if ironwood_bundle is None:
+        if pq_outputs is not None:
+            with self._send_pczt_pq_outputs(pq_outputs) as response:
+                yield response
+        elif ironwood_bundle is None:
             if orchard_bundle is None:
                 orchard_bundle = PcztOrchardBundle(
                     actions=[],

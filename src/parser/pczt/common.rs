@@ -103,7 +103,7 @@ impl PcztParser {
         }
 
         let version = ok!(reader.read_u32_le());
-        if version != PCZT_VERSION_1 && version != PCZT_VERSION_2 {
+        if version != PCZT_VERSION_1 && version != PCZT_VERSION_2 && version != PCZT_VERSION_3 {
             return Err(ParserError::from_str("Unsupported PCZT version"));
         }
         self.pczt_version = version;
@@ -124,17 +124,24 @@ impl PcztParser {
 
         let is_v5 = tx_version_raw == V5_TX_VERSION && version_group_id == V5_VERSION_GROUP_ID;
         let is_v6 = tx_version_raw == V6_TX_VERSION && version_group_id == V6_VERSION_GROUP_ID;
+        let is_v7 = tx_version_raw == V7_TX_VERSION && version_group_id == V7_VERSION_GROUP_ID;
 
-        if !is_v5 && !is_v6 {
+        if !is_v5 && !is_v6 && !is_v7 {
             return Err(ParserError::from_str(
                 "Unsupported PCZT transaction version",
             ));
         }
 
         let consensus_branch_id = ok!(ConsensusBranch::try_from(branch_id_raw));
-        // Refuse, before any review, a V6 transaction under a pre-V6 branch or the reverse.
-        let tx_version = if is_v6 { TxVersion::V6 } else { TxVersion::V5 };
-        if !tx_version.valid_in_branch(consensus_branch_id.rules()) {
+        // Refuse, before any review, a transaction under a branch that cannot carry its version.
+        // `zcash_primitives` has no v7, which NU8 introduces, so it is checked by the branch id.
+        let valid_in_branch = if is_v7 {
+            consensus_branch_id.id() == ConsensusBranch::NU8_ID
+        } else {
+            let tx_version = if is_v6 { TxVersion::V6 } else { TxVersion::V5 };
+            tx_version.valid_in_branch(consensus_branch_id.rules())
+        };
+        if !valid_in_branch {
             return Err(ParserError::from_str(
                 "PCZT transaction version not valid in its consensus branch",
             ));
@@ -165,9 +172,8 @@ impl PcztParser {
         ctx.tx_info.branch_id = Some(consensus_branch_id);
         ctx.tx_info.locktime = fallback_lock_time.unwrap_or_default();
         ctx.tx_info.expiry_height = expiry_height;
-        {
-            ctx.tx_info.is_v6 = is_v6;
-        }
+        ctx.tx_info.is_v6 = is_v6;
+        ctx.tx_info.is_v7 = is_v7;
 
         if is_v5 && self.pczt_version != PCZT_VERSION_1 {
             return Err(ParserError::from_str(
@@ -177,6 +183,11 @@ impl PcztParser {
         if is_v6 && self.pczt_version != PCZT_VERSION_2 {
             return Err(ParserError::from_str(
                 "PCZT version 2 required for V6 transaction",
+            ));
+        }
+        if is_v7 && self.pczt_version != PCZT_VERSION_3 {
+            return Err(ParserError::from_str(
+                "PCZT version 3 required for V7 transaction",
             ));
         }
 
