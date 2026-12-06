@@ -171,3 +171,20 @@ def test_pq_change_to_another_account_refused(backend, scenario_navigator: Navig
     with pytest.raises(ExceptionRAPDU) as e:
         client.pczt_sign_pq(0)
     assert e.value.status == Errors.SW_CONDITIONS_OF_USE_NOT_SATISFIED
+
+
+def test_pq_signs_in_a_large_transaction(backend, scenario_navigator: NavigateWithScenario):
+    """The signature state goes on the heap while signing, so it must still fit beside everything a
+    large transaction keeps there: 8 PQ inputs, 16 legacy inputs and 4 outputs."""
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    legacy_inputs = [replace(_legacy_input(), prevout_index=i) for i in range(16)]
+    pq_inputs = [replace(_pq_input(key), prevout_index=i) for i in range(8)]
+    payments = [replace(_payment(False), value=1000) for _ in range(2)]
+    pq_outputs = [PcztPqOutput(value=1000, commitment=bytes([i]) * 32) for i in range(2)]
+
+    with client.send_pczt(V7_GLOBAL, legacy_inputs, payments, pq_inputs=pq_inputs, pq_outputs=pq_outputs):
+        review_approve(scenario_navigator, None, compare=False)
+
+    for index in (0, 7):
+        assert len(sign_pq_input(client, key, index)) == 7812
