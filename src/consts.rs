@@ -27,8 +27,10 @@ pub const ZCASH_BIP44_COIN_TYPE: u32 = 133;
 pub const ZCASH_BIP44_COIN_TYPE: u32 = 1;
 #[cfg(not(feature = "variant_testnet"))]
 pub const ZCASH_NETWORK: NetworkType = NetworkType::Main;
-#[cfg(feature = "variant_testnet")]
+#[cfg(all(feature = "variant_testnet", not(feature = "variant_regtest")))]
 pub const ZCASH_NETWORK: NetworkType = NetworkType::Test;
+#[cfg(feature = "variant_regtest")]
+pub const ZCASH_NETWORK: NetworkType = NetworkType::Regtest;
 
 // Transparent inputs one transaction may spend.
 //

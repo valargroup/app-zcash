@@ -105,6 +105,17 @@ cargo ledger build flex -- --features variant_testnet
 pytest tests/testnet --tb=short -q --device flex
 ```
 
+#### Regtest build
+
+```bash
+cargo ledger build nanox -- --features variant_regtest
+```
+The `variant_regtest` feature is the testnet build encoding for Regtest: `uregtest` unified
+addresses and viewing keys, `turegtest` PQ addresses, Regtest Bonsai keys and the Regtest PQ
+signing context. Regtest shares coin type `1'` and the `tm…`/`t2…` prefixes with Testnet, so it
+keeps the `Zcash Test` install parameters, and only its home screen tells the two apart. Its
+functional tests live in `tests/regtest`.
+
 ### Testing
 #### Ragger functional tests
 This boilerplate app comes with functional tests implemented with Ledger's [Ragger](https://github.com/LedgerHQ/ragger) test framework.

@@ -37,8 +37,8 @@ jobs:
       fail-fast: false
       matrix:
         target: [nanox, nanosplus, stax, flex, apex_p]
-        # Testnet code is compiled out of the default build.
-        features: ["", "zcash/variant_testnet"]
+        # Testnet and Regtest code is compiled out of the default build.
+        features: ["", "zcash/variant_testnet", "zcash/variant_regtest"]
     steps:
       - name: Clone
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

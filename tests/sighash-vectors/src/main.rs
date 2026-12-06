@@ -223,9 +223,10 @@ fn v7_transaction(fixture: &Fixture) -> TransactionData<Unsigned> {
     .unwrap()
 }
 
-/// The Speculos seed's Bonsai key (0, 0) on testnet and on mainnet, from `tests/testnet-vectors`.
+/// The Speculos seed's Bonsai key (0, 0) on testnet, mainnet and Regtest, from `tests/testnet-vectors`.
 const TESTNET_BONSAI_PUBLIC_KEY_0_0: &str = "dda083273d2159da2913ec9d33a16ad0214747a3e4538ea081a17e80099f6edc8748fb2714e8e9d0";
 const MAINNET_BONSAI_PUBLIC_KEY_0_0: &str = "3cb9d3e3e8bc749486957b194c794c3a1bd08608fce5ff5a6d0f472fec357aa581cb010d791507b6";
+const REGTEST_BONSAI_PUBLIC_KEY_0_0: &str = "068f1e260459681b98ebf9e5108cc1394a5a76457a6d4aee6874fc85c17ea24af976e6d22e5669c1";
 /// The Speculos seed's testnet Bonsai key (0, 1), which the change vector pays.
 const TESTNET_BONSAI_PUBLIC_KEY_0_1: &str = "4437b4788f0152a2950320410c890dc77ffcab08988ea213c63ae20bcd96168ae87fad9f3b258979";
 /// Hash160 of the Speculos seed's testnet key `m/44'/1'/0'/0/2`, which the testnet test checks.
@@ -347,6 +348,10 @@ fn main() {
     println!(
         "_NU8_V7_MAINNET_PQ_SPEND_SIGHASH = bytes.fromhex(\"{}\")",
         hex::encode(pq_sighash(&spend, MAINNET_BONSAI_PUBLIC_KEY_0_0))
+    );
+    println!(
+        "_NU8_V7_REGTEST_PQ_SPEND_SIGHASH = bytes.fromhex(\"{}\")",
+        hex::encode(pq_sighash(&spend, REGTEST_BONSAI_PUBLIC_KEY_0_0))
     );
     println!(
         "_NU8_V7_PQ_CHANGE_SIGHASH = bytes.fromhex(\"{}\")",

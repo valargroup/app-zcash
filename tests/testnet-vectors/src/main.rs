@@ -1,7 +1,8 @@
 //! Prints `tests/testnet/testnet_vectors.py`'s values for account 0 of the Speculos default seed.
 //!
-//! Usage: `ledger-testnet-vectors [coin_type]` (default 1). Coin type 133 prints the mainnet values
-//! `tests/standalone` pins, which ties this generator to the device's derivation.
+//! Usage: `ledger-testnet-vectors [1 | 133 | regtest]` (default 1). Coin type 133 prints the mainnet
+//! values `tests/standalone` pins, which ties this generator to the device's derivation. `regtest`
+//! prints `tests/regtest/regtest_vectors.py`'s values: coin type 1 under Regtest encodings.
 //!
 //! The Orchard action mirrors the standalone single-spend fixture, whose anchor is reused as is:
 //! the device cannot relate an anchor to a note.
@@ -43,7 +44,8 @@ fn bonsai_public_key(seed: &[u8], network: NetworkType, account: u32, index: u32
     let origin = PqKeyOrigin {
         network: match network {
             NetworkType::Main => zakura_protocol::consensus::NetworkType::Main,
-            _ => zakura_protocol::consensus::NetworkType::Test,
+            NetworkType::Test => zakura_protocol::consensus::NetworkType::Test,
+            NetworkType::Regtest => zakura_protocol::consensus::NetworkType::Regtest,
         },
         account: zip32_02::AccountId::try_from(account).expect("a valid account"),
         policy: PqKeyPolicy::first_slice(),
@@ -61,14 +63,11 @@ fn py_bytes(name: &str, bytes: &[u8]) {
 }
 
 fn main() {
-    let coin_type: u32 = std::env::args()
-        .nth(1)
-        .map(|arg| arg.parse().expect("coin type must be an integer"))
-        .unwrap_or(1);
-    let network = match coin_type {
-        1 => NetworkType::Test,
-        133 => NetworkType::Main,
-        _ => panic!("coin type must be 1 or 133"),
+    let (coin_type, network) = match std::env::args().nth(1).as_deref() {
+        None | Some("1") => (1, NetworkType::Test),
+        Some("133") => (133, NetworkType::Main),
+        Some("regtest") => (1, NetworkType::Regtest),
+        Some(_) => panic!("the argument must be 1, 133 or regtest"),
     };
 
     let seed = bip39_seed(SPECULOS_DEFAULT_MNEMONIC);
@@ -78,8 +77,9 @@ fn main() {
     let external = fvk.address_at(0u32, Scope::External);
     let internal = fvk.address_at(0u32, Scope::Internal);
 
-    let account_pubkey = match network {
-        NetworkType::Test => AccountPrivKey::from_seed(&TEST_NETWORK, &seed, AccountId::ZERO),
+    // Transparent keys depend on the network only through the coin type.
+    let account_pubkey = match coin_type {
+        1 => AccountPrivKey::from_seed(&TEST_NETWORK, &seed, AccountId::ZERO),
         _ => AccountPrivKey::from_seed(&MAIN_NETWORK, &seed, AccountId::ZERO),
     }
     .expect("transparent account 0 derives")

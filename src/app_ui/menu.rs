@@ -40,8 +40,10 @@ pub fn ui_menu_main(_: &mut Comm) -> NbglHomeAndSettings {
             env!("CARGO_PKG_AUTHORS"),
         );
 
-    #[cfg(feature = "variant_testnet")]
+    #[cfg(all(feature = "variant_testnet", not(feature = "variant_regtest")))]
     let home = home.tagline("Testnet only. Coins have no value.");
+    #[cfg(feature = "variant_regtest")]
+    let home = home.tagline("Regtest only. Coins have no value.");
 
     home
 }
