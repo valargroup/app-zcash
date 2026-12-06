@@ -226,6 +226,8 @@ fn v7_transaction(fixture: &Fixture) -> TransactionData<Unsigned> {
 /// The Speculos seed's Bonsai key (0, 0) on testnet and on mainnet, from `tests/testnet-vectors`.
 const TESTNET_BONSAI_PUBLIC_KEY_0_0: &str = "dda083273d2159da2913ec9d33a16ad0214747a3e4538ea081a17e80099f6edc8748fb2714e8e9d0";
 const MAINNET_BONSAI_PUBLIC_KEY_0_0: &str = "3cb9d3e3e8bc749486957b194c794c3a1bd08608fce5ff5a6d0f472fec357aa581cb010d791507b6";
+/// The Speculos seed's testnet Bonsai key (0, 1), which the change vector pays.
+const TESTNET_BONSAI_PUBLIC_KEY_0_1: &str = "4437b4788f0152a2950320410c890dc77ffcab08988ea213c63ae20bcd96168ae87fad9f3b258979";
 /// Hash160 of the Speculos seed's testnet key `m/44'/1'/0'/0/2`, which the testnet test checks.
 const TESTNET_INPUT_KEY_HASH: &str = "26c680ec6ac9c0ed760177f92096f1c5571b72ef";
 const PQ_PREVOUT_TXID: [u8; 32] = [0x77; 32];
@@ -233,21 +235,29 @@ const PQ_COIN_VALUE: u64 = 1_000_000;
 const LEGACY_PREVOUT_TXID: &str = "58854aa4e2e3b82aa2040c0bc3a6dc9b8ac6acb5e15bf0cfeacd09e77249c18a";
 const LEGACY_VALUE: u64 = 81_630_485;
 const PQ_SPEND_FEE: u64 = 10_000;
+/// What the change vector returns to the Bonsai key it names.
+const PQ_CHANGE_VALUE: u64 = 400_000;
 
-/// The coin of the Bonsai key `public_key` that the PQ spend vectors spend.
-fn pq_coin(public_key: &str) -> PqTxOut {
+/// A coin of `value` paying the Bonsai key `public_key`.
+fn pq_output(public_key: &str, value: u64) -> PqTxOut {
     let public_key = hex::decode(public_key).unwrap();
     PqTxOut::new(
-        Zatoshis::from_u64(PQ_COIN_VALUE).unwrap(),
+        Zatoshis::from_u64(value).unwrap(),
         ParameterSet::Bonsai,
         single_key::commitment(ParameterSet::Bonsai, &public_key).unwrap(),
     )
 }
 
+/// The coin of the Bonsai key `public_key` that the PQ spend vectors spend.
+fn pq_coin(public_key: &str) -> PqTxOut {
+    pq_output(public_key, PQ_COIN_VALUE)
+}
+
 /// A v7 transaction under NU8 spending a PQ coin (output 1 of `PQ_PREVOUT_TXID`) and, if `legacy`,
-/// a coin of the testnet key `m/44'/1'/0'/0/2`, paying all but `PQ_SPEND_FEE` to `42` × 20. The PQ
-/// input does not name its key: only its digest does, through the spent coin.
-fn pq_spend(legacy: bool) -> TransactionData<Unsigned> {
+/// a coin of the testnet key `m/44'/1'/0'/0/2`, paying all but `PQ_SPEND_FEE` to `42` × 20, less
+/// `PQ_CHANGE_VALUE` returned to the Bonsai key `change`, when given. The PQ input does not name its
+/// key: only its digest does, through the spent coin.
+fn pq_spend(legacy: bool, change: Option<&str>) -> TransactionData<Unsigned> {
     let legacy_value = if legacy { LEGACY_VALUE } else { 0 };
     let spent = legacy
         .then(|| TxOut::new(Zatoshis::from_u64(LEGACY_VALUE).unwrap(), script(&format!("76a914{TESTNET_INPUT_KEY_HASH}88ac"))))
@@ -257,7 +267,8 @@ fn pq_spend(legacy: bool) -> TransactionData<Unsigned> {
         .iter()
         .map(|_| TxIn::from_parts(OutPoint::new(bytes(LEGACY_PREVOUT_TXID), 0), (), 0))
         .collect();
-    let paid = legacy_value + PQ_COIN_VALUE - PQ_SPEND_FEE;
+    let change = change.map(|public_key| pq_output(public_key, PQ_CHANGE_VALUE));
+    let paid = legacy_value + PQ_COIN_VALUE - PQ_SPEND_FEE - change.as_ref().map_or(0, |_| PQ_CHANGE_VALUE);
     let vout = vec![TxOut::new(Zatoshis::from_u64(paid).unwrap(), script(&format!("76a914{}88ac", "42".repeat(20))))];
     let mut fields = V7Fields::default();
     let fee = i64::try_from(PQ_SPEND_FEE).unwrap();
@@ -273,7 +284,7 @@ fn pq_spend(legacy: bool) -> TransactionData<Unsigned> {
         None,
         None,
         fields,
-        Some(PqParts::from_parts(vec![pq_input], Vec::new())),
+        Some(PqParts::from_parts(vec![pq_input], change.into_iter().collect())),
     )
     .unwrap()
 }
@@ -328,7 +339,7 @@ fn main() {
         "_NU8_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex(\"{}\")",
         hex::encode(transparent_sighash(&v7_transaction(transparent_only), transparent_only))
     );
-    let spend = pq_spend(false);
+    let spend = pq_spend(false, None);
     println!(
         "_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex(\"{}\")",
         hex::encode(pq_sighash(&spend, TESTNET_BONSAI_PUBLIC_KEY_0_0))
@@ -337,7 +348,11 @@ fn main() {
         "_NU8_V7_MAINNET_PQ_SPEND_SIGHASH = bytes.fromhex(\"{}\")",
         hex::encode(pq_sighash(&spend, MAINNET_BONSAI_PUBLIC_KEY_0_0))
     );
-    let mixed = pq_spend(true);
+    println!(
+        "_NU8_V7_PQ_CHANGE_SIGHASH = bytes.fromhex(\"{}\")",
+        hex::encode(pq_sighash(&pq_spend(false, Some(TESTNET_BONSAI_PUBLIC_KEY_0_1)), TESTNET_BONSAI_PUBLIC_KEY_0_0))
+    );
+    let mixed = pq_spend(true, None);
     println!(
         "_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex(\"{}\")",
         hex::encode(pq_sighash(&mixed, TESTNET_BONSAI_PUBLIC_KEY_0_0))

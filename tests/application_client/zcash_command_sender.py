@@ -1069,18 +1069,17 @@ class ZcashCommandSender:
         )
 
     @staticmethod
-    def _build_pczt_pq_packets(entries: list[PcztPqInput] | list[PcztPqOutput]) -> list[bytes]:
-        """The count, then whole entries, packed into as few APDUs as fit."""
+    def _build_pczt_pq_packets(entries: list[bytes]) -> list[bytes]:
+        """The count, then whole encoded entries, packed into as few APDUs as fit."""
         packets = [bytearray(write_varint(len(entries)))]
-        for entry in entries:
-            encoded = entry.serialize()
+        for encoded in entries:
             if len(packets[-1]) + len(encoded) > MAX_APDU_LEN:
                 packets.append(bytearray())
             packets[-1].extend(encoded)
         return [bytes(packet) for packet in packets]
 
     def _send_pczt_pq_inputs(self, pq_inputs: list[PcztPqInput]) -> None:
-        packets = self._build_pczt_pq_packets(pq_inputs)
+        packets = self._build_pczt_pq_packets([pq_input.serialize() for pq_input in pq_inputs])
         for idx, packet in enumerate(packets):
             self.backend.exchange(
                 cla=CLA,
@@ -1109,7 +1108,7 @@ class ZcashCommandSender:
         pq_outputs: list[PcztPqOutput],
         pczt_finished: bool = True,
     ) -> Generator[None, None, None]:
-        packets = self._build_pczt_pq_packets(pq_outputs)
+        packets = self._build_pczt_pq_packets([pq_output.serialize_output() for pq_output in pq_outputs])
         for idx, packet in enumerate(packets[:-1]):
             self.backend.exchange(
                 cla=CLA,

@@ -14,13 +14,10 @@ use crate::parser::compute::compute_v7_pq_signature_digest;
 use crate::parser::personalization::{
     ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION, ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION,
 };
-use ledger_device_sdk::hash::sha2::Sha2_256;
 
-use super::pq::{PQ_FORMAT_0, PQ_OUTPUT_SIZE, PQ_SCHEME_BONSAI};
-
-/// `OP_CHECKBONSAISIG`, which ends a single-key Bonsai script.
-const OP_CHECKBONSAISIG: u8 = 0xba;
-const PUBLIC_KEY_SIZE: usize = 2 * bonsai::N;
+use super::pq::{
+    PQ_FORMAT_0, PQ_OUTPUT_SIZE, PQ_SCHEME_BONSAI, PUBLIC_KEY_SIZE, single_key_commitment,
+};
 /// Outpoint, sequence, spent coin, account, key index, public key and tag.
 const PQ_INPUT_SIZE: usize =
     PREVOUT_SIZE + 4 + PQ_OUTPUT_SIZE + 4 + 4 + PUBLIC_KEY_SIZE + TAG_BYTES;
@@ -139,14 +136,7 @@ impl PcztParser {
             tag.try_into().unwrap(),
         )
         .map_err(ParserError::from_sw)?;
-        // The single-key script: push the public key, then OP_CHECKBONSAISIG.
-        let mut commitment = [0u8; 32];
-        let mut hasher = Sha2_256::new();
-        ok!(hasher.update(&[PUBLIC_KEY_SIZE as u8])); // 40, one push opcode.
-        ok!(hasher.update(&input.public_key));
-        ok!(hasher.update(&[OP_CHECKBONSAISIG]));
-        ok!(hasher.finalize(&mut commitment));
-        if commitment[..] != input.coin[10..] {
+        if single_key_commitment(&input.public_key)?[..] != input.coin[10..] {
             return Err(ParserError::from_str("PQ input coin does not pay its key"));
         }
 

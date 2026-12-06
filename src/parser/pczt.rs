@@ -143,7 +143,12 @@ fn record_hidden_shielded_change_account(
             "Shielded change path carries no account",
         ));
     };
+    record_change_account(tx_info, account)
+}
 
+/// Records `account`, hardening bit included, as the one account hidden change returns to. See
+/// [`record_hidden_shielded_change_account`] for why, and for the conflict rule.
+fn record_change_account(tx_info: &mut TxInfo, account: u32) -> Result<(), ParserError> {
     match tx_info.change_account {
         Some(previous) if previous != account => Err(ParserError::from_str(
             "PCZT change outputs declare different accounts",

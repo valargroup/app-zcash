@@ -53,16 +53,38 @@ class PcztTransparentOutput:
 
 
 @dataclass
+class PqChangeKey:
+    """The device's Bonsai key a PQ change output pays, with the tag the device returned when it
+    set the key up."""
+
+    account: int
+    index: int
+    public_key: bytes
+    tag: bytes
+
+    def serialize(self) -> bytes:
+        return self.account.to_bytes(4, byteorder="big") + self.index.to_bytes(4, byteorder="big") + self.public_key + self.tag
+
+
+@dataclass
 class PcztPqOutput:
-    """A ZIP 248 post-quantum output: value, format 0, scheme and the 32-byte script commitment."""
+    """A ZIP 248 post-quantum output: value, format 0, scheme and the 32-byte script commitment,
+    and the device key it pays when it is change."""
 
     value: int
     commitment: bytes
     scheme: int = 0x01  # Bonsai
     output_format: int = 0x00
+    change_key: PqChangeKey | None = None
 
     def serialize(self) -> bytes:
+        """The output as v7 encodes it, which is also how a PQ input names its coin."""
         return self.value.to_bytes(8, byteorder="little") + bytes([self.output_format, self.scheme]) + self.commitment
+
+    def serialize_output(self) -> bytes:
+        """The output as `PCZT_PQ_OUTPUT` sends it: the v7 encoding, then the key it may name."""
+        key = b"\x00" if self.change_key is None else b"\x01" + self.change_key.serialize()
+        return self.serialize() + key
 
 
 @dataclass

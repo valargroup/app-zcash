@@ -546,12 +546,23 @@ Sent only for V7 transactions, after `PCZT_TRANSPARENT_OUTPUT`, as their last bu
 carries the post-quantum outputs of the transparent bundle (ZIP 248):
 
 - output count `CompactSize`, at most `10`
-- per output, 42 bytes: `value u64`, `format u8`, `scheme u8`, `commitment [u8; 32]`
+- per output:
+  - 42 bytes: `value u64`, `format u8`, `scheme u8`, `commitment [u8; 32]`
+  - `key u8`: `0` for a payment, or `1` for change, followed by the Bonsai key it returns to:
+    `account u32` and `index u32` big-endian, the key's public key (40 bytes) and its tag (32
+    bytes) from `INS_BONSAI_KEY`
 
 Outputs follow the count in the same packet and in later ones, each whole within one packet. Only
 format `0` with scheme `1` (Bonsai) is accepted. Each output is shown on the review as a Revision 2
 `tu` unified address holding one PQ receiver (typecode `0x04`, data `scheme || commitment`), for the
 app's network. The last output runs the review.
+
+A change output is accepted only if its tag shows this device set up that public key for that
+account and index, and its commitment is the key's single-key script, as for `PCZT_PQ_INPUT`.
+Otherwise the session ends with `SW_INVALID_TRANSACTION`. Change is hidden from the review, and a
+transaction has at most one change output, transparent or PQ. Every signature, legacy or PQ, is
+refused with `SW_CONDITIONS_OF_USE_NOT_SATISFIED` unless it spends from the change's account. A
+transaction whose only output is change shows it.
 
 Shielded bundles are refused in V7: `PCZT_ORCHARD_ACTION` and `PCZT_IRONWOOD_ACTION` end the
 session with `SW_INVALID_TRANSACTION`. The fee is the legacy and PQ inputs less every legacy and PQ

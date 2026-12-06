@@ -3,12 +3,19 @@
 //! A PQ output is not a script: it is a value, a format byte, a scheme byte and a 32-byte
 //! commitment to the script that spends it. A v7 PCZT here is legacy inputs and outputs, the PQ
 //! inputs (see `pq_input`), then the PQ outputs. Shielded bundles are refused in v7.
+//!
+//! An output may name one of this device's Bonsai keys, with the tag the device returned when it
+//! set the key up. If the tag is good and the output pays that key's script, the output is change:
+//! it goes back to the device, so the review hides it like transparent change, and its account must
+//! be the one every signature spends from (see `check_change_returns_to_pq_account`).
 
 use super::*;
+use crate::bonsai::{self, TAG_BYTES};
 use crate::consts::MAX_PCZT_PQ_OUTPUTS_NUMBER;
 use crate::parser::compute::{V7ValueBalance, compute_v7_txid};
 use crate::parser::personalization::ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION;
 use bech32::{Bech32m, Checksum, Hrp};
+use ledger_device_sdk::hash::sha2::Sha2_256;
 
 /// The only PQ output format: the commitment is the SHA-256 hash of the committed script.
 pub(super) const PQ_FORMAT_0: u8 = 0;
@@ -17,6 +24,15 @@ pub(super) const PQ_SCHEME_BONSAI: u8 = 0x01;
 const PQ_COMMITMENT_SIZE: usize = 32;
 /// Value, format, scheme and commitment.
 pub(super) const PQ_OUTPUT_SIZE: usize = 8 + 1 + 1 + PQ_COMMITMENT_SIZE;
+pub(super) const PUBLIC_KEY_SIZE: usize = 2 * bonsai::N;
+/// `OP_CHECKBONSAISIG`, which ends a single-key Bonsai script.
+const OP_CHECKBONSAISIG: u8 = 0xba;
+/// Follows an output that names no key.
+const NO_KEY: u8 = 0;
+/// Follows an output that names a key: then its account, index, public key and tag.
+const KEY: u8 = 1;
+/// Account, key index, public key and tag of the key a change output names.
+const CHANGE_KEY_SIZE: usize = 4 + 4 + PUBLIC_KEY_SIZE + TAG_BYTES;
 /// Provisional ZIP 316 typecode of a PQ receiver, whose data is the scheme byte and commitment.
 const UA_TYPECODE_PQ: u8 = 0x04;
 /// Length of a PQ receiver's data: the scheme byte and the commitment.
@@ -65,7 +81,8 @@ impl PcztParser {
         }
     }
 
-    /// Reads one 42-byte PQ output, hashes it and adds it to the review as a `tu` address.
+    /// Reads one 42-byte PQ output and the key it may name, hashes the output and adds it to the
+    /// review as a `tu` address, hidden when it is change.
     #[inline(never)]
     pub(super) fn parse_pq_output(
         &mut self,
@@ -74,6 +91,17 @@ impl PcztParser {
     ) -> Result<(), ParserError> {
         let mut output = [0u8; PQ_OUTPUT_SIZE];
         ok!(reader.read_exact(&mut output));
+        let mut key_flag = [0u8; 1];
+        ok!(reader.read_exact(&mut key_flag));
+        let change_key = match key_flag[0] {
+            NO_KEY => None,
+            KEY => {
+                let mut key = [0u8; CHANGE_KEY_SIZE];
+                ok!(reader.read_exact(&mut key));
+                Some(key)
+            }
+            _ => return Err(ParserError::from_str("Bad PQ output key flag")),
+        };
 
         let mut value = [0u8; 8];
         value.copy_from_slice(&output[..8]);
@@ -86,6 +114,13 @@ impl PcztParser {
         }
         let mut commitment = [0u8; PQ_COMMITMENT_SIZE];
         commitment.copy_from_slice(&output[10..]);
+        let is_change = match change_key {
+            Some(key) => {
+                self.check_pq_change(ctx, &key, &commitment)?;
+                true
+            }
+            None => false,
+        };
 
         ok!(ctx.hashers.pq_effects_hasher.update(&output));
 
@@ -102,7 +137,7 @@ impl PcztParser {
         ctx.tx_info.outputs.push(TxOutput {
             amount: value,
             address,
-            is_change: false,
+            is_change,
             memo: None,
             pool: TxPool::Transparent,
             own_account: None,
@@ -119,6 +154,38 @@ impl PcztParser {
         }
 
         Ok(())
+    }
+
+    /// Accepts a change output: its key's tag must show this device set up that key, the output
+    /// must pay the key's single-key script, and it must be the transaction's only change.
+    /// Records the key's account for the signing check.
+    fn check_pq_change(
+        &mut self,
+        ctx: &mut PcztParserCtx<'_>,
+        key: &[u8; CHANGE_KEY_SIZE],
+        commitment: &[u8; PQ_COMMITMENT_SIZE],
+    ) -> Result<(), ParserError> {
+        let (account, rest) = key.split_at(4);
+        let (index, rest) = rest.split_at(4);
+        let (public_key, tag) = rest.split_at(PUBLIC_KEY_SIZE);
+        let account = u32::from_be_bytes(account.try_into().unwrap());
+        let public_key: &[u8; PUBLIC_KEY_SIZE] = public_key.try_into().unwrap();
+        bonsai::check_tag(
+            account,
+            u32::from_be_bytes(index.try_into().unwrap()),
+            public_key,
+            tag.try_into().unwrap(),
+        )
+        .map_err(ParserError::from_sw)?;
+        if single_key_commitment(public_key)? != *commitment {
+            return Err(ParserError::from_str("PQ change does not pay its key"));
+        }
+        if ctx.tx_info.is_change_found {
+            return Err(ParserError::from_str("Multiple change outputs detected"));
+        }
+        ctx.tx_info.is_change_found = true;
+        // `check_tag` refused a hardened account, so the bit is free.
+        super::record_change_account(ctx.tx_info, account | 0x8000_0000)
     }
 
     /// Reviews the transaction, then fixes its txid, which every v7 signature digest starts from.
@@ -146,6 +213,20 @@ impl PcztParser {
             },
         )
     }
+}
+
+/// The commitment of a single-key Bonsai script: SHA-256 of a push of `public_key`, then
+/// `OP_CHECKBONSAISIG`.
+pub(super) fn single_key_commitment(
+    public_key: &[u8; PUBLIC_KEY_SIZE],
+) -> Result<[u8; PQ_COMMITMENT_SIZE], ParserError> {
+    let mut commitment = [0u8; PQ_COMMITMENT_SIZE];
+    let mut hasher = Sha2_256::new();
+    ok!(hasher.update(&[PUBLIC_KEY_SIZE as u8])); // 40, one push opcode.
+    ok!(hasher.update(public_key));
+    ok!(hasher.update(&[OP_CHECKBONSAISIG]));
+    ok!(hasher.finalize(&mut commitment));
+    Ok(commitment)
 }
 
 /// Encodes a Revision 2 unified address holding one PQ receiver, the way the wallet shows it.
