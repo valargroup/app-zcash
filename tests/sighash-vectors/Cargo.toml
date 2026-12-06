@@ -4,16 +4,16 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-# Host tool outside the workspace, on published crates only: independent of the device code.
+# Host tool outside the workspace, independent of the device code. It uses Zakura's Common
+# crates because the published ones have no NU8 branch.
 [workspace]
 
 [dependencies]
-zcash_primitives = { version = "=0.31.0-pre.2", default-features = false, features = ["std"] }
-zcash_protocol = "=0.11.0-pre.1"
-transparent = { package = "zcash_transparent", version = "=0.11.0-pre.2" }
-sapling = { package = "sapling-crypto", version = "0.9", default-features = false }
-zcash_note_encryption = "*"
-orchard = { version = "=0.16.0", default-features = false, features = ["std"] }
+zcash_primitives = { package = "zakura-primitives", git = "https://github.com/zakura-core/common.git", rev = "ae5f68ebefe38b8f7381b55741a487f0827295d6", default-features = false, features = ["std"] }
+zcash_protocol = { package = "zakura-protocol", git = "https://github.com/zakura-core/common.git", rev = "ae5f68ebefe38b8f7381b55741a487f0827295d6" }
+transparent = { package = "zakura-transparent", git = "https://github.com/zakura-core/common.git", rev = "ae5f68ebefe38b8f7381b55741a487f0827295d6" }
+sapling = { package = "zakura-sapling-crypto", git = "https://github.com/zakura-core/common.git", rev = "ae5f68ebefe38b8f7381b55741a487f0827295d6", default-features = false }
+orchard = { package = "zakura-orchard", git = "https://github.com/zakura-core/common.git", rev = "ae5f68ebefe38b8f7381b55741a487f0827295d6" }
 nonempty = "0.11"
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }

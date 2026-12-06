@@ -15,7 +15,6 @@ use ledger_device_sdk::hmac::{HMACInit, sha2::Sha2_256 as HmacSha256};
 use num_enum::TryFromPrimitive;
 use zcash_encoding::CompactSize;
 use zcash_primitives::transaction::TxVersion;
-use zcash_protocol::consensus::BranchId;
 use zcash_protocol::value::Zatoshis;
 use zcash_transparent::address::Script;
 use zcash_transparent::bundle::OutPoint;
@@ -32,7 +31,8 @@ use crate::parser::{compute, reader::ByteReader};
 use crate::settings::Settings;
 use crate::swap;
 use crate::tx::{
-    Hashers, SupportedTxVersion, TrustedInputInfo, TxInfo, TxOutput, TxPool, TxSigningState,
+    ConsensusBranch, Hashers, SupportedTxVersion, TrustedInputInfo, TxInfo, TxOutput, TxPool,
+    TxSigningState,
 };
 use crate::utils::base58_address::Base58Address;
 use crate::utils::blake2b_256_pers::{AsWriter, AsWriterB as _, Blake2b256Personalization};
@@ -296,10 +296,11 @@ impl LegacyParser {
         let version = ok!(TxVersion::read(&mut *reader));
 
         let value = ok!(reader.read_u32_le());
-        let consensus_branch_id = ok!(BranchId::try_from(value));
+        let consensus_branch_id = ok!(ConsensusBranch::try_from(value));
         // Refuse a V5 transaction under a pre-NU5 branch. Previous transactions only lend an
         // output (a V4 branch does not enter its txid), so they are not checked.
-        if self.mode == LegacyParserMode::Signature && !version.valid_in_branch(consensus_branch_id)
+        if self.mode == LegacyParserMode::Signature
+            && !version.valid_in_branch(consensus_branch_id.rules())
         {
             return Err(ParserError::from_str(
                 "Transaction version not valid in its consensus branch",

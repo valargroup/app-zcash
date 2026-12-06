@@ -185,10 +185,50 @@ impl TransferType {
     }
 }
 
+/// The consensus branch a transaction commits to.
+///
+/// `zcash_protocol` has no NU8 variant yet, so NU8 (`0x42e1_3092`) is kept here. NU8 keeps
+/// NU7's rules for the v4, v5 and v6 formats this app signs, so it is checked against
+/// `BranchId::Nu7`, while its own id is what enters every digest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConsensusBranch {
+    id: u32,
+    rules: BranchId,
+}
+
+impl ConsensusBranch {
+    /// NU8's consensus branch id, from the NU8 deployment ZIP draft.
+    pub const NU8_ID: u32 = 0x42e1_3092;
+
+    /// The branch whose transaction and pool rules this branch follows.
+    pub fn rules(self) -> BranchId {
+        self.rules
+    }
+
+    /// The branch id that enters transaction digests.
+    pub fn id(self) -> u32 {
+        self.id
+    }
+}
+
+impl TryFrom<u32> for ConsensusBranch {
+    type Error = &'static str;
+
+    /// Accepts every branch `zcash_protocol` knows, plus NU8.
+    fn try_from(id: u32) -> Result<Self, Self::Error> {
+        let rules = if id == Self::NU8_ID {
+            BranchId::Nu7
+        } else {
+            BranchId::try_from(id)?
+        };
+        Ok(Self { id, rules })
+    }
+}
+
 #[derive(Default)]
 pub struct TxInfo {
     pub tx_version: Option<TxVersion>,
-    pub branch_id: Option<BranchId>,
+    pub branch_id: Option<ConsensusBranch>,
     pub locktime: u32,
     pub sighash_type: u8,
     pub expiry_height: u32,
@@ -232,7 +272,6 @@ pub struct TxInfo {
     pub ironwood_digest: [u8; 32],
     pub is_v6: bool,
     pub has_ironwood_bundle: bool,
-    pub branch_id_raw: u32,
 
     pub orchard_decipher_keys: Option<OrchardDecipherKeys>,
     /// IVKs of the other seed accounts paid, derived once each; wiped with the source keys.

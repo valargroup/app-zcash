@@ -1074,7 +1074,7 @@ impl PcztParser {
     fn finish_orchard_value_sum_sign(
         &mut self,
         sign_byte: u8,
-        branch_id: BranchId,
+        branch_id: ConsensusBranch,
     ) -> Result<(), ParserError> {
         let magnitude = i64::try_from(self.current_action.value_sum_magnitude)
             .map_err(|_| ParserError::from_str("PCZT orchard value_sum out of range"))?;
@@ -1100,7 +1100,7 @@ impl PcztParser {
         }
 
         // ZIP 258: from NU6.3 the Orchard pool can only be spent from, whatever the tx version.
-        if self.orchard_value_balance < 0 && orchard_pool_closed_to_deposits(branch_id) {
+        if self.orchard_value_balance < 0 && orchard_pool_closed_to_deposits(branch_id.rules()) {
             return Err(ParserError::from_str(
                 "PCZT orchard value_sum enters the Orchard pool",
             ));

@@ -1,5 +1,5 @@
-//! ZIP 244 signature digests of the `fixtures.json` PCZTs under NU7 and NU6.3, computed with
-//! `zcash_primitives` independently of the firmware.
+//! ZIP 244 signature digests of the `fixtures.json` PCZTs under NU8, NU7 and NU6.3, computed
+//! with Zakura's `zcash_primitives` independently of the firmware.
 //!
 //! Run outside the repository so its `.cargo/config.toml` (device `core` rebuild) does not apply:
 //!
@@ -28,7 +28,6 @@ use transparent::{
     },
     sighash::{SighashType, SignableInput as TransparentInput, TransparentAuthorizingContext},
 };
-use zcash_note_encryption::note_bytes::NoteBytesData;
 use zcash_primitives::transaction::{
     Authorization, TransactionData,
     sighash::{SignableInput, signature_hash},
@@ -130,7 +129,7 @@ fn ironwood_bundle(fields: &BundleFields) -> Bundle<EffectsOnly, ZatBalance> {
                 ExtractedNoteCommitment::from_bytes(&bytes(&action.cmx)).unwrap(),
                 TransmittedNoteCiphertext {
                     epk_bytes: bytes(&action.ephemeral_key),
-                    enc_ciphertext: NoteBytesData(bytes(&action.enc_ciphertext)),
+                    enc_ciphertext: bytes(&action.enc_ciphertext),
                     out_ciphertext: bytes(&action.out_ciphertext),
                 },
                 ValueCommitment::from_bytes(&bytes(&action.cv_net)).unwrap(),
@@ -181,7 +180,7 @@ fn transaction(fixture: &Fixture, branch: BranchId) -> TransactionData<Unsigned>
 }
 
 fn shielded_sighash(tx: &TransactionData<Unsigned>) -> [u8; 32] {
-    *signature_hash(tx, &SignableInput::Shielded, &tx.digest(TxIdDigester)).as_ref()
+    *signature_hash(tx, &SignableInput::Shielded, &tx.digest(TxIdDigester)).unwrap().as_ref()
 }
 
 fn transparent_sighash(tx: &TransactionData<Unsigned>, fixture: &Fixture) -> [u8; 32] {
@@ -196,7 +195,7 @@ fn transparent_sighash(tx: &TransactionData<Unsigned>, fixture: &Fixture) -> [u8
         Zatoshis::from_u64(first.value).unwrap(),
     )
     .unwrap();
-    *signature_hash(tx, &SignableInput::Transparent(input), &tx.digest(TxIdDigester)).as_ref()
+    *signature_hash(tx, &SignableInput::Transparent(input), &tx.digest(TxIdDigester)).unwrap().as_ref()
 }
 
 fn main() {
@@ -204,7 +203,7 @@ fn main() {
     let fixtures: std::collections::BTreeMap<String, Fixture> =
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
 
-    for (branch_name, branch) in [("NU7", BranchId::Nu7), ("NU6_3", BranchId::Nu6_3)] {
+    for (branch_name, branch) in [("NU8", BranchId::Nu8), ("NU7", BranchId::Nu7), ("NU6_3", BranchId::Nu6_3)] {
         let payment = &fixtures["ironwood_payment"];
         println!(
             "_{branch_name}_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex(\"{}\")",

@@ -131,10 +131,10 @@ impl PcztParser {
             ));
         }
 
-        let consensus_branch_id = ok!(BranchId::try_from(branch_id_raw));
+        let consensus_branch_id = ok!(ConsensusBranch::try_from(branch_id_raw));
         // Refuse, before any review, a V6 transaction under a pre-V6 branch or the reverse.
         let tx_version = if is_v6 { TxVersion::V6 } else { TxVersion::V5 };
-        if !tx_version.valid_in_branch(consensus_branch_id) {
+        if !tx_version.valid_in_branch(consensus_branch_id.rules()) {
             return Err(ParserError::from_str(
                 "PCZT transaction version not valid in its consensus branch",
             ));
@@ -163,7 +163,6 @@ impl PcztParser {
             ctx.tx_info.tx_version = Some(TxVersion::V5);
         }
         ctx.tx_info.branch_id = Some(consensus_branch_id);
-        ctx.tx_info.branch_id_raw = branch_id_raw;
         ctx.tx_info.locktime = fallback_lock_time.unwrap_or_default();
         ctx.tx_info.expiry_height = expiry_height;
         {
