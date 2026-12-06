@@ -35,8 +35,7 @@ packet with `IncorrectData`, ending the PCZT session:
   `PCZT_TRANSPARENT_OUTPUT`, then `PCZT_ORCHARD_ACTION`, and for V6
   transactions `PCZT_IRONWOOD_ACTION`. A V7 transaction sends
   `PCZT_PQ_OUTPUT` after `PCZT_TRANSPARENT_OUTPUT` instead of any shielded
-  command, with `PCZT_PQ_INPUT` between them when it spends PQ coins (testnet
-  builds only). See "PCZT_PQ_OUTPUT" and "PCZT_PQ_INPUT" below.
+  command, with `PCZT_PQ_INPUT` between them when it spends PQ coins. See "PCZT_PQ_OUTPUT" and "PCZT_PQ_INPUT" below.
 - `PCZT_HEADER` is sent exactly once and contains only the `Pczt` header and
   `common::Global` fields.
 - `PCZT_TRANSPARENT_INPUT` and `PCZT_TRANSPARENT_OUTPUT` are always sent. Use
@@ -565,7 +564,7 @@ amount, script, sequence and two-byte index. Variant 0 allows `SIGHASH_ALL` only
 
 ## PCZT_PQ_INPUT
 
-Testnet builds only, like the Bonsai keys. Sent for a V7 transaction that spends PQ coins, after
+Sent for a V7 transaction that spends PQ coins, after
 `PCZT_TRANSPARENT_OUTPUT` and before `PCZT_PQ_OUTPUT`, with `P2_PCZT_CONTINUE`. A transaction
 without PQ inputs skips it. It carries every PQ input, each a coin of one of this device's Bonsai
 keys:

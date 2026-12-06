@@ -324,7 +324,6 @@ pub fn check_change_returns_to_signing_account(
 
 /// [`check_change_returns_to_signing_account`] for a PQ input, whose Bonsai key belongs to
 /// `account`.
-#[cfg(feature = "variant_testnet")]
 pub fn check_change_returns_to_pq_account(tx_info: &TxInfo, account: u32) -> Result<(), AppSW> {
     match tx_info.change_account {
         // The recorded account keeps its hardening bit.
@@ -408,7 +407,6 @@ pub struct TxContext<'a> {
     /// this has to outlive the transaction state a host can reset at will.
     has_released_signature: bool,
     /// The Bonsai key being set up. Not transaction state, so [`TxContext::reset`] keeps it.
-    #[cfg(feature = "variant_testnet")]
     pub bonsai: crate::bonsai::Provisioning,
 }
 
@@ -441,7 +439,6 @@ impl<'s> TxContext<'s> {
             addr_of_mut!((*ptr).is_vk_display_finished).write(false);
             addr_of_mut!((*ptr).swap_params).write(swap_params);
             addr_of_mut!((*ptr).has_released_signature).write(false);
-            #[cfg(feature = "variant_testnet")]
             addr_of_mut!((*ptr).bonsai).write(crate::bonsai::Provisioning::new());
         }
     }

@@ -1,25 +1,36 @@
 //! Bonsai keys from the device seed, as the software wallet derives them, and the tag that lets the
 //! device trust a key's public key later without setting the key up again.
 //!
-//! The software path is the registered ZIP 32 key `m_ctx / 0xffff' / 1' / account'`, then the
-//! full-width cryptovalue of child `index'` with tag `[1, 1, 0, 2]`, whose first 60 bytes are the
-//! key's three seeds. The app never sees the seed, so the OS derives the account key and the app
-//! takes the last step.
+//! The software path is the registered ZIP 32 key `m_ctx / 0xffff' / coin_type' / account'`, then
+//! the full-width cryptovalue of child `index'` with tag `[1, 1, 0, network]`, whose first 60 bytes
+//! are the key's three seeds. The app never sees the seed, so the OS derives the account key and the
+//! app takes the last step.
 use super::lean;
 use super::scheme::{Key, KeySetup, N, Node};
 use crate::AppSW;
+use crate::consts::{ZCASH_BIP44_COIN_TYPE, ZCASH_NETWORK};
 use ledger_device_sdk::ecc::HDKeyDeriveMode;
 use ledger_device_sdk::sys::{CX_CURVE_SECP256K1, CX_OK, sys_hdkey_derive};
+use zcash_protocol::consensus::NetworkType;
 use zeroize::{Zeroize, Zeroizing};
 
-/// The wallet's provisional context string. Testnet builds only, until it is final.
+/// The wallet's context string and ZIP number, both still provisional there. A build for release
+/// must carry the final values, or every key changes under the funds it holds.
 const CONTEXT: &[u8] = b"Zakura PQ transparent keys PROVISIONAL";
-const HARDENED: u32 = 0x8000_0000;
 const ZIP_NUMBER: u32 = 0xffff;
-/// Purpose of the subtree that holds Bonsai keys.
-const PURPOSE: u32 = 1;
-/// Path tag of a regular Bonsai key: scheme 1, format 1, regular mode 0, version 2.
-const KEY_TAG: &[u8] = &[1, 1, 0, 2];
+const HARDENED: u32 = 0x8000_0000;
+/// Path tag of a regular Bonsai key: derivation version 1, scheme 1 (Bonsai), profile 0
+/// (regular), then the network, which separates Testnet from Regtest under coin type 1.
+const KEY_TAG: &[u8] = &[
+    1,
+    1,
+    0,
+    match ZCASH_NETWORK {
+        NetworkType::Main => 0,
+        NetworkType::Test => 1,
+        NetworkType::Regtest => 2,
+    },
+];
 /// Path tag of the account's tag key. Only this app uses it, at child 0', and the different
 /// path tag keeps it apart from key 0.
 const TAG_KEY_TAG: &[u8] = b"Ledger Bonsai key tag";
@@ -43,14 +54,14 @@ const fn context_tlv() -> [u8; CONTEXT.len() + 4] {
     tlv
 }
 
-/// The registered key `m_ctx / 0xffff' / 1' / account'`: its secret, then its chain code.
+/// The registered key `m_ctx / 0xffff' / coin_type' / account'`: its secret, then its chain code.
 fn account_key(account: u32) -> Result<Zeroizing<[u8; 64]>, AppSW> {
     if account >= HARDENED {
         return Err(AppSW::IncorrectData);
     }
     let path = [
         ZIP_NUMBER | HARDENED,
-        PURPOSE | HARDENED,
+        ZCASH_BIP44_COIN_TYPE | HARDENED,
         account | HARDENED,
     ];
     let tlv = context_tlv();

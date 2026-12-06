@@ -6,9 +6,8 @@
 //! The Orchard action mirrors the standalone single-spend fixture, whose anchor is reused as is:
 //! the device cannot relate an anchor to a note.
 //!
-//! On testnet it also prints the Bonsai keys the device must set up, derived the way the software
-//! wallet derives them: the registered ZIP 32 cryptovalue at `0xffff' / 1' / account' / index'`
-//! (tag `[1, 1, 0, 2]`), split into the regular key's three seeds.
+//! It also prints the Bonsai keys the device must set up, from the wallet's own
+//! `zakura_pq_keys::derive_pq_key_material`, split into the regular key's three seeds.
 
 use orchard::keys::{FullViewingKey, Scope, SpendValidatingKey, SpendingKey};
 use orchard::note::{ExtractedNoteCommitment, Note, NoteVersion, RandomSeed, Rho};
@@ -18,8 +17,8 @@ use pasta_curves::pallas;
 use transparent::keys::AccountPrivKey;
 use zcash_address::unified::{Address, Encoding, Fvk, Receiver, Revision, Ufvk, Uitem};
 use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType, TEST_NETWORK};
-use zip32::registered::{PathElement, cryptovalue_from_subpath};
-use zip32::{AccountId, ChildIndex};
+use zakura_pq_keys::{PqKeyIndex, PqKeyOrigin, PqKeyPolicy, derive_pq_key_material};
+use zip32::AccountId;
 use zpq_sha2_160::{KeyMode, SigningKey};
 
 const SPECULOS_DEFAULT_MNEMONIC: &str = "glory promote mansion idle axis finger extra february uncover one trip \
@@ -39,15 +38,20 @@ fn bip39_seed(mnemonic: &str) -> [u8; 64] {
     seed
 }
 
-/// The public key of regular Bonsai key `index` of `account`.
-fn bonsai_public_key(seed: &[u8], account: u32, index: u32) -> [u8; 40] {
-    let path = [
-        PathElement::new(ChildIndex::hardened(1), &[]),
-        PathElement::new(ChildIndex::hardened(account), &[]),
-        PathElement::new(ChildIndex::hardened(index), &[1, 1, 0, 2]),
-    ];
-    let material = cryptovalue_from_subpath(b"Zakura PQ transparent keys PROVISIONAL", seed, 0xffff, &path)
-        .expect("the path is short and the seed is 64 bytes");
+/// The public key of the wallet's regular Bonsai key `index` of `account` on `network`.
+fn bonsai_public_key(seed: &[u8], network: NetworkType, account: u32, index: u32) -> [u8; 40] {
+    let origin = PqKeyOrigin {
+        network: match network {
+            NetworkType::Main => zakura_protocol::consensus::NetworkType::Main,
+            _ => zakura_protocol::consensus::NetworkType::Test,
+        },
+        account: zip32_02::AccountId::try_from(account).expect("a valid account"),
+        policy: PqKeyPolicy::first_slice(),
+        index: PqKeyIndex::new(index).expect("a valid index"),
+    };
+    let material = derive_pq_key_material(&secrecy::SecretVec::new(seed.to_vec()), &origin)
+        .expect("the wallet derives the key");
+    let material = material.expose_secret();
     let part = |i: usize| material[i * 20..(i + 1) * 20].try_into().unwrap();
     SigningKey::from_seeds(KeyMode::Regular, part(0), part(1), part(2)).public_key()
 }
@@ -128,11 +132,9 @@ fn main() {
     py_bytes("ORCHARD_CV_NET", &cv_net.to_bytes());
     py_bytes("ORCHARD_RK_ALPHA_1", &rk);
 
-    if network == NetworkType::Test {
-        println!();
-        for (account, index) in [(0, 0), (0, 1), (1, 0)] {
-            let public_key = bonsai_public_key(&seed, account, index);
-            py_bytes(&format!("BONSAI_PUBLIC_KEY_{account}_{index}"), &public_key);
-        }
+    println!();
+    for (account, index) in [(0, 0), (0, 1), (1, 0)] {
+        let public_key = bonsai_public_key(&seed, network, account, index);
+        py_bytes(&format!("BONSAI_PUBLIC_KEY_{account}_{index}"), &public_key);
     }
 }

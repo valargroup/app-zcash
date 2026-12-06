@@ -123,12 +123,12 @@ class InsType(IntEnum):
     PCZT_IRONWOOD_ACTION = 0x58
     PCZT_SIGN_IRONWOOD = 0x59
     PCZT_PQ_OUTPUT = 0x5A
-    # PQ inputs and their Bonsai signatures, testnet builds only.
+    # PQ inputs and their Bonsai signatures.
     PCZT_PQ_INPUT = 0x5B
     PCZT_SIGN_PQ = 0x5C
     PCZT_SIGN_PQ_PATH = 0x5D
     PCZT_SIGN_PQ_NEXT = 0x5E
-    # Bonsai key setup, testnet builds only. See docs/BONSAI_APDU.md.
+    # Bonsai key setup. See docs/BONSAI_APDU.md.
     BONSAI_KEY_SETUP = 0x60
     BONSAI_TOP_LEAVES = 0x61
     BONSAI_KEY = 0x62

@@ -2,8 +2,7 @@
 //!
 //! A PQ output is not a script: it is a value, a format byte, a scheme byte and a 32-byte
 //! commitment to the script that spends it. A v7 PCZT here is legacy inputs and outputs, the PQ
-//! inputs of testnet builds (see `pq_input`), then the PQ outputs. Shielded bundles are refused in
-//! v7.
+//! inputs (see `pq_input`), then the PQ outputs. Shielded bundles are refused in v7.
 
 use super::*;
 use crate::consts::MAX_PCZT_PQ_OUTPUTS_NUMBER;

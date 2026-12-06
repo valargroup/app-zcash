@@ -68,7 +68,7 @@ class PcztPqOutput:
 @dataclass
 class PcztPqInput:  # pylint: disable=too-many-instance-attributes
     """A ZIP 248 PQ input: the coin it spends and the device's Bonsai key that holds it, with the
-    tag the device returned when it set the key up. Testnet builds only."""
+    tag the device returned when it set the key up."""
 
     prevout_txid: bytes
     prevout_index: int

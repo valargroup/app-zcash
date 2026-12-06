@@ -1,9 +1,11 @@
 # Bonsai APDU commands
 
 Bonsai keys are the post-quantum transparent keys that v7 transactions spend
-from. Only testnet builds (`variant_testnet`) answer these commands, while the
-wallet's key derivation is still provisional. Other builds return
-`InsNotSupported` (`0x6D00`).
+from. Mainnet and testnet builds both answer these commands, each deriving the
+keys of its own network.
+
+The wallet's context string and ZIP number are still provisional. A build for
+release must carry the final values, because changing either changes every key.
 
 All commands use `CLA = 0xE0`, and `P1 = 0x00` and `P2 = 0x00` unless a
 command says otherwise. Any other `P1` or `P2` returns `WrongP1P2` (`0x6B00`).
@@ -11,10 +13,13 @@ command says otherwise. Any other `P1` or `P2` returns `WrongP1P2` (`0x6B00`).
 ## Key derivation
 
 The device derives regular key `index` of `account` the way the software wallet
-does: the registered ZIP 32 key `m_ctx / 0xffff' / 1' / account'` under the
-context string `Zakura PQ transparent keys PROVISIONAL`, then the full-width
-cryptovalue of child `index'` with path tag `[1, 1, 0, 2]`. Its first 60 bytes
-are the key's secret seed, PRF seed and public seed, 20 bytes each.
+does: the registered ZIP 32 key `m_ctx / 0xffff' / coin_type' / account'`
+under the context string `Zakura PQ transparent keys PROVISIONAL`, then the
+full-width cryptovalue of child `index'` with path tag
+`[1, 1, 0, network]`: derivation version 1, scheme 1 (Bonsai), profile 0
+(regular), then network `0` on mainnet (coin type 133) or `1` on testnet (coin
+type 1). Its first 60 bytes are the key's secret seed, PRF seed and public seed,
+20 bytes each.
 
 `account` must be below `2^31` and `index` below `2^31 - 1`. Others return
 `IncorrectData` (`0x6A80`).

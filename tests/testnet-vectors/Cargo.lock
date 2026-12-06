@@ -518,11 +518,15 @@ dependencies = [
  "orchard",
  "pasta_curves",
  "pbkdf2",
+ "secrecy",
  "sha2 0.10.9",
+ "zakura-pq-keys",
+ "zakura-protocol",
  "zcash_address",
  "zcash_protocol",
  "zcash_transparent",
- "zip32",
+ "zip32 0.2.1",
+ "zip32 0.3.0",
  "zpq-sha2-160",
 ]
 
@@ -624,7 +628,7 @@ dependencies = [
  "visibility",
  "zcash_note_encryption",
  "zcash_spec",
- "zip32",
+ "zip32 0.3.0",
 ]
 
 [[package]]
@@ -799,6 +803,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b2992d4a3cd244539a7d5d0966aadbe5ca7fb868a5d7e38c29499b9e709bbd"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "secrecy"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9bd1c54ea06cfd2f6b63219704de0b9b4f72dcc2b8fdef820be6cd799780e91e"
+dependencies = [
+ "zeroize",
 ]
 
 [[package]]
@@ -1017,6 +1030,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "zakura-pq-keys"
+version = "0.0.1"
+source = "git+https://github.com/zakura-core/wallet-libraries.git?rev=e5f9d1d45e0286f32bbf50a5e96779880972de32#e5f9d1d45e0286f32bbf50a5e96779880972de32"
+dependencies = [
+ "secrecy",
+ "zakura-protocol",
+ "zeroize",
+ "zip32 0.2.1",
+ "zip32 0.3.0",
+ "zpq-sha2-160",
+]
+
+[[package]]
+name = "zakura-protocol"
+version = "7.0.0-alpha.2"
+source = "git+https://github.com/zakura-core/common.git?rev=ae5f68ebefe38b8f7381b55741a487f0827295d6#ae5f68ebefe38b8f7381b55741a487f0827295d6"
+dependencies = [
+ "corez",
+ "hex",
+ "nonempty",
+]
+
+[[package]]
 name = "zcash_address"
 version = "0.14.0-pre.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1114,7 +1150,7 @@ dependencies = [
  "zcash_protocol",
  "zcash_script",
  "zcash_spec",
- "zip32",
+ "zip32 0.3.0",
 ]
 
 [[package]]
@@ -1155,6 +1191,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "zip32"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b64bf5186a8916f7a48f2a98ef599bf9c099e2458b36b819e393db1c0e768c4b"
+dependencies = [
+ "bech32",
+ "blake2b_simd",
+ "memuse",
+ "subtle",
+ "zcash_spec",
 ]
 
 [[package]]

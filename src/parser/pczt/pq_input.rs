@@ -1,5 +1,4 @@
 //! Post-quantum inputs of a ZIP 248 v7 transaction: coins held by this device's Bonsai keys.
-//! Testnet builds only, like the keys.
 //!
 //! Each input names its key and carries the key's public key with the tag the device returned when
 //! it set the key up. A good tag shows this device made that public key, so the device trusts its
