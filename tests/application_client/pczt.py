@@ -66,6 +66,33 @@ class PcztPqOutput:
 
 
 @dataclass
+class PcztPqInput:  # pylint: disable=too-many-instance-attributes
+    """A ZIP 248 PQ input: the coin it spends and the device's Bonsai key that holds it, with the
+    tag the device returned when it set the key up. Testnet builds only."""
+
+    prevout_txid: bytes
+    prevout_index: int
+    sequence: int
+    coin: PcztPqOutput
+    account: int
+    index: int
+    public_key: bytes
+    tag: bytes
+
+    def serialize(self) -> bytes:
+        return (
+            self.prevout_txid
+            + self.prevout_index.to_bytes(4, byteorder="little")
+            + self.sequence.to_bytes(4, byteorder="little")
+            + self.coin.serialize()
+            + self.account.to_bytes(4, byteorder="big")
+            + self.index.to_bytes(4, byteorder="big")
+            + self.public_key
+            + self.tag
+        )
+
+
+@dataclass
 class PcztOrchardAction:  # pylint: disable=too-many-instance-attributes
     cv_net: bytes
     nullifier: bytes

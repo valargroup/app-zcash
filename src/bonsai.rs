@@ -1,23 +1,30 @@
-//! Bonsai post-quantum keys: setting one up from the device seed and handing the wallet its public
-//! data. Testnet builds only while the wallet's key derivation is provisional.
+//! Bonsai post-quantum keys: setting one up from the device seed, handing the wallet its public
+//! data, and signing with it. Testnet builds only while the wallet's key derivation is provisional.
 //!
 //! Setting up a key computes its top tree's 512 leaves, about 11 s on a Nano S Plus. The device
 //! sends them as it makes them and keeps only the root, so the wallet stores the leaves and later
-//! supplies the path a signature needs. The reply ends with a tag (see [`derive::tag`]) that lets
+//! supplies the path a signature needs. The reply ends with a tag (see [`derive::tag_of`]) that lets
 //! the device accept the key's public key again without repeating the setup.
 mod derive;
 mod lean;
 mod scheme;
 
 use crate::AppSW;
-pub use derive::TAG_BYTES;
-use scheme::{KeySetup, N, UPPER_SIBLINGS};
+pub use derive::{TAG_BYTES, check_tag};
+pub use scheme::N;
+use scheme::{Key, KeySetup, MAX_PIECE_BYTES, Stream, UPPER_SIBLINGS};
 
 /// Public leaves per reply: twelve fit in a short APDU.
 pub const LEAF_PAGE_BYTES: usize = 12 * N;
 /// The public key, the derived siblings above the live subtree, then the tag.
 pub const KEY_REPLY_BYTES: usize = 2 * N + UPPER_SIBLINGS * N + TAG_BYTES;
+/// Signature bytes per reply.
+pub const SIGNATURE_CHUNK_BYTES: usize = 255;
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one setup or signature at a time, in the app's static context"
+)]
 enum State {
     Idle,
     Setup {
@@ -27,9 +34,19 @@ enum State {
     },
     /// Holds only public data: the key's secrets are dropped once its root is known.
     Done([u8; KEY_REPLY_BYTES]),
+    Signing(Signing),
 }
 
-/// The one key setup the app runs at a time. Starting another drops it.
+/// A signature in progress, and the piece being sent.
+struct Signing {
+    key: Key,
+    stream: Stream,
+    piece: [u8; MAX_PIECE_BYTES],
+    piece_len: usize,
+    sent: usize,
+}
+
+/// The one key setup or signature the app runs at a time. Starting either drops the other.
 pub struct Provisioning(State);
 
 impl Provisioning {
@@ -77,7 +94,7 @@ impl Provisioning {
         reply[..2 * N].copy_from_slice(&public_key);
         reply[2 * N..2 * N + UPPER_SIBLINGS * N].copy_from_slice(&key.upper_siblings());
         drop(key);
-        reply[2 * N + UPPER_SIBLINGS * N..].copy_from_slice(&derive::tag(
+        reply[2 * N + UPPER_SIBLINGS * N..].copy_from_slice(&derive::tag_of(
             account,
             index,
             &public_key,
@@ -94,7 +111,70 @@ impl Provisioning {
         }
     }
 
-    /// Drops any setup in progress, after a failed command.
+    /// Starts signing `message` with key `index` of `account`, whose public key the caller has
+    /// authenticated. Returns the top-tree leaf whose path the host must send.
+    pub fn begin_signing(
+        &mut self,
+        account: u32,
+        index: u32,
+        public_key: &[u8; 2 * N],
+        message: &[u8],
+    ) -> Result<u16, AppSW> {
+        self.0 = State::Idle;
+        let key = derive::signing_key(account, index, public_key)?;
+        let stream = key.start(message).ok_or(AppSW::TechnicalProblem)?;
+        let leaf = stream.top_index();
+        self.0 = State::Signing(Signing {
+            key,
+            stream,
+            piece: [0; MAX_PIECE_BYTES],
+            piece_len: 0,
+            sent: 0,
+        });
+        Ok(leaf)
+    }
+
+    /// Takes the next part of the signature's top path, `more` while parts remain. Refuses the
+    /// path if it does not hash to the key's root.
+    pub fn top_path(&mut self, chunk: &[u8], more: bool) -> Result<(), AppSW> {
+        let State::Signing(signing) = &mut self.0 else {
+            return Err(AppSW::BadState);
+        };
+        if signing.stream.accept_top_path(&signing.key, chunk, more) {
+            Ok(())
+        } else {
+            Err(AppSW::IncorrectData)
+        }
+    }
+
+    /// Whether a signature is in progress.
+    pub fn is_signing(&self) -> bool {
+        matches!(self.0, State::Signing(_))
+    }
+
+    /// Writes the next part of the signature and returns its length, 0 once it is all out. The
+    /// empty part also drops the key.
+    pub fn next_chunk(&mut self, out: &mut [u8; SIGNATURE_CHUNK_BYTES]) -> Result<usize, AppSW> {
+        let State::Signing(s) = &mut self.0 else {
+            return Err(AppSW::BadState);
+        };
+        if s.sent == s.piece_len {
+            s.piece_len = s
+                .stream
+                .next_piece(&s.key, &mut s.piece)
+                .ok_or(AppSW::BadState)?;
+            s.sent = 0;
+        }
+        let len = (s.piece_len - s.sent).min(SIGNATURE_CHUNK_BYTES);
+        out[..len].copy_from_slice(&s.piece[s.sent..s.sent + len]);
+        s.sent += len;
+        if len == 0 {
+            self.0 = State::Idle;
+        }
+        Ok(len)
+    }
+
+    /// Drops any setup or signature in progress, after a failed command.
     pub fn reset(&mut self) {
         self.0 = State::Idle;
     }

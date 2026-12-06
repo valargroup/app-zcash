@@ -82,3 +82,24 @@ def set_up_key(client: ZcashCommandSender, account: int, index: int) -> BonsaiKe
     public_key = reply[: 2 * NODE_BYTES]
     upper = [reply[at : at + NODE_BYTES] for at in range(2 * NODE_BYTES, (2 + UPPER_SIBLINGS) * NODE_BYTES, NODE_BYTES)]
     return BonsaiKey(public_key, reply[-TAG_BYTES:], top_tree(public_key, leaves, upper))
+
+
+PATH_CHUNK_BYTES = 255
+
+
+def top_path(key: BonsaiKey, leaf: int) -> bytes:
+    """The siblings from top-tree leaf `leaf` up to the root, bottom first."""
+    return b"".join(key.levels[height][(leaf >> height) ^ 1] for height in range(TOP_HEIGHT))
+
+
+def sign_pq_input(client: ZcashCommandSender, key: BonsaiKey, input_index: int) -> bytes:
+    """Signs PQ input `input_index` of the approved PCZT with `key`, sending the top path the device
+    asks for, and returns the whole signature."""
+    leaf = int.from_bytes(client.pczt_sign_pq(input_index).data, "big")
+    path = top_path(key, leaf)
+    for at in range(0, len(path), PATH_CHUNK_BYTES):
+        client.pczt_sign_pq_path(path[at : at + PATH_CHUNK_BYTES], more=at + PATH_CHUNK_BYTES < len(path))
+    signature = b""
+    while chunk := client.pczt_sign_pq_next().data:
+        signature += chunk
+    return signature

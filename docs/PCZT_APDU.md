@@ -35,7 +35,8 @@ packet with `IncorrectData`, ending the PCZT session:
   `PCZT_TRANSPARENT_OUTPUT`, then `PCZT_ORCHARD_ACTION`, and for V6
   transactions `PCZT_IRONWOOD_ACTION`. A V7 transaction sends
   `PCZT_PQ_OUTPUT` after `PCZT_TRANSPARENT_OUTPUT` instead of any shielded
-  command. See "PCZT_PQ_OUTPUT" below.
+  command, with `PCZT_PQ_INPUT` between them when it spends PQ coins (testnet
+  builds only). See "PCZT_PQ_OUTPUT" and "PCZT_PQ_INPUT" below.
 - `PCZT_HEADER` is sent exactly once and contains only the `Pczt` header and
   `common::Global` fields.
 - `PCZT_TRANSPARENT_INPUT` and `PCZT_TRANSPARENT_OUTPUT` are always sent. Use
@@ -553,11 +554,41 @@ format `0` with scheme `1` (Bonsai) is accepted. Each output is shown on the rev
 `tu` unified address holding one PQ receiver (typecode `0x04`, data `scheme || commitment`), for the
 app's network. The last output runs the review.
 
-This version pays PQ outputs but does not spend them, and refuses shielded bundles in V7:
-`PCZT_ORCHARD_ACTION` and `PCZT_IRONWOOD_ACTION` end the session with `SW_INVALID_TRANSACTION`. The
-fee is the transparent inputs less every legacy and PQ output.
+Shielded bundles are refused in V7: `PCZT_ORCHARD_ACTION` and `PCZT_IRONWOOD_ACTION` end the
+session with `SW_INVALID_TRANSACTION`. The fee is the legacy and PQ inputs less every legacy and PQ
+output.
 
 `PCZT_SIGN_TRANSPARENT` signs a V7 input with the ZIP 248 variant 0 digest: the transaction id
 (header, value pool deltas, and the transparent bundle's effects including the PQ outputs), the
 amounts and scripts of every transparent input, the transparent bundle id, then the input's outpoint,
 amount, script, sequence and two-byte index. Variant 0 allows `SIGHASH_ALL` only.
+
+## PCZT_PQ_INPUT
+
+Testnet builds only, like the Bonsai keys. Sent for a V7 transaction that spends PQ coins, after
+`PCZT_TRANSPARENT_OUTPUT` and before `PCZT_PQ_OUTPUT`, with `P2_PCZT_CONTINUE`. A transaction
+without PQ inputs skips it. It carries every PQ input, each a coin of one of this device's Bonsai
+keys:
+
+- input count `CompactSize`, from `1` to `8`
+- per input, 162 bytes:
+  - `prevout_txid [u8; 32]`, `prevout_index u32` little-endian
+  - `sequence u32` little-endian
+  - the spent coin, 42 bytes as in `PCZT_PQ_OUTPUT`
+  - `account u32` and `index u32`, big-endian: the Bonsai key holding the coin
+  - the key's public key, 40 bytes, and its tag, 32 bytes, from `INS_BONSAI_KEY`
+
+Inputs follow the count in the same packet and in later ones, each whole within one packet. The
+device refuses an input with `IncorrectData` unless its tag shows this device set up that public key
+for that account and index, and its coin is format `0`, scheme `1`, and commits to the key's
+single-key script (`SHA-256(0x28 || public key || OP_CHECKBONSAISIG 0xba)`). So every PQ input is
+the device's own coin. The coin's value enters the fee, and every PQ signature commits to every
+spent coin, so a wrong value only produces signatures the network refuses. PQ inputs are refused
+under swap.
+
+With PQ inputs, `PCZT_SIGN_TRANSPARENT` still signs the ZIP 248 variant 0 digest. Its amounts and
+scripts cover the legacy inputs only, and the transaction id covers the PQ inputs.
+
+After the review, each PQ input is signed with `PCZT_SIGN_PQ`, and the signature streams out over
+`PCZT_SIGN_PQ_PATH` and `PCZT_SIGN_PQ_NEXT`. See "Signing" in [BONSAI_APDU.md](./BONSAI_APDU.md).
+The session ends once every legacy input is signed and every PQ signature has started.

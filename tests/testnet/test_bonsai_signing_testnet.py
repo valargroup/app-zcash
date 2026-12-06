@@ -1,0 +1,173 @@
+"""Bonsai signatures of PQ inputs, checked against Common's ZIP 248 digests and the reference verifier."""
+
+import hashlib
+from dataclasses import replace
+
+import pytest
+from application_client.pczt import PcztGlobal, PcztPqInput, PcztPqOutput, PcztTransparentInput, PcztTransparentOutput
+from application_client.zcash_bonsai import BonsaiKey, set_up_key, sign_pq_input, top_path
+from application_client.zcash_command_sender import Errors, ZcashCommandSender
+from application_client.zcash_response_unpacker import unpack_get_public_key_response
+from application_client.zcash_utils import ripemd160
+from application_client.zpq_verify import verify
+from ecdsa import SECP256k1, VerifyingKey
+from ecdsa.keys import BadSignatureError
+from ecdsa.util import sigdecode_der
+from ragger.error import ExceptionRAPDU
+from ragger.navigator import NavigateWithScenario
+
+from .helpers import p2pkh_script, review_approve
+
+V7_GLOBAL = PcztGlobal(tx_version=7, version_group_id=0xFFFFFFF7, consensus_branch_id=0x42E13092, coin_type=1)
+TESTNET_CONTEXT = b"ZCASH/PQ/OUT/test\x00\x01"
+
+# Computed by tests/sighash-vectors: a v7 transaction spending a coin of Bonsai key (0, 0) and, in
+# the mixed one, a coin of the legacy key `LEGACY_PATH`, paying all but the 10,000 fee to `42` x 20.
+_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex("a43856ab0dc92786c3566e174fd0cabb5d6632d5b871a405404d845eebb1f092")
+_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex("8eb1f994e5aa5de4c72d27d1f923db14f8d3d7ef803ff05c35004ac702896fcc")
+_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex("895f49aea7884541acbf945f1da4b835e0df46134dd6d392e0cd36c63ff8d47d")
+LEGACY_PATH = "m/44'/1'/0'/0/2"
+LEGACY_KEY_HASH = bytes.fromhex("26c680ec6ac9c0ed760177f92096f1c5571b72ef")
+LEGACY_VALUE = 81_630_485
+PQ_COIN_VALUE = 1_000_000
+FEE = 10_000
+
+
+def _pq_message(digest: bytes) -> bytes:
+    """What the device signs: the context's length, the testnet context, then the digest."""
+    return bytes([len(TESTNET_CONTEXT)]) + TESTNET_CONTEXT + digest
+
+
+def _pq_input(key: BonsaiKey) -> PcztPqInput:
+    commitment = hashlib.sha256(bytes([len(key.public_key)]) + key.public_key + b"\xba").digest()
+    return PcztPqInput(
+        prevout_txid=bytes([0x77] * 32),
+        prevout_index=1,
+        sequence=0xFFFF_FFFF,
+        coin=PcztPqOutput(value=PQ_COIN_VALUE, commitment=commitment),
+        account=0,
+        index=0,
+        public_key=key.public_key,
+        tag=key.tag,
+    )
+
+
+def _legacy_input() -> PcztTransparentInput:
+    return PcztTransparentInput(
+        prevout_txid=bytes.fromhex("58854aa4e2e3b82aa2040c0bc3a6dc9b8ac6acb5e15bf0cfeacd09e77249c18a"),
+        prevout_index=0,
+        value=LEGACY_VALUE,
+        script_pubkey=p2pkh_script(LEGACY_KEY_HASH),
+        sequence=bytes(4),
+        signing_path=LEGACY_PATH,
+    )
+
+
+def _payment(legacy: bool) -> PcztTransparentOutput:
+    return PcztTransparentOutput(
+        value=(LEGACY_VALUE if legacy else 0) + PQ_COIN_VALUE - FEE, script_pubkey=p2pkh_script(bytes([0x42] * 20))
+    )
+
+
+def _ecdsa_signature_is_valid(public_key: bytes, signature: bytes, digest: bytes) -> bool:
+    der = bytes([signature[0] & 0xFE]) + signature[1:]
+    try:
+        return VerifyingKey.from_string(public_key, curve=SECP256k1).verify_digest(der, digest, sigdecode=sigdecode_der)
+    except BadSignatureError:
+        return False
+
+
+def test_pq_spend_signs(backend, scenario_navigator: NavigateWithScenario):
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+
+    with client.send_pczt(V7_GLOBAL, [], [_payment(False)], pq_inputs=[_pq_input(key)], pq_outputs=[]):
+        review_approve(scenario_navigator, "test_pq_spend_signs")
+
+    signature = sign_pq_input(client, key, 0)
+    assert verify(key.public_key, _pq_message(_NU8_V7_PQ_SPEND_SIGHASH), signature)
+
+
+def test_mixed_spend_signs_both_inputs(backend, scenario_navigator: NavigateWithScenario):
+    """The legacy signature comes first: finishing it must not drop the PQ input still to sign."""
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    public_key, _, _ = unpack_get_public_key_response(client.get_public_key(path=LEGACY_PATH).data)
+    compressed = bytes([2 + public_key[64] % 2]) + public_key[1:33]
+    assert ripemd160(hashlib.sha256(compressed).digest()) == LEGACY_KEY_HASH
+
+    with client.send_pczt(V7_GLOBAL, [_legacy_input()], [_payment(True)], pq_inputs=[_pq_input(key)], pq_outputs=[]):
+        review_approve(scenario_navigator, None, compare=False)
+
+    legacy = client.pczt_sign_transparent(input_index=0).data
+    assert _ecdsa_signature_is_valid(public_key, legacy[:-1], _NU8_V7_MIXED_LEGACY_SIGHASH)
+    signature = sign_pq_input(client, key, 0)
+    assert verify(key.public_key, _pq_message(_NU8_V7_MIXED_PQ_SIGHASH), signature)
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        lambda pq_input: replace(pq_input, tag=bytes([pq_input.tag[0] ^ 1]) + pq_input.tag[1:]),
+        lambda pq_input: replace(pq_input, index=1),
+        lambda pq_input: replace(pq_input, coin=replace(pq_input.coin, commitment=bytes(32))),
+    ],
+    ids=["bad_tag", "tag_of_another_key", "coin_of_another_key"],
+)
+def test_pq_input_not_ours_refused(backend, tamper):
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.send_pczt(V7_GLOBAL, [], [_payment(False)], pq_inputs=[tamper(_pq_input(key))], pq_outputs=[]):
+            pass
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+
+
+def test_pq_sign_before_review_refused(backend):
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    client._send_pczt_header(V7_GLOBAL)  # pylint: disable=protected-access
+    client._send_pczt_transparent_inputs([])  # pylint: disable=protected-access
+    client._send_pczt_transparent_outputs_sync([_payment(False)])  # pylint: disable=protected-access
+    client._send_pczt_pq_inputs([_pq_input(key)])  # pylint: disable=protected-access
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.pczt_sign_pq(0)
+    assert e.value.status == Errors.SW_BAD_STATE
+
+
+def test_pq_bad_top_path_refused(backend, scenario_navigator: NavigateWithScenario):
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    with client.send_pczt(V7_GLOBAL, [], [_payment(False)], pq_inputs=[_pq_input(key)], pq_outputs=[]):
+        review_approve(scenario_navigator, None, compare=False)
+
+    leaf = int.from_bytes(client.pczt_sign_pq(0).data, "big")
+    path = top_path(key, leaf ^ 1)
+    client.pczt_sign_pq_path(path[:255], more=True)
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.pczt_sign_pq_path(path[255:], more=False)
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+    # The refused path drops the signature.
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.pczt_sign_pq_next()
+    assert e.value.status == Errors.SW_BAD_STATE
+
+
+def test_pq_change_to_another_account_refused(backend, scenario_navigator: NavigateWithScenario):
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    change_path = "m/44'/1'/1'/1/0"
+    change_key, _, _ = unpack_get_public_key_response(client.get_public_key(path=change_path).data)
+    compressed = bytes([2 + change_key[64] % 2]) + change_key[1:33]
+    payment = replace(_payment(False), value=PQ_COIN_VALUE - FEE - 1000)
+    change = PcztTransparentOutput(
+        value=1000, script_pubkey=p2pkh_script(ripemd160(hashlib.sha256(compressed).digest())), signing_path=change_path
+    )
+    with client.send_pczt(V7_GLOBAL, [], [payment, change], pq_inputs=[_pq_input(key)], pq_outputs=[]):
+        review_approve(scenario_navigator, None, compare=False)
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.pczt_sign_pq(0)
+    assert e.value.status == Errors.SW_CONDITIONS_OF_USE_NOT_SATISFIED

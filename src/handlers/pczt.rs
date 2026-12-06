@@ -13,9 +13,14 @@ fn are_pczt_transparent_signatures_done(ctx: &TxContext) -> bool {
 
 fn are_pczt_signatures_done(ctx: &TxContext) -> bool {
     let ironwood_done = ctx.pczt_parser.are_ironwood_signatures_done();
+    #[cfg(feature = "variant_testnet")]
+    let pq_done = ctx.pczt_parser.are_pq_signatures_done();
+    #[cfg(not(feature = "variant_testnet"))]
+    let pq_done = true;
     are_pczt_transparent_signatures_done(ctx)
         && ctx.pczt_parser.are_orchard_signatures_done()
         && ironwood_done
+        && pq_done
 }
 
 fn reset_pczt_parser_after_error(ctx: &mut TxContext) {
@@ -292,6 +297,97 @@ pub fn handler_pczt_pq_output<'a>(
     finish_pczt_if_requested(ctx, finished)?;
 
     Ok(comm.begin_response())
+}
+
+/// Parses the PQ inputs of a v7 transaction, the stage between its transparent outputs and its PQ
+/// outputs. Testnet builds only.
+#[cfg(feature = "variant_testnet")]
+pub fn handler_pczt_pq_input<'a>(
+    command: Command<'a>,
+    ctx: &mut TxContext,
+    first: bool,
+    last: bool,
+) -> Result<CommandResponse<'a>, AppSW> {
+    if first {
+        debug!("Start PCZT PQ input parsing");
+    }
+    let data = arrayvec::ArrayVec::<u8, 255>::try_from(command.get_data())
+        .map_err(|_| reset_pczt_parser_with_sw(ctx, AppSW::WrongApduLength))?;
+    let comm = command.into_comm();
+
+    if let Err(e) = ctx.pczt_parser.parse_pq_inputs(
+        &mut PcztParserCtx {
+            comm,
+            tx_state: &mut ctx.tx_signing_state,
+            tx_info: &mut ctx.tx_info,
+            hashers: &mut ctx.hashers,
+            swap_params: ctx.swap_params,
+        },
+        &data,
+    ) {
+        error!("Error parsing PCZT PQ input data: {:#?}", e);
+        return Err(map_pczt_parser_error(ctx, e));
+    }
+
+    if last && !ctx.pczt_parser.is_pq_inputs_finished() {
+        error!("PCZT PQ input data ended before all inputs were parsed");
+        return Err(reset_pczt_parser_with_sw(ctx, AppSW::WrongApduLength));
+    }
+
+    Ok(comm.begin_response())
+}
+
+/// Starts the Bonsai signature of PQ input `input_index` of the approved PCZT, and replies with the
+/// top-tree leaf whose path the host sends next, as a big-endian u16. The signature itself follows
+/// over `INS_PCZT_SIGN_PQ_PATH` and `INS_PCZT_SIGN_PQ_NEXT`.
+#[cfg(feature = "variant_testnet")]
+pub fn handler_pczt_sign_pq<'a>(
+    command: Command<'a>,
+    ctx: &mut TxContext,
+    input_index: usize,
+) -> Result<CommandResponse<'a>, AppSW> {
+    use crate::consts::ZCASH_NETWORK;
+    use crate::tx::check_change_returns_to_pq_account;
+    use zcash_protocol::consensus::NetworkType;
+
+    if !command.get_data().is_empty() {
+        return Err(reset_pczt_parser_with_sw(ctx, AppSW::WrongApduLength));
+    }
+    let request = ctx
+        .pczt_parser
+        .pq_signing_request(&ctx.tx_info, input_index)
+        .map_err(|sw| reset_pczt_parser_with_sw(ctx, sw))?;
+    check_change_returns_to_pq_account(&ctx.tx_info, request.account)
+        .map_err(|sw| reset_pczt_parser_with_sw(ctx, sw))?;
+
+    // The PQ signing context binds the signature to the network, the output format and scheme.
+    let context: &[u8] = match ZCASH_NETWORK {
+        NetworkType::Main => b"ZCASH/PQ/OUT/main\x00\x01",
+        NetworkType::Test => b"ZCASH/PQ/OUT/test\x00\x01",
+        NetworkType::Regtest => b"ZCASH/PQ/OUT/regtest\x00\x01",
+    };
+    let mut message = [0u8; 1 + 22 + 32];
+    // Each context is at most 22 bytes.
+    message[0] = context.len() as u8;
+    message[1..1 + context.len()].copy_from_slice(context);
+    message[1 + context.len()..1 + context.len() + 32].copy_from_slice(&request.digest);
+    let message = &message[..1 + context.len() + 32];
+
+    let leaf = ctx
+        .bonsai
+        .begin_signing(request.account, request.index, &request.public_key, message)
+        .map_err(|sw| reset_pczt_parser_with_sw(ctx, sw))?;
+    ctx.note_signature_released();
+    ctx.pczt_parser.note_pq_signed(input_index);
+    if are_pczt_signatures_done(ctx) {
+        info!("All PCZT signatures have been started");
+        ctx.set_finished();
+        ctx.pczt_parser.reset();
+    }
+
+    let mut response = command.into_response();
+    response.append(&leaf.to_be_bytes())?;
+    Ok(response)
 }
 
 pub fn handler_pczt_sign_transparent<'a>(

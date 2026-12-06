@@ -19,6 +19,7 @@ from application_client.pczt import (
     PcztGlobal,
     PcztIronwoodBundle,
     PcztOrchardBundle,
+    PcztPqInput,
     PcztPqOutput,
     PcztTransparentInput,
     PcztTransparentOutput,
@@ -122,6 +123,11 @@ class InsType(IntEnum):
     PCZT_IRONWOOD_ACTION = 0x58
     PCZT_SIGN_IRONWOOD = 0x59
     PCZT_PQ_OUTPUT = 0x5A
+    # PQ inputs and their Bonsai signatures, testnet builds only.
+    PCZT_PQ_INPUT = 0x5B
+    PCZT_SIGN_PQ = 0x5C
+    PCZT_SIGN_PQ_PATH = 0x5D
+    PCZT_SIGN_PQ_NEXT = 0x5E
     # Bonsai key setup, testnet builds only. See docs/BONSAI_APDU.md.
     BONSAI_KEY_SETUP = 0x60
     BONSAI_TOP_LEAVES = 0x61
@@ -1062,15 +1068,40 @@ class ZcashCommandSender:
             data=b"",
         )
 
-    def _build_pczt_pq_output_packets(self, pq_outputs: list[PcztPqOutput]) -> list[bytes]:
-        """The count, then whole 42-byte outputs, packed into as few APDUs as fit."""
-        packets = [bytearray(write_varint(len(pq_outputs)))]
-        for output in pq_outputs:
-            encoded = output.serialize()
+    @staticmethod
+    def _build_pczt_pq_packets(entries: list[PcztPqInput] | list[PcztPqOutput]) -> list[bytes]:
+        """The count, then whole entries, packed into as few APDUs as fit."""
+        packets = [bytearray(write_varint(len(entries)))]
+        for entry in entries:
+            encoded = entry.serialize()
             if len(packets[-1]) + len(encoded) > MAX_APDU_LEN:
                 packets.append(bytearray())
             packets[-1].extend(encoded)
         return [bytes(packet) for packet in packets]
+
+    def _send_pczt_pq_inputs(self, pq_inputs: list[PcztPqInput]) -> None:
+        packets = self._build_pczt_pq_packets(pq_inputs)
+        for idx, packet in enumerate(packets):
+            self.backend.exchange(
+                cla=CLA,
+                ins=InsType.PCZT_PQ_INPUT,
+                p1=self._pczt_chunk_p1(idx, len(packets)),
+                p2=P2.P2_NONE,
+                data=packet,
+            )
+
+    def pczt_sign_pq(self, input_index: int) -> RAPDU:
+        """Starts the Bonsai signature of a PQ input. The reply is the top-tree leaf whose path the
+        device needs, as a big-endian u16."""
+        return self.backend.exchange(cla=CLA, ins=InsType.PCZT_SIGN_PQ, p1=0, p2=input_index, data=b"")
+
+    def pczt_sign_pq_path(self, chunk: bytes, more: bool) -> RAPDU:
+        """Sends part of the started signature's top path."""
+        return self.backend.exchange(cla=CLA, ins=InsType.PCZT_SIGN_PQ_PATH, p1=0x80 if more else 0, p2=0, data=chunk)
+
+    def pczt_sign_pq_next(self) -> RAPDU:
+        """The next part of the started signature, empty once it is all out."""
+        return self.backend.exchange(cla=CLA, ins=InsType.PCZT_SIGN_PQ_NEXT, p1=0, p2=0, data=b"")
 
     @contextmanager
     def _send_pczt_pq_outputs(
@@ -1078,7 +1109,7 @@ class ZcashCommandSender:
         pq_outputs: list[PcztPqOutput],
         pczt_finished: bool = True,
     ) -> Generator[None, None, None]:
-        packets = self._build_pczt_pq_output_packets(pq_outputs)
+        packets = self._build_pczt_pq_packets(pq_outputs)
         for idx, packet in enumerate(packets[:-1]):
             self.backend.exchange(
                 cla=CLA,
@@ -1106,8 +1137,10 @@ class ZcashCommandSender:
         ironwood_bundle: PcztIronwoodBundle | None = None,
         pczt_version: int | None = None,
         pq_outputs: list[PcztPqOutput] | None = None,
+        pq_inputs: list[PcztPqInput] | None = None,
     ) -> Generator[None, None, None]:
-        """Sends a PCZT. A v7 one (`pq_outputs` given) ends with its PQ outputs, which run the review."""
+        """Sends a PCZT. A v7 one (`pq_outputs` given) ends with its PQ inputs, if any, then its PQ
+        outputs, which run the review."""
         self.trusted_inputs = []
         self.pczt_transparent_inputs = transparent_inputs
         self.pczt_transparent_outputs = transparent_outputs
@@ -1118,6 +1151,8 @@ class ZcashCommandSender:
             self.pczt_transparent_outputs,
         )
 
+        if pq_inputs:
+            self._send_pczt_pq_inputs(pq_inputs)
         if pq_outputs is not None:
             with self._send_pczt_pq_outputs(pq_outputs) as response:
                 yield response

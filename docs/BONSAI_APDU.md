@@ -5,8 +5,8 @@ from. Only testnet builds (`variant_testnet`) answer these commands, while the
 wallet's key derivation is still provisional. Other builds return
 `InsNotSupported` (`0x6D00`).
 
-All commands use `CLA = 0xE0`, `P1 = 0x00` and `P2 = 0x00`. Any other `P1` or
-`P2` returns `WrongP1P2` (`0x6B00`).
+All commands use `CLA = 0xE0`, and `P1 = 0x00` and `P2 = 0x00` unless a
+command says otherwise. Any other `P1` or `P2` returns `WrongP1P2` (`0x6B00`).
 
 ## Key derivation
 
@@ -66,3 +66,56 @@ cryptovalue of child `0'` with path tag `"Ledger Bonsai key tag"` under the same
 account key. The wallet stores the tag with the key. A later command that
 carries the public key with its tag shows the device it set that key up, so the
 device can trust the public key without repeating the setup.
+
+## Signing
+
+A PQ input of an approved V7 PCZT (see `PCZT_PQ_INPUT` in
+[PCZT_APDU.md](./PCZT_APDU.md)) is signed in three steps:
+
+1. `INS_PCZT_SIGN_PQ` starts the signature and names the top-tree leaf it uses.
+2. `INS_PCZT_SIGN_PQ_PATH` sends that leaf's 16 siblings, 320 bytes, which the
+   wallet takes from the leaves and siblings it stored at key setup.
+3. `INS_PCZT_SIGN_PQ_NEXT` returns the 7,812-byte signature in parts.
+
+The device signs `len || context || digest`: the length of the context as one
+byte, the context `"ZCASH/PQ/OUT/test\x00\x01"` (or `main` or `regtest` for
+the app's network), then the input's ZIP 248 PQ signature digest. This is the
+message Common's Bonsai verifier checks for a format 0, scheme 1 coin.
+
+Only one key setup or signature runs at a time: starting either drops the
+other, and so does any failed command. `INS_PCZT_SIGN_PQ_PATH` and
+`INS_PCZT_SIGN_PQ_NEXT` return `BadState` (`0xB007`) without a signature in
+progress.
+
+### INS_PCZT_SIGN_PQ
+
+- INS: `0x5C`
+- P2: the PQ input's index.
+- Data: empty.
+- Response: the top-tree leaf, `u16` big-endian. It is always one of the 512
+  live leaves.
+
+Returns `BadState` before the review is approved, and
+`ConditionsOfUseNotSatisfied` (`0x6986`) when the transaction's change returns
+to a different account than the input's key.
+
+### INS_PCZT_SIGN_PQ_PATH
+
+- INS: `0x5D`
+- P1: `0x80` while more of the path follows, `0x00` on its last part.
+- Data: the next part of the path, siblings from the leaf upward, 20 bytes
+  each.
+- Response: empty.
+
+The last part returns `IncorrectData` (`0x6A80`) unless the path hashes to the
+key's root.
+
+### INS_PCZT_SIGN_PQ_NEXT
+
+- INS: `0x5E`
+- Data: empty.
+- Response: the next part of the signature, at most 255 bytes, or empty once it
+  is all out. The empty reply also drops the key.
+
+Each reply that starts a new part computes it: the randomizer, one of the 18
+FORS trees, or one layer's one-time signature and path.

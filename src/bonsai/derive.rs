@@ -6,7 +6,7 @@
 //! key's three seeds. The app never sees the seed, so the OS derives the account key and the app
 //! takes the last step.
 use super::lean;
-use super::scheme::{KeySetup, N};
+use super::scheme::{Key, KeySetup, N, Node};
 use crate::AppSW;
 use ledger_device_sdk::ecc::HDKeyDeriveMode;
 use ledger_device_sdk::sys::{CX_CURVE_SECP256K1, CX_OK, sys_hdkey_derive};
@@ -90,24 +90,65 @@ fn cryptovalue(account: &[u8; 64], child: u32, tag: &[u8]) -> Result<Zeroizing<[
     .map_err(crate::zip32::map_ledger_crypto_error)
 }
 
-/// Starts the setup of the account's regular Bonsai key `index`.
-pub fn key_setup(account: u32, index: u32) -> Result<KeySetup, AppSW> {
+/// The three ZIP 32 seeds of the account's regular Bonsai key `index`, passed to `f`.
+fn with_seeds<T>(
+    account: u32,
+    index: u32,
+    f: impl FnOnce(&Node, &Node, &Node) -> T,
+) -> Result<T, AppSW> {
     if index > MAX_INDEX {
         return Err(AppSW::IncorrectData);
     }
     let material = cryptovalue(&*account_key(account)?, index, KEY_TAG)?;
-    let seed = |i: usize| -> [u8; N] { material[i * N..(i + 1) * N].try_into().unwrap() };
-    let (mut sk_seed, mut sk_prf, pk_seed) = (seed(0), seed(1), seed(2));
-    let setup = KeySetup::new(&sk_seed, &sk_prf, &pk_seed);
-    sk_seed.zeroize();
-    sk_prf.zeroize();
-    Ok(setup)
+    let seed = |i: usize| -> &Node { material[i * N..(i + 1) * N].try_into().unwrap() };
+    Ok(f(seed(0), seed(1), seed(2)))
+}
+
+/// Starts the setup of the account's regular Bonsai key `index`.
+pub fn key_setup(account: u32, index: u32) -> Result<KeySetup, AppSW> {
+    with_seeds(account, index, KeySetup::new)
+}
+
+/// The account's regular Bonsai key `index`, with the root of `public_key`. The caller must have
+/// checked the public key's tag, which is what makes its root trusted. Refuses a public key whose
+/// public seed is not this key's.
+pub fn signing_key(account: u32, index: u32, public_key: &[u8; 2 * N]) -> Result<Key, AppSW> {
+    let (pk_seed, root) = public_key.split_at(N);
+    let key = with_seeds(account, index, |sk_seed, sk_prf, pk_seed| {
+        Key::with_root(sk_seed, sk_prf, pk_seed, root.try_into().unwrap())
+    })?;
+    if key.pk_seed()[..] != *pk_seed {
+        return Err(AppSW::IncorrectData);
+    }
+    Ok(key)
+}
+
+/// Checks `tag` against key `index` of `account` and its public key, in constant time.
+pub fn check_tag(
+    account: u32,
+    index: u32,
+    public_key: &[u8; 2 * N],
+    tag: &[u8; TAG_BYTES],
+) -> Result<(), AppSW> {
+    let expected = tag_of(account, index, public_key)?;
+    let difference = expected
+        .iter()
+        .zip(tag)
+        .fold(0, |acc, (a, b)| acc | (a ^ b));
+    if difference != 0 {
+        return Err(AppSW::IncorrectData);
+    }
+    Ok(())
 }
 
 /// The tag over key `index` of `account` and its public key: HMAC-SHA-512 under the account's tag
 /// key, truncated. Only a device holding this seed can make it, so a later command that carries
 /// the public key and its tag shows the device set that key up.
-pub fn tag(account: u32, index: u32, public_key: &[u8; 2 * N]) -> Result<[u8; TAG_BYTES], AppSW> {
+pub fn tag_of(
+    account: u32,
+    index: u32,
+    public_key: &[u8; 2 * N],
+) -> Result<[u8; TAG_BYTES], AppSW> {
     let tag_key = cryptovalue(&*account_key(account)?, 0, TAG_KEY_TAG)?;
     let mut mac = lean::hmac_sha512(
         &tag_key[..32],

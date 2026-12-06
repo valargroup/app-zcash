@@ -1,9 +1,9 @@
 //! Post-quantum outputs of a ZIP 248 v7 transaction.
 //!
 //! A PQ output is not a script: it is a value, a format byte, a scheme byte and a 32-byte
-//! commitment to the script that spends it. This app pays to PQ outputs but does not spend them
-//! yet, so a v7 PCZT here has no PQ input, and its transparent bundle is legacy inputs and outputs
-//! plus the PQ outputs. Shielded bundles are refused in v7.
+//! commitment to the script that spends it. A v7 PCZT here is legacy inputs and outputs, the PQ
+//! inputs of testnet builds (see `pq_input`), then the PQ outputs. Shielded bundles are refused in
+//! v7.
 
 use super::*;
 use crate::consts::MAX_PCZT_PQ_OUTPUTS_NUMBER;
@@ -12,12 +12,12 @@ use crate::parser::personalization::ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION;
 use bech32::{Bech32m, Checksum, Hrp};
 
 /// The only PQ output format: the commitment is the SHA-256 hash of the committed script.
-const PQ_FORMAT_0: u8 = 0;
+pub(super) const PQ_FORMAT_0: u8 = 0;
 /// Bonsai, the only scheme of format 0 this app shows.
-const PQ_SCHEME_BONSAI: u8 = 0x01;
+pub(super) const PQ_SCHEME_BONSAI: u8 = 0x01;
 const PQ_COMMITMENT_SIZE: usize = 32;
 /// Value, format, scheme and commitment.
-const PQ_OUTPUT_SIZE: usize = 8 + 1 + 1 + PQ_COMMITMENT_SIZE;
+pub(super) const PQ_OUTPUT_SIZE: usize = 8 + 1 + 1 + PQ_COMMITMENT_SIZE;
 /// Provisional ZIP 316 typecode of a PQ receiver, whose data is the scheme byte and commitment.
 const UA_TYPECODE_PQ: u8 = 0x04;
 /// Length of a PQ receiver's data: the scheme byte and the commitment.
@@ -25,7 +25,8 @@ const UA_PQ_RECEIVER_SIZE: u8 = 33;
 const UA_PADDING_SIZE: usize = 16;
 
 impl PcztParser {
-    /// Reads the PQ output count of a v7 transaction and starts the PQ effects digest.
+    /// Reads the PQ output count of a v7 transaction and adds it to the PQ effects digest, which
+    /// the PQ input stage starts when there is one.
     #[inline(never)]
     pub(super) fn parse_pq_outputs_start(
         &mut self,
@@ -49,10 +50,12 @@ impl PcztParser {
         self.outputs_reviewed = false;
         self.pczt_finished = false;
 
-        // The PQ lists of the transparent effects: no PQ input, then the outputs.
+        // The PQ lists of the transparent effects: the inputs, then the outputs.
         let hasher = &mut ctx.hashers.pq_effects_hasher;
-        ok!(hasher.init_with_perso(ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION));
-        ok!(CompactSize::write(hasher.as_writer(), 0));
+        if self.pq_input_count == 0 {
+            ok!(hasher.init_with_perso(ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION));
+            ok!(CompactSize::write(hasher.as_writer(), 0));
+        }
         ok!(CompactSize::write(hasher.as_writer(), output_count));
 
         if output_count == 0 {
@@ -137,7 +140,7 @@ impl PcztParser {
         compute_v7_txid(
             ctx.tx_info,
             &pq_effects_digest,
-            self.transparent_input_count > 0,
+            self.transparent_input_count > 0 || self.pq_input_count > 0,
             &V7ValueBalance {
                 transparent_delta,
                 fee,
