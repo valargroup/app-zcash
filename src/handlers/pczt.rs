@@ -302,6 +302,8 @@ pub fn handler_pczt_pq_output<'a>(
 /// Parses the PQ inputs of a v7 transaction, the stage between its transparent outputs and its PQ
 /// outputs. Testnet builds only.
 #[cfg(feature = "variant_testnet")]
+// See `handler_pczt_sign_pq`.
+#[inline(never)]
 pub fn handler_pczt_pq_input<'a>(
     command: Command<'a>,
     ctx: &mut TxContext,
@@ -341,6 +343,8 @@ pub fn handler_pczt_pq_input<'a>(
 /// top-tree leaf whose path the host sends next, as a big-endian u16. The signature itself follows
 /// over `INS_PCZT_SIGN_PQ_PATH` and `INS_PCZT_SIGN_PQ_NEXT`.
 #[cfg(feature = "variant_testnet")]
+// Not inlined: `handle_apdu`'s frame is on the stack for every command, Orchard signing included.
+#[inline(never)]
 pub fn handler_pczt_sign_pq<'a>(
     command: Command<'a>,
     ctx: &mut TxContext,

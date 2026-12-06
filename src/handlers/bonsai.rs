@@ -49,6 +49,8 @@ pub fn handler_bonsai_key<'a>(
 
 /// `PCZT_SIGN_PQ_PATH`: the next part of the top path for the signature `PCZT_SIGN_PQ` started,
 /// with P1 `P1_PQ_PATH_MORE` while parts remain.
+// See `handler_pczt_sign_pq`.
+#[inline(never)]
 pub fn handler_pczt_sign_pq_path<'a>(
     command: Command<'a>,
     provisioning: &mut Provisioning,
@@ -59,6 +61,8 @@ pub fn handler_pczt_sign_pq_path<'a>(
 }
 
 /// `PCZT_SIGN_PQ_NEXT`: the next part of the signature, empty once it is all out.
+// See `handler_pczt_sign_pq`.
+#[inline(never)]
 pub fn handler_pczt_sign_pq_next<'a>(
     command: Command<'a>,
     provisioning: &mut Provisioning,

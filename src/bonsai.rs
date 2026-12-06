@@ -10,6 +10,8 @@ mod lean;
 mod scheme;
 
 use crate::AppSW;
+use alloc::boxed::Box;
+use alloc::vec::Vec;
 pub use derive::{TAG_BYTES, check_tag};
 pub use scheme::N;
 use scheme::{Key, KeySetup, MAX_PIECE_BYTES, Stream, UPPER_SIBLINGS};
@@ -21,20 +23,22 @@ pub const KEY_REPLY_BYTES: usize = 2 * N + UPPER_SIBLINGS * N + TAG_BYTES;
 /// Signature bytes per reply.
 pub const SIGNATURE_CHUNK_BYTES: usize = 255;
 
-#[allow(
-    clippy::large_enum_variant,
-    reason = "one setup or signature at a time, in the app's static context"
-)]
+/// The setup and signing states are on the heap. Kept in the app's static context, their bytes
+/// would come out of the stack, which Orchard signing on Nano X needs nearly all of. `Done` stays
+/// inline: it outlives the setup into the next transaction, whose parsing needs the heap.
 enum State {
     Idle,
-    Setup {
-        account: u32,
-        index: u32,
-        setup: KeySetup,
-    },
+    Setup(Box<[Setup; 1]>),
     /// Holds only public data: the key's secrets are dropped once its root is known.
     Done([u8; KEY_REPLY_BYTES]),
-    Signing(Signing),
+    Signing(Box<[Signing; 1]>),
+}
+
+/// A key setup in progress.
+struct Setup {
+    account: u32,
+    index: u32,
+    setup: KeySetup,
 }
 
 /// A signature in progress, and the piece being sent.
@@ -58,20 +62,21 @@ impl Provisioning {
     pub fn begin(&mut self, account: u32, index: u32) -> Result<(), AppSW> {
         self.0 = State::Idle;
         let setup = derive::key_setup(account, index)?;
-        self.0 = State::Setup {
+        self.0 = State::Setup(on_heap(Setup {
             account,
             index,
             setup,
-        };
+        })?);
         Ok(())
     }
 
     /// Writes the next page of top-tree leaves and returns its length. The page holding the last
     /// leaf completes the key.
     pub fn next_leaves(&mut self, out: &mut [u8; LEAF_PAGE_BYTES]) -> Result<usize, AppSW> {
-        let State::Setup { setup, .. } = &mut self.0 else {
+        let State::Setup(setup) = &mut self.0 else {
             return Err(AppSW::BadState);
         };
+        let setup = &mut setup[0].setup;
         let len = setup.next_leaves(out);
         if setup.is_complete() {
             self.finish()?;
@@ -80,14 +85,16 @@ impl Provisioning {
     }
 
     fn finish(&mut self) -> Result<(), AppSW> {
-        let State::Setup {
-            account,
-            index,
-            setup,
-        } = core::mem::replace(&mut self.0, State::Idle)
-        else {
+        let State::Setup(boxed) = core::mem::replace(&mut self.0, State::Idle) else {
             return Err(AppSW::BadState);
         };
+        let [
+            Setup {
+                account,
+                index,
+                setup,
+            },
+        ] = *boxed;
         let key = setup.finish().ok_or(AppSW::BadState)?;
         let public_key = key.public_key();
         let mut reply = [0; KEY_REPLY_BYTES];
@@ -124,13 +131,13 @@ impl Provisioning {
         let key = derive::signing_key(account, index, public_key)?;
         let stream = key.start(message).ok_or(AppSW::TechnicalProblem)?;
         let leaf = stream.top_index();
-        self.0 = State::Signing(Signing {
+        self.0 = State::Signing(on_heap(Signing {
             key,
             stream,
             piece: [0; MAX_PIECE_BYTES],
             piece_len: 0,
             sent: 0,
-        });
+        })?);
         Ok(leaf)
     }
 
@@ -140,6 +147,7 @@ impl Provisioning {
         let State::Signing(signing) = &mut self.0 else {
             return Err(AppSW::BadState);
         };
+        let signing = &mut signing[0];
         if signing.stream.accept_top_path(&signing.key, chunk, more) {
             Ok(())
         } else {
@@ -158,6 +166,7 @@ impl Provisioning {
         let State::Signing(s) = &mut self.0 else {
             return Err(AppSW::BadState);
         };
+        let s = &mut s[0];
         if s.sent == s.piece_len {
             s.piece_len = s
                 .stream
@@ -178,4 +187,17 @@ impl Provisioning {
     pub fn reset(&mut self) {
         self.0 = State::Idle;
     }
+}
+
+/// Moves `value` to the heap, or refuses with `NotEnoughMemorySpace` when the heap cannot hold it,
+/// instead of the allocator's panic.
+fn on_heap<T>(value: T) -> Result<Box<[T; 1]>, AppSW> {
+    let mut slot = Vec::new();
+    slot.try_reserve_exact(1)
+        .map_err(|_| AppSW::NotEnoughMemorySpace)?;
+    slot.push(value);
+    // At its exact capacity, the conversion keeps the allocation.
+    slot.into_boxed_slice()
+        .try_into()
+        .map_err(|_| AppSW::TechnicalProblem)
 }
