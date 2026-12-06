@@ -62,11 +62,7 @@ class PcztPqOutput:
     output_format: int = 0x00
 
     def serialize(self) -> bytes:
-        return (
-            self.value.to_bytes(8, byteorder="little")
-            + bytes([self.output_format, self.scheme])
-            + self.commitment
-        )
+        return self.value.to_bytes(8, byteorder="little") + bytes([self.output_format, self.scheme]) + self.commitment
 
 
 @dataclass
