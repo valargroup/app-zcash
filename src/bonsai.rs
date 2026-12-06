@@ -26,6 +26,10 @@ pub const SIGNATURE_CHUNK_BYTES: usize = 255;
 /// The setup and signing states are on the heap. Kept in the app's static context, their bytes
 /// would come out of the stack, which Orchard signing on Nano X needs nearly all of. `Done` stays
 /// inline: it outlives the setup into the next transaction, whose parsing needs the heap.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "`Done` stays inline on purpose, see above"
+)]
 enum State {
     Idle,
     Setup(Box<[Setup; 1]>),
