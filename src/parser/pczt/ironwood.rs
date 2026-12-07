@@ -779,7 +779,13 @@ impl PcztParser {
             self.validate_deciphered_ironwood_output(&output)?;
             // Its budgets and memory are shared with the undeclared outputs before it, whose
             // recognition must not reach the host, so running out of them waits for the review.
-            let pushed = push_own_account_output(ctx.tx_info, output, account, address_kind);
+            let pushed = push_own_account_output(
+                ctx.tx_info,
+                output,
+                account,
+                address_kind,
+                self.current_action.output_user_address.as_ref(),
+            );
             self.defer_output_refusal(pushed);
             return Ok(());
         }

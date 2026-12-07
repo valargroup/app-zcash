@@ -29,7 +29,7 @@ stated again with the command that returns it.
 | --- | --- | --- |
 | `0x6986` | `ConditionsOfUseNotSatisfied` | The request contradicts what the user approved — chiefly a change output whose account is not the one being spent. |
 | `0xB007` | `BadState` | The command has no meaning in the current phase: a continuation opened before the review, or any round resuming a finished transaction. |
-| `0x6A80` | `IncorrectData` | Malformed payload, or a derivation path outside the shape the command accepts — including a malformed output extension block or user address receivers, and a shielded output declared for an account it does not decrypt under or for the account being spent. |
+| `0x6A80` | `IncorrectData` | Malformed payload, or a derivation path outside the shape the command accepts — including a malformed output extension block or user address receivers, a shielded output declared for an account it does not decrypt under or for the account being spent, and user address receivers on a declared output that pays an internal address of its account. |
 | `0x6A84` | `NotEnoughMemorySpace` | An allocation the device refused: retained memo text past its per-transaction budget, a shielded action's ciphertext buffer the heap cannot hold, an Orchard derivation past the per-run cap, outputs declared for more than four other accounts, or a transaction whose remaining parse the heap cannot hold. Where the outcome depends on which shielded outputs belong to the account (the output budgets, a review the heap cannot draw), the transaction is refused with `Deny` instead. |
 | `0x6B00` | `WrongP1P2` | The P1/P2 combination has no meaning for this command. |
 | `0x6F03` | `RngFailure` | The hardware random number generator reported a failure. No signature is produced. |
@@ -341,8 +341,13 @@ well above what a wallet-built transaction carries. The same applies to
 
 An output may declare the account of the seed it pays, in an extension block at
 the end of its metadata packet. The device derives that account's viewing keys,
-shows the output as `Account index <n>` only if it decrypts under one of them,
-and refuses the transaction with `IncorrectData` otherwise; a fifth distinct
+shows the output as `Account index <n + 1>` (the ZIP 32 index numbered from 1)
+only if it decrypts under one of them, and refuses the transaction with
+`IncorrectData` otherwise. The output's address follows the account: the
+unified address the user entered when the output also carries user address
+receivers, its Orchard-only unified address otherwise, and none when it pays an
+internal address of the account, where user address receivers are refused with
+`IncorrectData`. A fifth distinct
 account is refused with `NotEnoughMemorySpace`. The same applies to
 `INS_PCZT_IRONWOOD_ACTION`. See
 [PCZT_APDU.md](./PCZT_APDU.md#transfers-to-another-account-of-the-seed).

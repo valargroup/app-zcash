@@ -20,6 +20,15 @@ from application_client.zcash_command_sender import Errors, ZcashCommandSender
 from ragger.error import ExceptionRAPDU
 from ragger.navigator import NavigateWithScenario
 
+from .own_account_consent import own_account_consent
+from .own_account_vectors import (
+    IRONWOOD_ACCOUNT_1_EXTERNAL_NO_OVK,
+    IRONWOOD_ACCOUNT_1_INTERNAL_NO_OVK,
+    ORCHARD_ACCOUNT_1_EXTERNAL_NO_OVK,
+    ORCHARD_ACCOUNT_1_INTERNAL_NO_OVK,
+    own_account_ironwood_action,
+    own_account_orchard_action,
+)
 from .refused_output import (
     REVIEWED_TRANSPARENT_INPUT,
     REVIEWED_TRANSPARENT_OUTPUT,
@@ -27,7 +36,9 @@ from .refused_output import (
 )
 from .test_pczt import (
     _mixed_real_and_dummy_orchard_bundle,
+    _own_account_orchard_bundle,
     _review_approve,
+    _send_own_account_orchard,
     _transparent_to_orchard_bundle,
 )
 from .test_pczt_ironwood import (
@@ -35,7 +46,9 @@ from .test_pczt_ironwood import (
     _dummy_ironwood_action,
     _ironwood_bundle_with_external_recipient,
     _mixed_real_and_dummy_ironwood_bundle,
+    _own_account_ironwood_bundle,
     _review_reject_up_to_the_choice,
+    _send_own_account_ironwood,
     _valid_orchard_bundle,
 )
 from .test_pczt_ironwood import (
@@ -233,7 +246,6 @@ ORCHARD_REFUSED = {
     "p2pkh_and_p2sh": user_address_extension([(UA_TYPECODE_P2PKH, VECTOR_P2PKH), (UA_TYPECODE_P2SH, VECTOR_P2PKH)]),
     "truncated": user_address_extension(SHIELDED_ITEMS)[:-1],
     "repeated_tag": user_address_extension(SHIELDED_ITEMS) + user_address_extension(SHIELDED_ITEMS),
-    "with_an_account_declaration": output_account_extension(1) + user_address_extension(SHIELDED_ITEMS),
 }
 
 
@@ -366,3 +378,62 @@ def test_pczt_ironwood_user_address_on_a_change_output_is_refused(backend, scena
     bundle.actions[1].note_plaintext_version = 0x03
 
     _assert_refused_at_review_then_answers(scenario_navigator, client, lambda: _send_ironwood(client, bundle))
+
+# ── Transfers to another account of the same seed, with the address the user entered ──
+
+ACCOUNT_AND_USER_ADDRESS = output_account_extension(1) + user_address_extension(SHIELDED_ITEMS)
+
+
+def test_pczt_orchard_own_account_transfer_shows_the_user_address(backend, scenario_navigator: NavigateWithScenario):
+    """The account, then the unified address the user entered, rebuilt around the receiver the note pays."""
+    client = ZcashCommandSender(backend)
+    client.own_account_consent = own_account_consent(scenario_navigator)
+    action = own_account_orchard_action(ORCHARD_ACCOUNT_1_EXTERNAL_NO_OVK, extensions=ACCOUNT_AND_USER_ADDRESS)
+
+    with _send_own_account_orchard(client, _own_account_orchard_bundle(action)):
+        _review_approve(scenario_navigator, "test_pczt_orchard_own_account_transfer_user_address")
+
+    assert client.own_account_prompts == [1]
+    assert len(client.pczt_sign_orchard(action_index=0).data) == 64
+
+
+def test_pczt_orchard_user_address_on_an_internal_own_account_output_is_refused(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    """No user enters an internal address, so an address declared for one cannot be what the output pays. Refused
+    when the action is parsed, like any failed account declaration: the host built the output."""
+    client = ZcashCommandSender(backend)
+    client.own_account_consent = own_account_consent(scenario_navigator)
+    action = own_account_orchard_action(ORCHARD_ACCOUNT_1_INTERNAL_NO_OVK, extensions=ACCOUNT_AND_USER_ADDRESS)
+
+    _assert_refused_then_answers(client, lambda: _send_own_account_orchard(client, _own_account_orchard_bundle(action)))
+    assert client.own_account_prompts == [1]
+    with pytest.raises(ExceptionRAPDU):
+        client.pczt_sign_orchard(action_index=0)
+
+
+def test_pczt_ironwood_own_account_transfer_shows_the_user_address(backend, scenario_navigator: NavigateWithScenario):
+    client = ZcashCommandSender(backend)
+    client.own_account_consent = own_account_consent(scenario_navigator)
+    action = own_account_ironwood_action(IRONWOOD_ACCOUNT_1_EXTERNAL_NO_OVK, extensions=ACCOUNT_AND_USER_ADDRESS)
+
+    with _send_own_account_ironwood(client, _own_account_ironwood_bundle(action)):
+        _ironwood_review_approve(scenario_navigator, "test_pczt_ironwood_own_account_transfer_user_address")
+
+    assert client.own_account_prompts == [1]
+    assert len(client.pczt_sign_ironwood(action_index=0).data) == 64
+
+
+def test_pczt_ironwood_user_address_on_an_internal_own_account_output_is_refused(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    client = ZcashCommandSender(backend)
+    client.own_account_consent = own_account_consent(scenario_navigator)
+    action = own_account_ironwood_action(IRONWOOD_ACCOUNT_1_INTERNAL_NO_OVK, extensions=ACCOUNT_AND_USER_ADDRESS)
+
+    _assert_refused_then_answers(client, lambda: _send_own_account_ironwood(client, _own_account_ironwood_bundle(action)))
+    assert client.own_account_prompts == [1]
+    with pytest.raises(ExceptionRAPDU):
+        client.pczt_sign_ironwood(action_index=0)

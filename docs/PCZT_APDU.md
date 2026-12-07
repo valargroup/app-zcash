@@ -330,8 +330,10 @@ the `notePlaintextVersion` byte, which is then mandatory: the version byte is
 what keeps the two optional parts apart, so a 117-byte packet, or an extension
 sent without the version byte, is refused.
 
-Tags `0x01` and `0x02` are mutually exclusive on one output. Tag `0x02` is
-accepted from app version 3.11.0.
+Tag `0x02` is accepted from app version 3.11.0. Tags `0x01` and `0x02` may go
+together on one output from app version 3.11.3: the output pays another account
+of the seed, and the review shows the unified address the user entered for it.
+Earlier versions refuse the pair.
 
 Refused with `IncorrectData`, ending the PCZT session: an unknown tag, a tag
 repeated within one block, a `len` other than the one its tag requires, a value
@@ -359,7 +361,8 @@ chosen by the app build) and shows it.
 Refused with `IncorrectData`: an unknown typecode or one not allowed for the
 output kind, items out of order or repeated, P2PKH and P2SH together, an item cut
 short, the tag repeated, the tag on a change output or a dummy output, and the tag
-together with tag `0x01`.
+together with tag `0x01` on an output that pays an internal address of the
+declared account.
 
 The rebuilt address is shown in full (about 213 characters with three receivers),
 never shortened. The receivers other than the paid one are not verified by the
@@ -411,10 +414,13 @@ before it shows it:
   action, so it never declares one.
 - The review shows its amount, then `Output #i account` with the value
   `Account index <n + 1>` — the ZIP 32 index numbered from 1 — then
-  `Output #i address` with the output's unified address, then its memo if it
-  has one. An output that decrypts under the account's internal viewing key pays
-  an internal address, which wallets never show their user: the review shows its
-  account and no `Output #i address` field.
+  `Output #i address`, then its memo if it has one. The address is the unified
+  address the user entered when the output also carries tag `0x02` (see "User
+  address receivers"), and the Orchard-only unified address of the note's
+  receiver otherwise. An output that decrypts under the account's internal
+  viewing key pays an internal address, which wallets never show their user: the
+  review shows its account and no `Output #i address` field, and refuses tag
+  `0x02` on it.
 - The destination account's viewing keys are wiped on a new `PCZT_HEADER`, on
   any parse error, and before the review, like the source account's.
 
