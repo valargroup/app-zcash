@@ -174,7 +174,9 @@ pub fn ui_display_tx(
         let idx = idx + 1;
         name_strs.push((
             try_format(format_args!("Output #{idx} amount"))?,
-            try_format(format_args!("Output #{idx} address"))?,
+            (output.address_kind != OutputAddressKind::Internal)
+                .then(|| try_format(format_args!("Output #{idx} address")))
+                .transpose()?,
             output
                 .own_account
                 .map(|_| try_format(format_args!("Output #{idx} account")))
@@ -204,11 +206,12 @@ pub fn ui_display_tx(
         .iter()
         .filter(|output| !output.is_change && output.own_account.is_some())
         .count();
+    let addresses = name_strs.iter().filter(|names| names.1.is_some()).count();
 
-    // Two per output, its account and memo, then fees, lock time and expiry.
+    // Amount and address per output, its account and memo, then fees, lock time and expiry.
     let mut my_fields = Vec::new();
     my_fields
-        .try_reserve_exact(2 * displayed + own_accounts + unverified + memos + 3)
+        .try_reserve_exact(displayed + addresses + own_accounts + unverified + memos + 3)
         .map_err(|_| AppSW::NotEnoughMemorySpace)?;
 
     // Only display non-change outputs
@@ -242,8 +245,12 @@ pub fn ui_display_tx(
                 return Err(AppSW::TechnicalProblem);
             }
         } else {
+            let Some(label) = name_strs[idx].1.as_ref() else {
+                error!("Address label missing for a displayed address");
+                return Err(AppSW::TechnicalProblem);
+            };
             my_fields.push(Field {
-                name: name_strs[idx].1.as_str(),
+                name: label.as_str(),
                 value: output.address.as_str(),
             });
         }
