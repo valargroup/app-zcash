@@ -248,4 +248,4 @@ pub const V6_TX_VERSION: u32 = 6;
 pub const V6_VERSION_GROUP_ID: u32 = 0xD884B698;
 // ZIP 248. A v7 header has no lock time: it moves into the transparent bundle's effects.
 pub const V7_TX_VERSION: u32 = 7;
-pub const V7_VERSION_GROUP_ID: u32 = 0xFFFF_FFF7;
+pub const V7_VERSION_GROUP_ID: u32 = 0x8787_A320;

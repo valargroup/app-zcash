@@ -25,16 +25,16 @@ from ragger.navigator import NavigateWithScenario
 
 from .helpers import p2pkh_script, review_approve
 
-V7_GLOBAL = PcztGlobal(tx_version=7, version_group_id=0xFFFFFFF7, consensus_branch_id=0x42E13092, coin_type=1)
+V7_GLOBAL = PcztGlobal(tx_version=7, version_group_id=0x8787A320, consensus_branch_id=0x42E13092, coin_type=1)
 TESTNET_CONTEXT = b"ZCASH/PQ/OUT/test\x00\x01"
 
 # Computed by tests/sighash-vectors: a v7 transaction spending a coin of Bonsai key (0, 0) and, in
 # the mixed one, a coin of the legacy key `LEGACY_PATH`, paying all but the 10,000 fee to `42` x 20.
-_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex("8fd9da6a262a47e5b3657c0cc26e8915cb2af1e1c6137ce0d1c005e7fef3fac5")
+_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex("4500f3336c5dfe6710484cdd6a9c2d4ae9268608dc5cf2770fa080ec6b9b7fd0")
 # The PQ spend again, returning `PQ_CHANGE_VALUE` of the payment to Bonsai key (0, 1).
-_NU8_V7_PQ_CHANGE_SIGHASH = bytes.fromhex("ce56d084a2b51a1600f26e4ccc5daa3237860efd59e79b31576db5cc7a31fb9e")
-_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex("d890d36ae1671eccb2987f1eccea88fd38e0e41044d79b677daa8c0e40f6be98")
-_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex("895f49aea7884541acbf945f1da4b835e0df46134dd6d392e0cd36c63ff8d47d")
+_NU8_V7_PQ_CHANGE_SIGHASH = bytes.fromhex("af859cec664307fe0b169b9ff0b52f9bf94f347bfe44f5d032222d8d7c551d9c")
+_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex("e334a581dfe7b8dc5abd327c2f8dd1b1b3cad0edd8295930cb585dd56a454851")
+_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex("422a0e2dc71d8a51be13bf8e1fae11fec6dae3e3ba00a0f88728c5a58bf3642b")
 LEGACY_PATH = "m/44'/1'/0'/0/2"
 LEGACY_KEY_HASH = bytes.fromhex("26c680ec6ac9c0ed760177f92096f1c5571b72ef")
 LEGACY_VALUE = 81_630_485
