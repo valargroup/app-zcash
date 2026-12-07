@@ -291,7 +291,7 @@ fn pq_spend(legacy: bool, change: Option<&str>) -> TransactionData<Unsigned> {
 
 /// The ZIP 248 digest that PQ input 0 of `tx`, spending the coin of `public_key`, signs.
 fn pq_sighash(tx: &TransactionData<Unsigned>, public_key: &str) -> [u8; 32] {
-    *V7SignatureHashes::new(tx).unwrap().pq_signature_hash(0, &[pq_coin(public_key)]).unwrap().as_ref()
+    *V7SignatureHashes::new(tx, &[pq_coin(public_key)]).unwrap().pq_signature_hash(0).unwrap().as_ref()
 }
 
 fn shielded_sighash(tx: &TransactionData<Unsigned>) -> [u8; 32] {
@@ -300,11 +300,17 @@ fn shielded_sighash(tx: &TransactionData<Unsigned>) -> [u8; 32] {
 
 fn transparent_sighash(tx: &TransactionData<Unsigned>, fixture: &Fixture) -> [u8; 32] {
     let first = &fixture.transparent_inputs[0];
-    first_input_sighash(tx, &script(&first.script), first.value)
+    first_input_sighash(tx, &script(&first.script), first.value, &[])
 }
 
 /// The digest that transparent input 0 of `tx`, spending `value` locked by `script_pubkey`, signs.
-fn first_input_sighash(tx: &TransactionData<Unsigned>, script_pubkey: &Script, value: u64) -> [u8; 32] {
+/// `pq_spent` are the coins the PQ inputs of a v7 `tx` spend, which every v7 digest commits to.
+fn first_input_sighash(
+    tx: &TransactionData<Unsigned>,
+    script_pubkey: &Script,
+    value: u64,
+    pq_spent: &[PqTxOut],
+) -> [u8; 32] {
     let input = TransparentInput::from_parts(
         tx.transparent_bundle().unwrap(),
         SighashType::ALL,
@@ -314,7 +320,14 @@ fn first_input_sighash(tx: &TransactionData<Unsigned>, script_pubkey: &Script, v
         Zatoshis::from_u64(value).unwrap(),
     )
     .unwrap();
-    *signature_hash(tx, &SignableInput::Transparent(input), &tx.digest(TxIdDigester)).unwrap().as_ref()
+    let input = SignableInput::Transparent(input);
+    // `signature_hash` refuses a v7 transaction with PQ inputs: it has no PQ coins to commit to.
+    let digest = if pq_spent.is_empty() {
+        signature_hash(tx, &input, &tx.digest(TxIdDigester))
+    } else {
+        V7SignatureHashes::new(tx, pq_spent).and_then(|hashes| hashes.signature_hash(&input))
+    };
+    *digest.unwrap().as_ref()
 }
 
 fn main() {
@@ -360,6 +373,6 @@ fn main() {
     let legacy_script = script(&format!("76a914{TESTNET_INPUT_KEY_HASH}88ac"));
     println!(
         "_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex(\"{}\")",
-        hex::encode(first_input_sighash(&mixed, &legacy_script, LEGACY_VALUE))
+        hex::encode(first_input_sighash(&mixed, &legacy_script, LEGACY_VALUE, &[pq_coin(TESTNET_BONSAI_PUBLIC_KEY_0_0)]))
     );
 }

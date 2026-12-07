@@ -4,8 +4,8 @@ use crate::consts::{
 use crate::parser::personalization::{
     ZCASH_EFFECTS_BUNDLES_HASH_PERSONALIZATION, ZCASH_HEADERS_HASH_PERSONALIZATION_V7,
     ZCASH_IRONWOOD_HASH_PERSONALIZATION, ZCASH_ORCHARD_HASH_PERSONALIZATION_V6,
-    ZCASH_SIGHASH_V7_PERSONALIZATION, ZCASH_TRANSPARENT_HASH_PERSONALIZATION_V7,
-    ZCASH_VALUE_POOL_DELTAS_HASH_PERSONALIZATION,
+    ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION, ZCASH_SIGHASH_V7_PERSONALIZATION,
+    ZCASH_TRANSPARENT_HASH_PERSONALIZATION_V7, ZCASH_VALUE_POOL_DELTAS_HASH_PERSONALIZATION,
 };
 use crate::parser::personalization::{
     ZCASH_HEADERS_HASH_PERSONALIZATION, ZCASH_SAPLING_HASH_PERSONALIZATION,
@@ -496,12 +496,30 @@ pub fn compute_v7_txid(
     Ok(())
 }
 
+/// S.4b `pq_spent_outputs_digest`, which every ZIP 248 variant 0 signature digest commits to after
+/// the legacy inputs' amounts and scripts: a BLAKE2b-256 hash of the 42-byte coins (value, format,
+/// scheme, commitment) the PQ inputs spend, in PQ input order and with no count. Without PQ inputs
+/// it hashes nothing.
+pub fn compute_v7_pq_spent_outputs_digest<'a>(
+    coins: impl IntoIterator<Item = &'a [u8]>,
+) -> Result<[u8; 32], ParserError> {
+    let mut digest = [0u8; 32];
+    let mut hasher = Blake2b_256::default();
+    ok!(hasher.init_with_perso(ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION));
+    for coin in coins {
+        ok!(hasher.update(coin));
+    }
+    ok!(hasher.finalize(&mut digest));
+    Ok(digest)
+}
+
 /// Sets `tx_info.signature_digest` to the ZIP 248 variant 0 digest that the legacy transparent
-/// input at `index` signs: the txid, the amounts and scripts of every input, the transparent
-/// bundle id, then the input's own outpoint, amount, script, sequence and two-byte position.
-/// Variant 0 allows `SIGHASH_ALL` only.
+/// input at `index` signs: the txid, the amounts and scripts of every legacy input,
+/// `pq_spent_outputs_digest` (S.4b), the transparent bundle id, then the input's own outpoint,
+/// amount, script, sequence and two-byte position. Variant 0 allows `SIGHASH_ALL` only.
 pub fn compute_v7_transparent_signature_digest(
     tx_info: &mut TxInfo,
+    pq_spent_outputs_digest: &[u8; 32],
     prevout: &[u8],
     amount: &[u8; 8],
     script_pubkey: &[u8],
@@ -518,6 +536,7 @@ pub fn compute_v7_transparent_signature_digest(
     ok!(hasher.update(&tx_info.v7_txid));
     ok!(hasher.update(&tx_info.amounts_hash));
     ok!(hasher.update(&tx_info.scripts_hash));
+    ok!(hasher.update(pq_spent_outputs_digest));
     ok!(hasher.update(&V7_BUNDLE_TRANSPARENT));
     ok!(hasher.update(prevout));
     ok!(hasher.update(amount));
@@ -531,12 +550,12 @@ pub fn compute_v7_transparent_signature_digest(
 }
 
 /// The ZIP 248 variant 0 digest that PQ input `index` signs: the same prefix as a legacy input's
-/// (txid, then the legacy inputs' amounts and scripts), the transparent bundle id, then the PQ
-/// signature context: its tag, the digest of every coin the PQ inputs spend, and the input's own
-/// outpoint, spent coin, sequence and two-byte position.
+/// (txid, the legacy inputs' amounts and scripts, then `pq_spent_outputs_digest`, S.4b), the
+/// transparent bundle id, then the PQ signature context: its tag and the input's own outpoint,
+/// spent coin, sequence and two-byte position.
 pub fn compute_v7_pq_signature_digest(
     tx_info: &TxInfo,
-    spent_outputs_digest: &[u8; 32],
+    pq_spent_outputs_digest: &[u8; 32],
     prevout: &[u8],
     coin: &[u8],
     sequence: u32,
@@ -553,9 +572,9 @@ pub fn compute_v7_pq_signature_digest(
     ok!(hasher.update(&tx_info.v7_txid));
     ok!(hasher.update(&tx_info.amounts_hash));
     ok!(hasher.update(&tx_info.scripts_hash));
+    ok!(hasher.update(pq_spent_outputs_digest));
     ok!(hasher.update(&V7_BUNDLE_TRANSPARENT));
     ok!(hasher.update(ZCASH_PQ_SIGNATURE_CONTEXT_TAG));
-    ok!(hasher.update(spent_outputs_digest));
     ok!(hasher.update(prevout));
     ok!(hasher.update(coin));
     ok!(hasher.update(&sequence.to_le_bytes()));
