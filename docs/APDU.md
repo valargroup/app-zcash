@@ -124,6 +124,9 @@ Zcash deviations:
   transaction but refuses to sign it, with `ConditionsOfUseNotSatisfied` (`0x6986`) on the
   `0x48` that asks for the signature. Change is filtered out of the review, so an output
   returning to another account would otherwise be paid without ever being displayed.
+  When every output is change, the review shows each of them by amount and as
+  `Account index <n + 1>`, the account of the change path, never by its address: a change
+  address is internal to the wallet, which never shows it to the user.
   Change information is accepted once per transaction; a second `P1 = 0xFF` is refused with
   `ConditionsOfUseNotSatisfied`.
 - The path of the `0x48` that asks for the signature must be a five-component BIP-44 path with

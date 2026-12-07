@@ -57,7 +57,7 @@ use crate::parser::orchard_decipher::{
 use crate::parser::{HASH_SIZE, ORCHARD_MEMO_SIZE};
 use crate::tx::{
     Hashers, OutputAddressKind, TransferType, TxInfo, TxOutput, TxOutputMemo, TxPool,
-    TxSigningState,
+    TxSigningState, reveal_self_transfer_outputs,
 };
 use crate::utils::blake2b_256_pers::{AsWriter as _, Blake2b256Personalization as _};
 use crate::utils::ensure_heap_headroom;
@@ -558,12 +558,13 @@ fn own_account_path(source: &Bip32Path, account: u32) -> Result<Bip32Path, Parse
     Ok(path)
 }
 
-/// Record an output proven to pay another seed account; shown by account, as no wallet displays
-/// its internal address.
+/// Record an output proven to pay another seed account. It is shown by account, and by address
+/// only when that address is one the account gives out: no wallet shows its internal addresses.
 fn push_own_account_output(
     tx_info: &mut TxInfo,
     output: DecipheredOrchardOutput,
     account: u32,
+    address_kind: OutputAddressKind,
 ) -> Result<(), ParserError> {
     claim_retained_shielded_output(tx_info)?;
     claim_displayed_shielded_output(tx_info)?;
@@ -572,12 +573,20 @@ fn push_own_account_output(
         .outputs
         .try_reserve(1)
         .map_err(|_| ParserError::from_sw(AppSW::NotEnoughMemorySpace))?;
-    let address = UnifiedAddress::try_from_items(
-        Revision::R0,
-        alloc::vec![Uitem::Data(Receiver::Orchard(output.raw_address))],
-    )
-    .map(|address| address.encode(&ZCASH_NETWORK))
-    .map_err(|_| ParserError::from_str("Cannot encode PCZT own-account output address"))?;
+    let address = match address_kind {
+        OutputAddressKind::Internal => String::new(),
+        OutputAddressKind::Owned => UnifiedAddress::try_from_items(
+            Revision::R0,
+            alloc::vec![Uitem::Data(Receiver::Orchard(output.raw_address))],
+        )
+        .map(|address| address.encode(&ZCASH_NETWORK))
+        .map_err(|_| ParserError::from_str("Cannot encode PCZT own-account output address"))?,
+        OutputAddressKind::Transparent
+        | OutputAddressKind::UserEntered
+        | OutputAddressKind::ShieldedReceiverOnly => {
+            return Err(ParserError::from_sw(AppSW::TechnicalProblem));
+        }
+    };
     let memo = match output.memo.as_ref() {
         Some(memo) => memo_display(tx_info, memo)?,
         None => None,
@@ -595,7 +604,7 @@ fn push_own_account_output(
         memo,
         pool: TxPool::Orchard,
         own_account: Some(account),
-        address_kind: OutputAddressKind::Owned,
+        address_kind,
     });
 
     Ok(())
@@ -1352,7 +1361,8 @@ impl PcztParser {
     }
 
     /// Accept a declared account only if the note decrypts under its IVK and fully validates;
-    /// otherwise refuse, never falling back to the undeclared paths.
+    /// otherwise refuse, never falling back to the undeclared paths. The address kind says which
+    /// IVK opened it: `Internal` for the internal one, `Owned` for the external one.
     #[inline(never)]
     fn recognize_own_account_output(
         &self,
@@ -1362,7 +1372,7 @@ impl PcztParser {
         out_ciphertext: &[u8; ORCHARD_OUT_CIPHERTEXT_SIZE],
         note_version: u8,
         refusal: &'static str,
-    ) -> Result<DecipheredOrchardOutput, ParserError> {
+    ) -> Result<(DecipheredOrchardOutput, OutputAddressKind), ParserError> {
         let keys = tx_info
             .own_account_keys
             .iter()
@@ -1388,9 +1398,12 @@ impl PcztParser {
             out_ciphertext: *out_ciphertext,
         };
 
-        for ivk in [&keys.internal_ivk, &keys.external_ivk] {
+        for (ivk, address_kind) in [
+            (&keys.internal_ivk, OutputAddressKind::Internal),
+            (&keys.external_ivk, OutputAddressKind::Owned),
+        ] {
             match decipher_value_with_ivk(ivk, &action, note_version) {
-                Ok(Some(output)) => return Ok(output),
+                Ok(Some(output)) => return Ok((output, address_kind)),
                 Ok(None) => {}
                 Err(ledger_zcash_crypto::Error::OutOfMemory) => {
                     return Err(ParserError::from_sw(AppSW::NotEnoughMemorySpace));

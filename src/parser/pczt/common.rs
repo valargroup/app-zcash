@@ -336,10 +336,8 @@ impl PcztParser {
                 return self.refuse_reviewed_outputs(ctx);
             }
             debug!("PCZT has no external outputs; displaying self-transfer output");
-            // PCZT does not read tx_info.outputs after review; this only affects UI filtering.
-            for output in ctx.tx_info.outputs.iter_mut() {
-                output.is_change = false;
-            }
+            // PCZT does not read tx_info.outputs after review; this only affects the review.
+            reveal_self_transfer_outputs(ctx.tx_info).map_err(ParserError::from_sw)?;
         }
 
         let spent_from_public = self.transparent_input_count > 0;

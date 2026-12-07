@@ -296,7 +296,10 @@ account, so its failure is not answered on the action:
   and memory whether it was refused or recognized as change.
 - When every output is change, the review reveals it, and more retained shielded
   outputs than the review can show are refused the same way: whether they are all
-  change depends on the account's keys.
+  change depends on the account's keys. Each revealed output is shown by its amount
+  and as `Output #i account` with the value `Account index <n + 1>`, the account of
+  the change path, never by its address: change pays an internal address, which
+  wallets never show their user.
 - Where the review would start, at the Orchard trailer in V5 or the
   Ironwood trailer in V6, the app shows `Transaction cannot be verified` in its
   place. Both of its buttons reject: the screen answers `Deny`, like a rejected
@@ -409,7 +412,9 @@ before it shows it:
 - The review shows its amount, then `Output #i account` with the value
   `Account index <n + 1>` — the ZIP 32 index numbered from 1 — then
   `Output #i address` with the output's unified address, then its memo if it
-  has one.
+  has one. An output that decrypts under the account's internal viewing key pays
+  an internal address, which wallets never show their user: the review shows its
+  account and no `Output #i address` field.
 - The destination account's viewing keys are wiped on a new `PCZT_HEADER`, on
   any parse error, and before the review, like the source account's.
 

@@ -13,6 +13,7 @@ use zcash_protocol::consensus::BranchId;
 use ledger_device_sdk::log::error;
 
 use crate::AppSW;
+use crate::consts::UNHARDENED_MASK;
 use crate::parser::orchard_decipher::{OrchardDecipherKeys, OwnAccountKeys};
 use crate::parser::personalization::ZCASH_IRONWOOD_HASH_PERSONALIZATION;
 use crate::parser::personalization::{
@@ -123,6 +124,10 @@ pub enum OutputAddressKind {
     /// An address of one of the user's own seed accounts, proven by decryption. There is nothing
     /// to match.
     Owned,
+    /// An internal address of one of the user's own seed accounts: change, or a note that decrypts
+    /// under an internal viewing key. Wallets never show their user an internal address, so the
+    /// review shows the output's account instead, and the output must carry one.
+    Internal,
 }
 
 #[derive(Default)]
@@ -237,6 +242,38 @@ pub struct TxInfo {
     pub orchard_decipher_keys: Option<OrchardDecipherKeys>,
     /// IVKs of the other seed accounts paid, derived once each; wiped with the source keys.
     pub own_account_keys: Vec<OwnAccountKeys>,
+}
+
+/// Prepare the review of a transaction that pays only itself: every output is change.
+///
+/// The review hides change, so it would show no destination and no amount. Each output is shown
+/// instead, by the account the change path names rather than by its internal address. That account
+/// is the one [`check_change_returns_to_signing_account`] binds to the account being spent, so what
+/// the review shows is what the signature requires.
+pub fn reveal_self_transfer_outputs(tx_info: &mut TxInfo) -> Result<(), AppSW> {
+    if tx_info.outputs.is_empty() {
+        return Ok(());
+    }
+
+    let account = tx_info.change_account.ok_or_else(|| {
+        error!("Self-transfer outputs carry no change account");
+        AppSW::TechnicalProblem
+    })?;
+    if (account & !UNHARDENED_MASK) == 0 {
+        error!("Self-transfer change account is not hardened");
+        return Err(AppSW::TechnicalProblem);
+    }
+    let account = account & UNHARDENED_MASK;
+
+    for output in tx_info.outputs.iter_mut() {
+        output.is_change = false;
+        output.own_account = Some(account);
+        output.address_kind = OutputAddressKind::Internal;
+        // Never displayed; released before the review allocates.
+        output.address = String::new();
+    }
+
+    Ok(())
 }
 
 /// Refuse a signature that would spend from an account other than the one the change returns to.
@@ -439,4 +476,91 @@ impl<'s> TxContext<'s> {
     pub fn set_extra_header_data(&mut self) {
         self.is_extra_header_data_set = true;
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppSW, OutputAddressKind, TxInfo, TxOutput, reveal_self_transfer_outputs};
+    use alloc::string::ToString;
+    use alloc::vec;
+    use ledger_device_sdk::testing::TestType;
+
+    const HARDENED: u32 = 0x8000_0000;
+
+    fn change_output() -> TxOutput {
+        TxOutput {
+            amount: 5000,
+            address: "u1internal".to_string(),
+            is_change: true,
+            ..Default::default()
+        }
+    }
+
+    fn tx_paying_itself(change_account: Option<u32>) -> TxInfo {
+        TxInfo {
+            outputs: vec![change_output(), change_output()],
+            change_account,
+            ..Default::default()
+        }
+    }
+
+    /// Every revealed output is shown by the change path's account, never by its address.
+    #[test_case]
+    const SELF_TRANSFER_IS_SHOWN_BY_ACCOUNT: TestType = TestType {
+        modname: module_path!(),
+        name: "self_transfer_is_shown_by_account",
+        f: || {
+            let mut tx_info = tx_paying_itself(Some(HARDENED | 2));
+            reveal_self_transfer_outputs(&mut tx_info).map_err(|_| ())?;
+            for output in tx_info.outputs.iter() {
+                if output.is_change
+                    || output.own_account != Some(2)
+                    || output.address_kind != OutputAddressKind::Internal
+                    || !output.address.is_empty()
+                {
+                    return Err(());
+                }
+            }
+            Ok(())
+        },
+    };
+
+    /// Outputs that are all change but name no account cannot be shown, so the review is refused.
+    #[test_case]
+    const SELF_TRANSFER_WITHOUT_ACCOUNT_IS_REFUSED: TestType = TestType {
+        modname: module_path!(),
+        name: "self_transfer_without_account_is_refused",
+        f: || {
+            let mut tx_info = tx_paying_itself(None);
+            match reveal_self_transfer_outputs(&mut tx_info) {
+                Err(AppSW::TechnicalProblem) => Ok(()),
+                _ => Err(()),
+            }
+        },
+    };
+
+    /// An unhardened account is not one the change path checks allow, so it is refused too.
+    #[test_case]
+    const SELF_TRANSFER_WITH_UNHARDENED_ACCOUNT_IS_REFUSED: TestType = TestType {
+        modname: module_path!(),
+        name: "self_transfer_with_unhardened_account_is_refused",
+        f: || {
+            let mut tx_info = tx_paying_itself(Some(2));
+            match reveal_self_transfer_outputs(&mut tx_info) {
+                Err(AppSW::TechnicalProblem) => Ok(()),
+                _ => Err(()),
+            }
+        },
+    };
+
+    /// A transaction without outputs has nothing to reveal and needs no account.
+    #[test_case]
+    const SELF_TRANSFER_WITHOUT_OUTPUTS_NEEDS_NO_ACCOUNT: TestType = TestType {
+        modname: module_path!(),
+        name: "self_transfer_without_outputs_needs_no_account",
+        f: || {
+            let mut tx_info = TxInfo::default();
+            reveal_self_transfer_outputs(&mut tx_info).map_err(|_| ())
+        },
+    };
 }

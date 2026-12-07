@@ -2574,7 +2574,8 @@ def _assert_own_account_ironwood_refused(
 
 @pytest.mark.parametrize("name, vector", _OWN_ACCOUNT_TRANSFER_VECTORS.items(), ids=_OWN_ACCOUNT_TRANSFER_VECTORS.keys())
 def test_pczt_ironwood_own_account_transfer_signs(backend, scenario_navigator: NavigateWithScenario, name, vector):
-    """Every OVK policy draws the same screens for one address scope: amount, account and that address."""
+    """Every OVK policy draws the same screens for one address scope: amount, account, then the address for the
+    external scope only, since an internal address is never shown."""
     scope = name.split("_address")[0]
     client = ZcashCommandSender(backend)
     client.own_account_consent = own_account_consent(scenario_navigator)

@@ -22,6 +22,7 @@ use crate::{
 
 use alloc::{string::String, vec::Vec};
 use ledger_device_sdk::io::Comm;
+use ledger_device_sdk::log::error;
 use ledger_device_sdk::nbgl::{Field, NbglReview, nbgl_tag_value::TagValue};
 
 use crate::app_ui::unverified_address::{
@@ -234,10 +235,18 @@ pub fn ui_display_tx(
                 value: UNVERIFIED_ADDRESS_FIELD_VALUE,
             });
         }
-        my_fields.push(Field {
-            name: name_strs[idx].1.as_str(),
-            value: output.address.as_str(),
-        });
+        if output.address_kind == OutputAddressKind::Internal {
+            // Shown by its account alone: an output without one would have no destination.
+            if output.own_account.is_none() {
+                error!("Internal output without an account");
+                return Err(AppSW::TechnicalProblem);
+            }
+        } else {
+            my_fields.push(Field {
+                name: name_strs[idx].1.as_str(),
+                value: output.address.as_str(),
+            });
+        }
 
         if let (Some(label), Some(memo)) = (name_strs[idx].3.as_ref(), output.memo.as_ref()) {
             my_fields.push(Field {
