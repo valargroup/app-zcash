@@ -437,3 +437,74 @@ def test_pczt_ironwood_user_address_on_an_internal_own_account_output_is_refused
     assert client.own_account_prompts == [1]
     with pytest.raises(ExceptionRAPDU):
         client.pczt_sign_ironwood(action_index=0)
+
+
+def test_pczt_orchard_own_account_transfer_with_the_user_address_rejected_by_user(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    client = ZcashCommandSender(backend)
+    client.own_account_consent = own_account_consent(scenario_navigator)
+    action = own_account_orchard_action(ORCHARD_ACCOUNT_1_EXTERNAL_NO_OVK, extensions=ACCOUNT_AND_USER_ADDRESS)
+
+    with pytest.raises(ExceptionRAPDU) as error:
+        with _send_own_account_orchard(client, _own_account_orchard_bundle(action)):
+            _review_reject_up_to_the_choice(
+                scenario_navigator, "test_pczt_orchard_own_account_transfer_user_address_rejected"
+            )
+    assert error.value.status == Errors.SW_DENY
+
+    with pytest.raises(ExceptionRAPDU):
+        client.pczt_sign_orchard(action_index=0)
+
+
+def test_pczt_orchard_own_account_transfer_shows_the_empty_user_address(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    """An entered address made of the paid receiver alone is the Orchard-only unified address."""
+    client = ZcashCommandSender(backend)
+    client.own_account_consent = own_account_consent(scenario_navigator)
+    extensions = output_account_extension(1) + user_address_extension([])
+    action = own_account_orchard_action(ORCHARD_ACCOUNT_1_EXTERNAL_NO_OVK, extensions=extensions)
+
+    with _send_own_account_orchard(client, _own_account_orchard_bundle(action)):
+        _review_approve(scenario_navigator, "test_pczt_orchard_own_account_transfer_user_address_empty")
+
+    assert client.own_account_prompts == [1]
+    assert len(client.pczt_sign_orchard(action_index=0).data) == 64
+
+
+def test_pczt_ironwood_own_account_transfer_with_the_user_address_rejected_by_user(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    client = ZcashCommandSender(backend)
+    client.own_account_consent = own_account_consent(scenario_navigator)
+    action = own_account_ironwood_action(IRONWOOD_ACCOUNT_1_EXTERNAL_NO_OVK, extensions=ACCOUNT_AND_USER_ADDRESS)
+
+    with pytest.raises(ExceptionRAPDU) as error:
+        with _send_own_account_ironwood(client, _own_account_ironwood_bundle(action)):
+            _review_reject_up_to_the_choice(
+                scenario_navigator, "test_pczt_ironwood_own_account_transfer_user_address_rejected"
+            )
+    assert error.value.status == Errors.SW_DENY
+
+    with pytest.raises(ExceptionRAPDU):
+        client.pczt_sign_ironwood(action_index=0)
+
+
+def test_pczt_ironwood_own_account_transfer_shows_the_empty_user_address(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    client = ZcashCommandSender(backend)
+    client.own_account_consent = own_account_consent(scenario_navigator)
+    extensions = output_account_extension(1) + user_address_extension([])
+    action = own_account_ironwood_action(IRONWOOD_ACCOUNT_1_EXTERNAL_NO_OVK, extensions=extensions)
+
+    with _send_own_account_ironwood(client, _own_account_ironwood_bundle(action)):
+        _ironwood_review_approve(scenario_navigator, "test_pczt_ironwood_own_account_transfer_user_address_empty")
+
+    assert client.own_account_prompts == [1]
+    assert len(client.pczt_sign_ironwood(action_index=0).data) == 64
