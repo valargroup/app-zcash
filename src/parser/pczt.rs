@@ -875,8 +875,6 @@ pub struct PcztParser {
     /// PQ inputs declared, zero without the PQ input stage.
     pq_input_count: usize,
     pq_inputs: Vec<pq_input::PcztPqInput>,
-    /// ZIP 248's digest of every coin the PQ inputs spend, which each PQ signature commits to.
-    pq_spent_outputs_digest: [u8; 32],
     /// A bit per PQ input whose signature has started.
     pq_signed_inputs: u8,
     pq_output_count: usize,
@@ -935,7 +933,6 @@ impl PcztParser {
             pool_field_bytes: Vec::new(),
             pq_input_count: 0,
             pq_inputs: Vec::new(),
-            pq_spent_outputs_digest: [0; 32],
             pq_signed_inputs: 0,
             pq_output_count: 0,
             pq_output_parsed_count: 0,
