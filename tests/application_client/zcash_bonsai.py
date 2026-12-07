@@ -1,6 +1,6 @@
 """Host side of Bonsai key setup: rebuilds a key's top tree from the leaves the device sends.
 
-The hashes follow the ZPQ-SHA2-160 reference verifier (valargroup/bonsai `host/verify.py`). They
+The hashes follow the ZPQ-B2SB-160 reference verifier (valargroup/bonsai `host/verify.py`). They
 need only the public seed, so the host checks the device's public key without any secret.
 """
 
@@ -28,8 +28,8 @@ def address(layer: int, tree: int, kind: int, first: int = 0, second: int = 0, t
 
 
 def parent_hash(pk_seed: bytes):
-    """H: SHA-512 over the public seed padded to a block, an address and two child nodes."""
-    prefix = hashlib.sha512(pk_seed.ljust(128, b"\0"))
+    """H: BLAKE2s-256 over the public seed padded to a block, an address and two child nodes."""
+    prefix = hashlib.blake2s(pk_seed.ljust(64, b"\0"))
 
     def digest(adrs: bytes, data: bytes) -> bytes:
         state = prefix.copy()

@@ -1,22 +1,21 @@
-"""ZPQ-SHA2-160 verifier, copied from valargroup/bonsai `host/verify.py` at tag `zpq-sha2-160-v0.2.0`,
-the version Common verifies. Apache-2.0. Unchanged below this docstring."""
-
+"""ZPQ-B2SB-160 verifier, copied from `host/verify.py` of the published zpq-blake2-160 0.4.0-rc.1
+crate (valargroup/bonsai commit ee1a5e4), the version Common verifies. Apache-2.0. Reformatted
+by the repo's formatter, otherwise unchanged below this docstring."""
 import hashlib
 import struct
 
 NODE_BYTES = 20
 HEIGHTS = (16, 8, 8)  # Top first.
-MESSAGE_LABEL = b"ZPQ-SHA2-160/FORS/v1"
-DIGEST_LABEL = b"ZPQ-SHA2-160/DGST/v1"
-WOTS_LABEL = b"ZPQ-SHA2-160/WOTS/v1"
-WOTS_CHAINS = 53  # Base-8 digits of a 160-bit hash, after the required leading zero bit.
-WOTS_DIGIT_SUM = 232  # Required sum of those digits, which replaces a checksum.
+MESSAGE_LABEL = b"ZPQ-B2SB-160/FORS/v1"
+DIGEST_LABEL = b"ZPQ-B2SB-160/DGST/v1"
+WOTS_LABEL = b"ZPQ-B2SB-160/WOTS/v1"
+WOTS_CHAINS = 53        # Base-8 digits of a 160-bit hash, after the required leading zero bit.
+WOTS_DIGIT_SUM = 232    # Required sum of those digits, which replaces a checksum.
 WOTS_COUNTER_BYTES = 4
 WOTS_BYTES = WOTS_COUNTER_BYTES + WOTS_CHAINS * NODE_BYTES
 SIGNATURE_BYTES = 7812
 FORS_HEIGHT = 10
 FORS_TREES = 18
-
 
 def address(layer, tree, kind, first=0, second=0, third=0):
     return struct.pack(">BQBIII", layer, tree, kind, first, second, third)
@@ -35,13 +34,15 @@ def seeded_hash(seed_bytes, hash_function, block_size):
 
 
 def tree_hashes(seed_bytes):
-    return (seeded_hash(seed_bytes, hashlib.sha256, 64), seeded_hash(seed_bytes, hashlib.sha512, 128))
+    return (seeded_hash(seed_bytes, hashlib.blake2s, 64),
+            seeded_hash(seed_bytes, hashlib.blake2b, 128))
 
 
 def message_hash(randomizer, public_key, message):
     """D, after the first stage I. Each stage starts with its own label; only I takes the message."""
-    first_stage = hashlib.sha512(MESSAGE_LABEL + randomizer + public_key + message).digest()
-    return hashlib.sha512(DIGEST_LABEL + randomizer + public_key[:NODE_BYTES] + first_stage + bytes(4)).digest()
+    first_stage = hashlib.blake2b(MESSAGE_LABEL + randomizer + public_key + message).digest()
+    return hashlib.blake2b(DIGEST_LABEL + randomizer + public_key[:NODE_BYTES] + first_stage
+                          + bytes(4)).digest()
 
 
 def message_digest(randomizer, public_key, message):
@@ -59,7 +60,7 @@ def chain(hash256, layer, tree, leaf, chain_index, value, start, end):
 def wots_digits(pk_seed, layer, tree, leaf, node, counter):
     """Base-8 digits, most significant first, of the hash of a signed node and a counter."""
     data = WOTS_LABEL + pk_seed + address(layer, tree, 0, leaf) + node + counter
-    value = int.from_bytes(hashlib.sha256(data).digest()[:NODE_BYTES], "big")
+    value = int.from_bytes(hashlib.blake2s(data).digest()[:NODE_BYTES], "big")
     if value >> (3 * WOTS_CHAINS):
         return None
     return [(value >> (i * 3)) & 7 for i in reversed(range(WOTS_CHAINS))]
@@ -85,35 +86,37 @@ def verify(public_key, message, signature):
         shift = digest_bits - fors_height * (tree_number + 1)
         leaf_index = (digest >> shift) & ((1 << fors_height) - 1)
         absolute = (tree_number << fors_height) + leaf_index
-        value = hash256(address(0, fors_tree, 3, fors_leaf, 0, absolute), signature[at : at + NODE_BYTES])
+        value = hash256(address(0, fors_tree, 3, fors_leaf, 0, absolute), signature[at:at + NODE_BYTES])
         at += NODE_BYTES
         for height in range(1, fors_height + 1):
-            sibling = signature[at : at + NODE_BYTES]
+            sibling = signature[at:at + NODE_BYTES]
             at += NODE_BYTES
             pair = (sibling + value) if absolute & 1 else (value + sibling)
             absolute >>= 1
-            value = hash512(address(0, fors_tree, 3, fors_leaf, height, absolute), pair)
+            value = hash256(address(0, fors_tree, 3, fors_leaf, height, absolute), pair)
         roots.append(value)
     value = hash512(address(0, fors_tree, 4, fors_leaf), b"".join(roots))
 
     for layer, tree_height in enumerate(reversed(heights)):
         tree, leaf = divmod(index, 1 << tree_height)
-        counter = signature[at : at + WOTS_COUNTER_BYTES]
+        counter = signature[at:at + WOTS_COUNTER_BYTES]
         at += WOTS_COUNTER_BYTES
         digits = wots_digits(pk_seed, layer, tree, leaf, value, counter)
         if digits is None or sum(digits) != WOTS_DIGIT_SUM:
             return False
         endpoints = []
         for chain_index, digit in enumerate(digits):
-            element = signature[at : at + NODE_BYTES]
+            element = signature[at:at + NODE_BYTES]
             at += NODE_BYTES
-            endpoints.append(chain(hash256, layer, tree, leaf, chain_index, element, digit, 7))
+            endpoints.append(
+                chain(hash256, layer, tree, leaf, chain_index, element, digit, 7)
+            )
         value = hash512(address(layer, tree, 1, leaf), b"".join(endpoints))
         for height in range(1, tree_height + 1):
-            sibling = signature[at : at + NODE_BYTES]
+            sibling = signature[at:at + NODE_BYTES]
             at += NODE_BYTES
             pair = (sibling + value) if leaf & 1 else (value + sibling)
             leaf >>= 1
-            value = hash512(address(layer, tree, 2, 0, height, leaf), pair)
+            value = hash256(address(layer, tree, 2, 0, height, leaf), pair)
         index = tree
     return value == root and at == len(signature)

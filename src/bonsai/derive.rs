@@ -1,42 +1,34 @@
 //! Bonsai keys from the device seed, as the software wallet derives them, and the tag that lets the
 //! device trust a key's public key later without setting the key up again.
 //!
-//! The software path is the registered ZIP 32 key `m_ctx / 0xffff' / coin_type' / account'`, then
-//! the full-width cryptovalue of child `index'` with tag `[1, 1, 0, network]`, whose first 60 bytes
-//! are the key's three seeds. The app never sees the seed, so the OS derives the account key and the
-//! app takes the last step.
-use super::lean;
+//! The software path is the registered ZIP 32 key `m_ctx / 0xfffe' / coin_type' / account'`, then
+//! the full-width cryptovalue of child `index'` with tag `[1, 0]`, whose first 60 bytes are the
+//! key's 40-byte secret and its public seed. The app never sees the seed, so the OS derives the
+//! account key and the app takes the last step.
+use super::blake2::Blake2b;
 use super::scheme::{Key, KeySetup, N, Node};
 use crate::AppSW;
-use crate::consts::{ZCASH_BIP44_COIN_TYPE, ZCASH_NETWORK};
+use crate::consts::ZCASH_BIP44_COIN_TYPE;
 use ledger_device_sdk::ecc::HDKeyDeriveMode;
 use ledger_device_sdk::sys::{CX_CURVE_SECP256K1, CX_OK, sys_hdkey_derive};
-use zcash_protocol::consensus::NetworkType;
 use zeroize::{Zeroize, Zeroizing};
 
 /// The wallet's context string and ZIP number, both still provisional there. A build for release
-/// must carry the final values, or every key changes under the funds it holds.
-const CONTEXT: &[u8] = b"Zakura PQ transparent keys PROVISIONAL";
-const ZIP_NUMBER: u32 = 0xffff;
+/// must carry the final values, or every key changes under the funds it holds. The wallet moved
+/// from ZIP number 0xffff when Bonsai moved to BLAKE2, so no public seed of the SHA-2 keys is
+/// reused.
+const CONTEXT: &[u8] = b"Zcash PQ transparent keys";
+const ZIP_NUMBER: u32 = 0xfffe;
 const HARDENED: u32 = 0x8000_0000;
-/// Path tag of a regular Bonsai key: derivation version 1, scheme 1 (Bonsai), profile 0
-/// (regular), then the network, which separates Testnet from Regtest under coin type 1.
-const KEY_TAG: &[u8] = &[
-    1,
-    1,
-    0,
-    match ZCASH_NETWORK {
-        NetworkType::Main => 0,
-        NetworkType::Test => 1,
-        NetworkType::Regtest => 2,
-    },
-];
+/// Path tag of a regular Bonsai key: scheme 1 (Bonsai), then mode 0 (regular). The network enters
+/// only through the coin type, so Testnet and Regtest share keys, as they do in the wallet.
+const KEY_TAG: &[u8] = &[1, 0];
 /// Path tag of the account's tag key. Only this app uses it, at child 0', and the different
 /// path tag keeps it apart from key 0.
 const TAG_KEY_TAG: &[u8] = b"Ledger Bonsai key tag";
 /// Keys the software wallet refuses, so the device does too.
 const MAX_INDEX: u32 = HARDENED - 2;
-const TAG_LABEL: &[u8] = b"Zakura Ledger Bonsai key tag v1";
+const TAG_LABEL: &[u8] = b"Zakura Ledger Bonsai key tag v2";
 pub const TAG_BYTES: usize = 32;
 
 /// ZIP 32's registered TLV for the OS: the context string, then one empty path tag that the OS
@@ -44,7 +36,7 @@ pub const TAG_BYTES: usize = 32;
 const fn context_tlv() -> [u8; CONTEXT.len() + 4] {
     let mut tlv = [0; CONTEXT.len() + 4];
     tlv[0] = 0x16;
-    tlv[1] = CONTEXT.len() as u8; // 38 bytes, so it fits.
+    tlv[1] = CONTEXT.len() as u8; // 25 bytes, so it fits.
     let mut i = 0;
     while i < CONTEXT.len() {
         tlv[2 + i] = CONTEXT[i];
@@ -54,7 +46,7 @@ const fn context_tlv() -> [u8; CONTEXT.len() + 4] {
     tlv
 }
 
-/// The registered key `m_ctx / 0xffff' / coin_type' / account'`: its secret, then its chain code.
+/// The registered key `m_ctx / 0xfffe' / coin_type' / account'`: its secret, then its chain code.
 fn account_key(account: u32) -> Result<Zeroizing<[u8; 64]>, AppSW> {
     if account >= HARDENED {
         return Err(AppSW::IncorrectData);
@@ -101,18 +93,21 @@ fn cryptovalue(account: &[u8; 64], child: u32, tag: &[u8]) -> Result<Zeroizing<[
     .map_err(crate::zip32::map_ledger_crypto_error)
 }
 
-/// The three ZIP 32 seeds of the account's regular Bonsai key `index`, passed to `f`.
+/// The 40-byte secret and the public seed of the account's regular Bonsai key `index`, passed to
+/// `f`.
 fn with_seeds<T>(
     account: u32,
     index: u32,
-    f: impl FnOnce(&Node, &Node, &Node) -> T,
+    f: impl FnOnce(&[u8; 2 * N], &Node) -> T,
 ) -> Result<T, AppSW> {
     if index > MAX_INDEX {
         return Err(AppSW::IncorrectData);
     }
     let material = cryptovalue(&*account_key(account)?, index, KEY_TAG)?;
-    let seed = |i: usize| -> &Node { material[i * N..(i + 1) * N].try_into().unwrap() };
-    Ok(f(seed(0), seed(1), seed(2)))
+    Ok(f(
+        material[..2 * N].try_into().unwrap(),
+        material[2 * N..3 * N].try_into().unwrap(),
+    ))
 }
 
 /// Starts the setup of the account's regular Bonsai key `index`.
@@ -125,8 +120,8 @@ pub fn key_setup(account: u32, index: u32) -> Result<KeySetup, AppSW> {
 /// public seed is not this key's.
 pub fn signing_key(account: u32, index: u32, public_key: &[u8; 2 * N]) -> Result<Key, AppSW> {
     let (pk_seed, root) = public_key.split_at(N);
-    let key = with_seeds(account, index, |sk_seed, sk_prf, pk_seed| {
-        Key::with_root(sk_seed, sk_prf, pk_seed, root.try_into().unwrap())
+    let key = with_seeds(account, index, |secret, pk_seed| {
+        Key::with_root(secret, pk_seed, root.try_into().unwrap())
     })?;
     if key.pk_seed()[..] != *pk_seed {
         return Err(AppSW::IncorrectData);
@@ -152,7 +147,7 @@ pub fn check_tag(
     Ok(())
 }
 
-/// The tag over key `index` of `account` and its public key: HMAC-SHA-512 under the account's tag
+/// The tag over key `index` of `account` and its public key: BLAKE2b-512 keyed by the account's tag
 /// key, truncated. Only a device holding this seed can make it, so a later command that carries
 /// the public key and its tag shows the device set that key up.
 pub fn tag_of(
@@ -161,15 +156,16 @@ pub fn tag_of(
     public_key: &[u8; 2 * N],
 ) -> Result<[u8; TAG_BYTES], AppSW> {
     let tag_key = cryptovalue(&*account_key(account)?, 0, TAG_KEY_TAG)?;
-    let mut mac = lean::hmac_sha512(
-        &tag_key[..32],
-        &[
-            TAG_LABEL,
-            &account.to_be_bytes(),
-            &index.to_be_bytes(),
-            public_key,
-        ],
-    );
+    let mut mac = Blake2b::keyed(&tag_key[..32]);
+    for part in [
+        TAG_LABEL,
+        &account.to_be_bytes(),
+        &index.to_be_bytes(),
+        public_key,
+    ] {
+        mac.update(part);
+    }
+    let mut mac = mac.finalize();
     let tag = mac[..TAG_BYTES].try_into().unwrap();
     mac.zeroize();
     Ok(tag)

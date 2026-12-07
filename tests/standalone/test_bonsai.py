@@ -10,10 +10,10 @@ from ragger.navigator import NavigateWithScenario
 from ragger.navigator.navigation_scenario import NavigationScenarioData, UseCase
 
 # The Speculos seed's mainnet Bonsai keys, from the wallet's derivation (`tests/testnet-vectors 133`).
-BONSAI_PUBLIC_KEY_0_0 = bytes.fromhex("3cb9d3e3e8bc749486957b194c794c3a1bd08608fce5ff5a6d0f472fec357aa581cb010d791507b6")
-BONSAI_PUBLIC_KEY_1_0 = bytes.fromhex("5c638322951266f8920a3c0c923b341fc2685e8090201774ff7721d9443cbf951825d7681625ffc5")
+BONSAI_PUBLIC_KEY_0_0 = bytes.fromhex("20d1b9c3c2efd4270c5df6ae24678ee254d287ca879768499e79c18ecad94e923ec989d6d9e3c92d")
+BONSAI_PUBLIC_KEY_1_0 = bytes.fromhex("494a20ecc646e9c0f4cfb9985605c2ef393afdf64642b1f3703877efda34c56a08343605c2623d28")
 # From tests/sighash-vectors: spends a 1,000,000 coin of key (0, 0), paying all but 10,000 to `42` x 20.
-_NU8_V7_MAINNET_PQ_SPEND_SIGHASH = bytes.fromhex("057964313d68e439e50efd8e37fdf4282b8cf7d051e1efcb4a56d16f12e63a54")
+_NU8_V7_MAINNET_PQ_SPEND_SIGHASH = bytes.fromhex("edd628c11950aae985f489a4dbf4a7d328ca0bafddce6443406a066aff98de6b")
 V7_GLOBAL = PcztGlobal(tx_version=7, version_group_id=0x8787A320, consensus_branch_id=0x42E13092)
 PQ_COIN_VALUE = 1_000_000
 FEE = 10_000

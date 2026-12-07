@@ -17,9 +17,9 @@ transparent = { package = "zcash_transparent", version = "=0.11.0-pre.2", featur
 pbkdf2 = { version = "0.12", features = ["hmac"] }
 sha2 = "0.10"
 hex = "0.4"
-zpq-sha2-160 = { version = "=0.2.0", default-features = false, features = ["sign"] }
+zpq-blake2-160 = { version = "=0.4.0-rc.1", default-features = false, features = ["sign"] }
 # The wallet's own Bonsai key derivation, so the device is checked against the wallet itself.
-zakura-pq-keys = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "e5f9d1d45e0286f32bbf50a5e96779880972de32" }
-zakura_protocol = { package = "zakura-protocol", git = "https://github.com/zakura-core/common.git", rev = "ae5f68ebefe38b8f7381b55741a487f0827295d6" }
+zakura-pq-keys = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "3a4f48cc5d30193669de11c62212cdfa999363c7" }
+zakura_protocol = { package = "zakura-protocol", version = "=7.0.0-alpha.5" }
 zip32_02 = { package = "zip32", version = "0.2" }
 secrecy = "0.8"

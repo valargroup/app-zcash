@@ -26,7 +26,7 @@ from .regtest_vectors import (
 
 REGTEST_CONTEXT = b"ZCASH/PQ/OUT/regtest\x00\x01"
 # Computed by tests/sighash-vectors: the testnet PQ spend, spending a coin of the Regtest key (0, 0).
-_NU8_V7_REGTEST_PQ_SPEND_SIGHASH = bytes.fromhex("432dbbac90cf8e8a0a39f356458d04c63890cfeecd49634c99eedcdd0cda83a0")
+_NU8_V7_REGTEST_PQ_SPEND_SIGHASH = bytes.fromhex("a9977263de5aff586b5ae11bab87029cbcf6019051bb4ed254e4308328341b65")
 
 
 def test_get_ufvk_regtest(backend, scenario_navigator: NavigateWithScenario):

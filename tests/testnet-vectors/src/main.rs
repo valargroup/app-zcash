@@ -8,7 +8,7 @@
 //! the device cannot relate an anchor to a note.
 //!
 //! It also prints the Bonsai keys the device must set up, from the wallet's own
-//! `zakura_pq_keys::derive_pq_key_material`, split into the regular key's three seeds.
+//! `zakura_pq_keys::derive_pq_key_material`, split into the regular key's secret and public seed.
 
 use orchard::keys::{FullViewingKey, Scope, SpendValidatingKey, SpendingKey};
 use orchard::note::{ExtractedNoteCommitment, Note, NoteVersion, RandomSeed, Rho};
@@ -20,7 +20,7 @@ use zcash_address::unified::{Address, Encoding, Fvk, Receiver, Revision, Ufvk, U
 use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType, TEST_NETWORK};
 use zakura_pq_keys::{PqKeyIndex, PqKeyOrigin, PqKeyPolicy, derive_pq_key_material};
 use zip32::AccountId;
-use zpq_sha2_160::{KeyMode, SigningKey};
+use zpq_blake2_160::{KeyMode, SigningKey};
 
 const SPECULOS_DEFAULT_MNEMONIC: &str = "glory promote mansion idle axis finger extra february uncover one trip \
      resource lawn turtle enact monster seven myth punch hobby comfort wild raise skin";
@@ -54,8 +54,12 @@ fn bonsai_public_key(seed: &[u8], network: NetworkType, account: u32, index: u32
     let material = derive_pq_key_material(&secrecy::SecretVec::new(seed.to_vec()), &origin)
         .expect("the wallet derives the key");
     let material = material.expose_secret();
-    let part = |i: usize| material[i * 20..(i + 1) * 20].try_into().unwrap();
-    SigningKey::from_seeds(KeyMode::Regular, part(0), part(1), part(2)).public_key()
+    SigningKey::from_seed(
+        KeyMode::Regular,
+        material[..40].try_into().unwrap(),
+        material[40..60].try_into().unwrap(),
+    )
+    .public_key()
 }
 
 fn py_bytes(name: &str, bytes: &[u8]) {

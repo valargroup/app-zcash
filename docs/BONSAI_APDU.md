@@ -13,13 +13,13 @@ command says otherwise. Any other `P1` or `P2` returns `WrongP1P2` (`0x6B00`).
 ## Key derivation
 
 The device derives regular key `index` of `account` the way the software wallet
-does: the registered ZIP 32 key `m_ctx / 0xffff' / coin_type' / account'`
-under the context string `Zakura PQ transparent keys PROVISIONAL`, then the
-full-width cryptovalue of child `index'` with path tag
-`[1, 1, 0, network]`: derivation version 1, scheme 1 (Bonsai), profile 0
-(regular), then network `0` on mainnet (coin type 133) or `1` on testnet (coin
-type 1). Its first 60 bytes are the key's secret seed, PRF seed and public seed,
-20 bytes each.
+does: the registered ZIP 32 key `m_ctx / 0xfffe' / coin_type' / account'`
+under the context string `Zcash PQ transparent keys`, then the full-width
+cryptovalue of child `index'` with path tag `[1, 0]`: scheme 1 (Bonsai), then
+mode 0 (regular). The network enters only through the coin type, 133 on mainnet
+and 1 otherwise, so testnet and regtest builds derive the same keys. The first
+60 bytes are the key's 40-byte secret and its 20-byte public seed, the inputs of
+ZPQ-B2SB-160 (`zpq-blake2-160` 0.4.0-rc.1) key generation.
 
 `account` must be below `2^31` and `index` below `2^31 - 1`. Others return
 `IncorrectData` (`0x6A80`).
@@ -64,8 +64,8 @@ command that fails.
     lowest first, 20 bytes each;
   - the key's tag, 32 bytes.
 
-The tag is HMAC-SHA-512 under a key only this seed derives, over
-`"Zakura Ledger Bonsai key tag v1"`, `account u32`, `index u32` (both
+The tag is BLAKE2b-512 keyed by a key only this seed derives, over
+`"Zakura Ledger Bonsai key tag v2"`, `account u32`, `index u32` (both
 big-endian) and the public key, truncated to 32 bytes. The tag key is the
 cryptovalue of child `0'` with path tag `"Ledger Bonsai key tag"` under the same
 account key. The wallet stores the tag with the key. A later command that
