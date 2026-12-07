@@ -559,5 +559,6 @@ fee is the transparent inputs less every legacy and PQ output.
 
 `PCZT_SIGN_TRANSPARENT` signs a V7 input with the ZIP 248 variant 0 digest: the transaction id
 (header, value pool deltas, and the transparent bundle's effects including the PQ outputs), the
-amounts and scripts of every transparent input, the transparent bundle id, then the input's outpoint,
-amount, script, sequence and two-byte index. Variant 0 allows `SIGHASH_ALL` only.
+amounts and scripts of every transparent input, the digest of the PQ coins spent (S.4b, over no
+coins here), the transparent bundle id, then the input's outpoint, amount, script, sequence and
+two-byte index. Variant 0 allows `SIGHASH_ALL` only.

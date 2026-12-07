@@ -1087,7 +1087,7 @@ _NU6_3_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex("fa9992a4f6d6e0f05967b48fc4d97a9
 _NU7_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("171b5d729963183df435f2c7aed7a5d02ac35c9944c511eecd3f581e4f5062f8")
 _NU6_3_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("a212a2e77ea2980f85a57ac2c820284349f1f39a602ad8170321c2be2ccab86a")
 # The `transparent_only` fixture as v7 under NU8, also paying `_V7_PQ_OUTPUT`.
-_NU8_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex("8b494baa7db78e296593da294f14878a556e957fb737efe097ad882c6c865884")
+_NU8_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex("68230e5c89acf4862d30c4c0414e398eb5da5254ea28a042967738e875d5740f")
 
 
 def _ecdsa_signature_is_valid(public_key: bytes, signature: bytes, digest: bytes) -> bool:
