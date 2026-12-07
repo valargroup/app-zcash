@@ -970,7 +970,7 @@ def test_pczt_nu8_transparent_only_signs(
 
 
 _V7_TX_VERSION = 7
-_V7_VERSION_GROUP_ID = 0xFFFFFFF7
+_V7_VERSION_GROUP_ID = 0x8787A320
 # The commitment of the `pq_only` case of Common's PQ address vectors; the v7 vector pays 500 to it.
 _V7_PQ_OUTPUT = PcztPqOutput(value=500, commitment=bytes(range(0x20, 0x40)))
 
@@ -1087,7 +1087,7 @@ _NU6_3_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex("fa9992a4f6d6e0f05967b48fc4d97a9
 _NU7_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("171b5d729963183df435f2c7aed7a5d02ac35c9944c511eecd3f581e4f5062f8")
 _NU6_3_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("a212a2e77ea2980f85a57ac2c820284349f1f39a602ad8170321c2be2ccab86a")
 # The `transparent_only` fixture as v7 under NU8, also paying `_V7_PQ_OUTPUT`.
-_NU8_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex("ff21141901a731d2deb28ce676fb52558ef4d920caeaf12d81d92fe4837eb88a")
+_NU8_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex("8b494baa7db78e296593da294f14878a556e957fb737efe097ad882c6c865884")
 
 
 def _ecdsa_signature_is_valid(public_key: bytes, signature: bytes, digest: bytes) -> bool:
