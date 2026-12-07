@@ -55,19 +55,20 @@ jobs:
 
       - name: Cargo test (ledger_zcash_crypto)
         # These are SDK `TestType` cases executed by `sdk_test_runner` under Speculos, so they
-        # need a device target rather than the host; the runner comes from .cargo/config.toml.
+        # need a device target rather than the host; `cargo ledger test` builds on the device's
+        # built-in triple and runs the binary under Speculos.
         # Release: unoptimised, the test binary with its software references does not fit in flash.
-        run: cargo test --release --locked -p ledger_zcash_crypto --features unit_test --target apex_p
+        run: cargo ledger test apex_p -- --release --locked -p ledger_zcash_crypto --features unit_test
 
       - name: Cargo test (zcash)
         # Same harness on the application crate. A crash in a case under test takes the whole
         # Speculos run down rather than failing one case, so this step is also what catches a
         # memory fault reached from parsing.
-        run: cargo test --locked -p zcash --features unit_test --target apex_p
+        run: cargo ledger test apex_p -- --locked -p zcash --features unit_test
 
       - name: Cargo test (zcash, testnet variant)
         # Network constants differ in this build.
-        run: cargo test --locked -p zcash --features unit_test,variant_testnet --target apex_p
+        run: cargo ledger test apex_p -- --locked -p zcash --features unit_test,variant_testnet
 
       - name: I/O boundary regressions
         run: python3 tests/io-regression/run.py
@@ -86,14 +87,8 @@ jobs:
 
       - name: Build and run the vectors under Speculos
         # Outside the workspace so its SDK unit-test feature cannot unify into the app build.
-        # ELF path from cargo's JSON: a glob would also match the `-rodata-reloc` sibling.
+        # `cargo ledger test` builds on Flex's built-in triple and runs the binary under Speculos.
+        working-directory: tests/key-reuse
         run: |
           export LEDGER_SDK_PATH="$FLEX_SDK"
-          elf=$(cargo test --manifest-path tests/key-reuse/Cargo.toml --lib --no-run --release --target flex --locked --message-format=json \
-            | python3 -c 'import sys, json
-          for line in sys.stdin:
-              msg = json.loads(line)
-              if msg.get("executable"):
-                  print(msg["executable"])')
-          test -n "$elf"
-          speculos --model flex --display headless "$elf"
+          cargo ledger test flex -- --lib --release --locked
