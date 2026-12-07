@@ -23,9 +23,9 @@ TESTNET_CONTEXT = b"ZCASH/PQ/OUT/test\x00\x01"
 
 # Computed by tests/sighash-vectors: a v7 transaction spending a coin of Bonsai key (0, 0) and, in
 # the mixed one, a coin of the legacy key `LEGACY_PATH`, paying all but the 10,000 fee to `42` x 20.
-_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex("57c77ae7a4183bb9a4457bd8dfa3a2d93d99ba50bcf6da4ec0897a6da6565cd3")
-_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex("936b05f1f5c7dff6abf71af5ade3b69bf0a9527c855e412c9c8db4618af85f0c")
-_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex("3ce8eb937f0ccdd9235a5fb53b1039d209f4a54ffb2c5017dba317a881a74b3c")
+_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex("8969a445c29b62d93371000a4a94217ddcb02811be580ca1957b875ca0893ef7")
+_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex("b447d4b8de7e0cebb4bbd6ecf4f1d7b1e904daa9147c834b02feff00f019dbf0")
+_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex("6aaeb683c94b9cd2d0f7e71518322b887c87c9a803e6cdae175ad62169748e6a")
 LEGACY_PATH = "m/44'/1'/0'/0/2"
 LEGACY_KEY_HASH = bytes.fromhex("26c680ec6ac9c0ed760177f92096f1c5571b72ef")
 LEGACY_VALUE = 81_630_485

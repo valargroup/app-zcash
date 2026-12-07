@@ -358,6 +358,6 @@ fn main() {
     let legacy_script = script(&format!("76a914{TESTNET_INPUT_KEY_HASH}88ac"));
     println!(
         "_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex(\"{}\")",
-        hex::encode(first_input_sighash(&mixed, &legacy_script, LEGACY_VALUE, &[pq_coin()]))
+        hex::encode(first_input_sighash(&mixed, &legacy_script, LEGACY_VALUE, &[pq_coin(TESTNET_BONSAI_PUBLIC_KEY_0_0)]))
     );
 }
