@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.11.3
+
+- Show a transaction that pays only its own account by account, `Account index <n + 1>`, instead of
+  by the internal address its change pays, which wallets never show their user. This applies to
+  PCZT and legacy transactions alike
+- Show an output declared for another account of the seed (output extension tag `0x01`) without
+  its address when it pays that account's internal address
+- Accept output extension tags `0x01` and `0x02` together, so that a transfer to another account of
+  the seed shows the unified address the user entered rather than its Orchard-only form. Tag `0x02`
+  on an output that pays an internal address is refused
+
 ## 3.11.2
 
 - Build with the built-in Rust targets (`thumbv6m-none-eabi` for Nano X, `thumbv8m.main-none-eabi`
