@@ -13,7 +13,7 @@ from ragger.navigator.navigation_scenario import NavigationScenarioData, UseCase
 BONSAI_PUBLIC_KEY_0_0 = bytes.fromhex("20d1b9c3c2efd4270c5df6ae24678ee254d287ca879768499e79c18ecad94e923ec989d6d9e3c92d")
 BONSAI_PUBLIC_KEY_1_0 = bytes.fromhex("494a20ecc646e9c0f4cfb9985605c2ef393afdf64642b1f3703877efda34c56a08343605c2623d28")
 # From tests/sighash-vectors: spends a 1,000,000 coin of key (0, 0), paying all but 10,000 to `42` x 20.
-_NU8_V7_MAINNET_PQ_SPEND_SIGHASH = bytes.fromhex("edd628c11950aae985f489a4dbf4a7d328ca0bafddce6443406a066aff98de6b")
+_NU8_V7_MAINNET_PQ_SPEND_SIGHASH = bytes.fromhex("1b7032d01c3ede1f84203f55f56b10e94e401a46180461de31a9c58267c281fa")
 V7_GLOBAL = PcztGlobal(tx_version=7, version_group_id=0x8787A320, consensus_branch_id=0x42E13092)
 PQ_COIN_VALUE = 1_000_000
 FEE = 10_000

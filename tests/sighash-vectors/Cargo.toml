@@ -9,11 +9,11 @@ publish = false
 [workspace]
 
 [dependencies]
-zcash_primitives = { package = "zakura-primitives", git = "https://github.com/zakura-core/common.git", rev = "93ac1cef9a1947e627eabb0785a333cd161ac1ac", default-features = false, features = ["std"] }
-zcash_protocol = { package = "zakura-protocol", git = "https://github.com/zakura-core/common.git", rev = "93ac1cef9a1947e627eabb0785a333cd161ac1ac" }
-transparent = { package = "zakura-transparent", git = "https://github.com/zakura-core/common.git", rev = "93ac1cef9a1947e627eabb0785a333cd161ac1ac" }
-sapling = { package = "zakura-sapling-crypto", git = "https://github.com/zakura-core/common.git", rev = "93ac1cef9a1947e627eabb0785a333cd161ac1ac", default-features = false }
-orchard = { package = "zakura-orchard", git = "https://github.com/zakura-core/common.git", rev = "93ac1cef9a1947e627eabb0785a333cd161ac1ac" }
+zcash_primitives = { package = "zakura-primitives", git = "https://github.com/zakura-core/common.git", rev = "04f55d950bd9938977d5710a9bdca74bf48735d3", default-features = false, features = ["std"] }
+zcash_protocol = { package = "zakura-protocol", git = "https://github.com/zakura-core/common.git", rev = "04f55d950bd9938977d5710a9bdca74bf48735d3" }
+transparent = { package = "zakura-transparent", git = "https://github.com/zakura-core/common.git", rev = "04f55d950bd9938977d5710a9bdca74bf48735d3" }
+sapling = { package = "zakura-sapling-crypto", git = "https://github.com/zakura-core/common.git", rev = "04f55d950bd9938977d5710a9bdca74bf48735d3", default-features = false }
+orchard = { package = "zakura-orchard", git = "https://github.com/zakura-core/common.git", rev = "04f55d950bd9938977d5710a9bdca74bf48735d3" }
 nonempty = "0.11"
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }
