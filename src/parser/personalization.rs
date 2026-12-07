@@ -74,3 +74,5 @@ pub const ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdPqTrnspHash"
 pub const ZCASH_VALUE_POOL_DELTAS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdVPDeltaHash";
 pub const ZCASH_EFFECTS_BUNDLES_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdEffBnd_Hash";
 pub const ZCASH_SIGHASH_V7_PERSONALIZATION: &[u8; 16] = b"ZcashSigHash_v7_";
+// ZIP 248's digest of the coins a v7 transaction's PQ inputs spend, S.4b of every signature digest.
+pub const ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxPqSpentOutHsh";
