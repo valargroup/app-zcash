@@ -1,5 +1,7 @@
 use super::*;
-use crate::parser::compute::compute_v7_transparent_signature_digest;
+use crate::parser::compute::{
+    compute_v7_pq_spent_outputs_digest, compute_v7_transparent_signature_digest,
+};
 use crate::utils::base58_address::{OutputScriptHash, output_script_hash};
 
 #[derive(Debug, Clone, Copy)]
@@ -535,8 +537,11 @@ impl PcztParser {
             .ok_or_else(|| ParserError::from_str("Bad PCZT transparent input index"))?;
 
         if tx_info.is_v7 {
+            // This version spends no PQ coins, so S.4b hashes none.
+            let pq_spent_outputs_digest = compute_v7_pq_spent_outputs_digest([])?;
             compute_v7_transparent_signature_digest(
                 tx_info,
+                &pq_spent_outputs_digest,
                 &input.prevout,
                 &input.amount,
                 &input.script_pubkey,
