@@ -4,17 +4,15 @@
 //! Each input names its key and carries the key's public key with the tag the device returned when
 //! it set the key up. A good tag shows this device made that public key, so the device trusts its
 //! root without repeating the setup. The spent coin must commit to that key's script, so every PQ
-//! input the device accepts is one of its own coins. The coin's value enters the fee, and each PQ
-//! signature commits to every spent coin, so a host that lies about one only gets signatures the
-//! network refuses.
+//! input the device accepts is one of its own coins. The coin's value enters the fee, and every v7
+//! signature, legacy or PQ, commits to every spent coin through S.4b, so a host that lies about one
+//! only gets signatures the network refuses.
 
 use super::*;
 use crate::bonsai::{self, TAG_BYTES};
 use crate::consts::MAX_PCZT_PQ_INPUTS_NUMBER;
-use crate::parser::compute::compute_v7_pq_signature_digest;
-use crate::parser::personalization::{
-    ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION, ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION,
-};
+use crate::parser::compute::{compute_v7_pq_signature_digest, compute_v7_pq_spent_outputs_digest};
+use crate::parser::personalization::ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION;
 use ledger_device_sdk::hash::sha2::Sha2_256;
 
 use super::pq::{PQ_FORMAT_0, PQ_OUTPUT_SIZE, PQ_SCHEME_BONSAI};
@@ -173,15 +171,14 @@ impl PcztParser {
         self.pq_inputs.push(input);
 
         if self.pq_inputs.len() == self.pq_input_count {
-            let mut spent = Blake2b_256::default();
-            ok!(spent.init_with_perso(ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION));
-            for input in &self.pq_inputs {
-                ok!(spent.update(&input.coin));
-            }
-            ok!(spent.finalize(&mut self.pq_spent_outputs_digest));
             self.state = PcztParserState::PqInputsDone;
         }
         Ok(())
+    }
+
+    /// S.4b of this transaction's v7 signature digests, over the coins its PQ inputs spend.
+    pub(super) fn pq_spent_outputs_digest(&self) -> Result<[u8; 32], ParserError> {
+        compute_v7_pq_spent_outputs_digest(self.pq_inputs.iter().map(|input| &input.coin[..]))
     }
 
     /// Records that PQ input `index`'s signature has started.
@@ -206,9 +203,12 @@ impl PcztParser {
             return Err(AppSW::BadState);
         }
         let input = self.pq_inputs.get(index).ok_or(AppSW::IncorrectData)?;
+        let pq_spent_outputs_digest = self
+            .pq_spent_outputs_digest()
+            .map_err(|_| AppSW::TechnicalProblem)?;
         let digest = compute_v7_pq_signature_digest(
             tx_info,
-            &self.pq_spent_outputs_digest,
+            &pq_spent_outputs_digest,
             &input.prevout,
             &input.coin,
             input.sequence,

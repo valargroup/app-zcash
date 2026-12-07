@@ -18,14 +18,14 @@ from ragger.navigator import NavigateWithScenario
 
 from .helpers import p2pkh_script, review_approve
 
-V7_GLOBAL = PcztGlobal(tx_version=7, version_group_id=0xFFFFFFF7, consensus_branch_id=0x42E13092, coin_type=1)
+V7_GLOBAL = PcztGlobal(tx_version=7, version_group_id=0x8787A320, consensus_branch_id=0x42E13092, coin_type=1)
 TESTNET_CONTEXT = b"ZCASH/PQ/OUT/test\x00\x01"
 
 # Computed by tests/sighash-vectors: a v7 transaction spending a coin of Bonsai key (0, 0) and, in
 # the mixed one, a coin of the legacy key `LEGACY_PATH`, paying all but the 10,000 fee to `42` x 20.
-_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex("a43856ab0dc92786c3566e174fd0cabb5d6632d5b871a405404d845eebb1f092")
-_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex("8eb1f994e5aa5de4c72d27d1f923db14f8d3d7ef803ff05c35004ac702896fcc")
-_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex("895f49aea7884541acbf945f1da4b835e0df46134dd6d392e0cd36c63ff8d47d")
+_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex("57c77ae7a4183bb9a4457bd8dfa3a2d93d99ba50bcf6da4ec0897a6da6565cd3")
+_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex("936b05f1f5c7dff6abf71af5ade3b69bf0a9527c855e412c9c8db4618af85f0c")
+_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex("3ce8eb937f0ccdd9235a5fb53b1039d209f4a54ffb2c5017dba317a881a74b3c")
 LEGACY_PATH = "m/44'/1'/0'/0/2"
 LEGACY_KEY_HASH = bytes.fromhex("26c680ec6ac9c0ed760177f92096f1c5571b72ef")
 LEGACY_VALUE = 81_630_485

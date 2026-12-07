@@ -879,9 +879,6 @@ pub struct PcztParser {
     pq_input_count: usize,
     #[cfg(feature = "variant_testnet")]
     pq_inputs: Vec<pq_input::PcztPqInput>,
-    /// ZIP 248's digest of every coin the PQ inputs spend, which each PQ signature commits to.
-    #[cfg(feature = "variant_testnet")]
-    pq_spent_outputs_digest: [u8; 32],
     /// A bit per PQ input whose signature has started.
     #[cfg(feature = "variant_testnet")]
     pq_signed_inputs: u8,
@@ -942,8 +939,6 @@ impl PcztParser {
             pq_input_count: 0,
             #[cfg(feature = "variant_testnet")]
             pq_inputs: Vec::new(),
-            #[cfg(feature = "variant_testnet")]
-            pq_spent_outputs_digest: [0; 32],
             #[cfg(feature = "variant_testnet")]
             pq_signed_inputs: 0,
             pq_output_count: 0,

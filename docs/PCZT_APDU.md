@@ -560,9 +560,9 @@ output.
 
 `PCZT_SIGN_TRANSPARENT` signs a V7 input with the ZIP 248 variant 0 digest: the transaction id
 (header, value pool deltas, and the transparent bundle's effects including the PQ outputs), the
-amounts and scripts of every transparent input, the digest of the PQ coins spent (S.4b, over no
-coins here), the transparent bundle id, then the input's outpoint, amount, script, sequence and
-two-byte index. Variant 0 allows `SIGHASH_ALL` only.
+amounts and scripts of every legacy transparent input, the digest of the coins the PQ inputs spend
+(S.4b, over no coins without PQ inputs), the transparent bundle id, then the input's outpoint,
+amount, script, sequence and two-byte index. Variant 0 allows `SIGHASH_ALL` only.
 
 ## PCZT_PQ_INPUT
 
@@ -583,12 +583,14 @@ Inputs follow the count in the same packet and in later ones, each whole within 
 device refuses an input with `IncorrectData` unless its tag shows this device set up that public key
 for that account and index, and its coin is format `0`, scheme `1`, and commits to the key's
 single-key script (`SHA-256(0x28 || public key || OP_CHECKBONSAISIG 0xba)`). So every PQ input is
-the device's own coin. The coin's value enters the fee, and every PQ signature commits to every
-spent coin, so a wrong value only produces signatures the network refuses. PQ inputs are refused
+the device's own coin. The coin's value enters the fee, and every V7 signature, legacy or PQ,
+commits to every spent coin through S.4b, so a wrong value only produces signatures the network
+refuses. PQ inputs are refused
 under swap.
 
 With PQ inputs, `PCZT_SIGN_TRANSPARENT` still signs the ZIP 248 variant 0 digest. Its amounts and
-scripts cover the legacy inputs only, and the transaction id covers the PQ inputs.
+scripts cover the legacy inputs only, the transaction id covers the PQ inputs, and S.4b covers the
+coins they spend.
 
 After the review, each PQ input is signed with `PCZT_SIGN_PQ`, and the signature streams out over
 `PCZT_SIGN_PQ_PATH` and `PCZT_SIGN_PQ_NEXT`. See "Signing" in [BONSAI_APDU.md](./BONSAI_APDU.md).
