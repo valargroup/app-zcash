@@ -3,7 +3,7 @@
 //! setup sends its public leaves out as they are made and keeps only the nodes needed to reach the
 //! root, and a signature takes the top tree's path from the host. A signature leaves the device in
 //! pieces as they are made.
-use super::blake2::{Blake2b, blake2s_midstate, blake2s_node};
+use super::blake2::{Blake2b, Scratch, blake2b_midstate, blake2s_midstate, blake2s_node};
 use core::ops::Range;
 use zeroize::Zeroize;
 
@@ -264,59 +264,66 @@ fn set_words(address: &mut [u8; 22], second: u32, third: u32) {
 }
 
 /// The tree hashes of one key, each over the public seed padded to a block, then an address and
-/// nodes. F and H are BLAKE2s-256, whose state after the seed block is kept here, and T is
-/// BLAKE2b-512.
+/// nodes. F and H are BLAKE2s-256 and T is BLAKE2b-512, each resumed from its state after the seed
+/// block.
 struct TreeHash {
     /// The BLAKE2s state after the seed block.
     short: [u32; 8],
-    seed: Node,
+    /// The BLAKE2b state after the seed block.
+    long: [u64; 8],
 }
 
 impl TreeHash {
     fn new(seed: &Node) -> Self {
-        let mut block = [0; 64];
-        block[..N].copy_from_slice(seed);
+        let mut scratch = Scratch::new();
+        scratch.block[..N].copy_from_slice(seed);
+        let mut long = [0; 128];
+        long[..N].copy_from_slice(seed);
         Self {
-            short: blake2s_midstate(&block),
-            seed: *seed,
+            short: blake2s_midstate(&mut scratch),
+            long: blake2b_midstate(&long),
         }
     }
 
     /// F: one node at `address`.
-    fn f(&self, address: &[u8; 22], value: &Node) -> Node {
-        let mut tail = [0; 22 + N];
-        tail[..22].copy_from_slice(address);
-        tail[22..].copy_from_slice(value);
-        let node = blake2s_node(&self.short, &tail);
-        tail.zeroize();
-        node
+    #[optimize(speed)]
+    fn f(&self, scratch: &mut Scratch, address: &[u8; 22], value: &Node) -> Node {
+        scratch.block[..22].copy_from_slice(address);
+        scratch.block[22..22 + N].copy_from_slice(value);
+        blake2s_node(&self.short, scratch, 22 + N)
     }
 
     /// H: a parent at `address` from its left and right children.
-    fn h(&self, address: &[u8; 22], left: &Node, right: &Node) -> Node {
-        let mut tail = [0; 22 + 2 * N];
-        tail[..22].copy_from_slice(address);
-        tail[22..22 + N].copy_from_slice(left);
-        tail[22 + N..].copy_from_slice(right);
-        blake2s_node(&self.short, &tail)
+    #[optimize(speed)]
+    fn h(&self, scratch: &mut Scratch, address: &[u8; 22], left: &Node, right: &Node) -> Node {
+        scratch.block[..22].copy_from_slice(address);
+        scratch.block[22..22 + N].copy_from_slice(left);
+        scratch.block[22 + N..22 + 2 * N].copy_from_slice(right);
+        blake2s_node(&self.short, scratch, 22 + 2 * N)
     }
 
     /// F at each step of `steps` along chain `chain`, from `value`. `address` is the one-time
     /// key's chain-step address, whose last two words this sets.
-    fn chain(&self, address: &mut [u8; 22], chain: u32, mut value: Node, steps: Range<u32>) -> Node {
+    #[optimize(speed)]
+    fn chain(
+        &self,
+        scratch: &mut Scratch,
+        address: &mut [u8; 22],
+        chain: u32,
+        mut value: Node,
+        steps: Range<u32>,
+    ) -> Node {
         for step in steps {
             set_words(address, chain, step);
-            value = self.f(address, &value);
+            value = self.f(scratch, address, &value);
         }
         value
     }
 
     /// T: the hash of `nodes` at `address`.
+    #[optimize(speed)]
     fn t(&self, address: &[u8; 22], nodes: &[Node]) -> Node {
-        let mut block = [0; 128];
-        block[..N].copy_from_slice(&self.seed);
-        let mut hash = Blake2b::new();
-        hash.update(&block);
+        let mut hash = Blake2b::resume(&self.long);
         hash.update(address);
         for node in nodes {
             hash.update(node);
@@ -409,25 +416,31 @@ impl Key {
     }
 
     /// The secret start of chain `chain` of the one-time key whose secret address is `address`.
-    fn wots_secret(&self, address: &mut [u8; 22], chain: u32) -> Node {
+    #[optimize(speed)]
+    fn wots_secret(&self, scratch: &mut Scratch, address: &mut [u8; 22], chain: u32) -> Node {
         set_words(address, chain, 0);
-        self.hash.f(address, &self.sk_seed)
+        self.hash.f(scratch, address, &self.sk_seed)
     }
 
     /// The public leaf of the one-time key at `address`: its 53 chain ends hashed together.
-    fn wots_public_key(&self, address: &Address) -> Node {
+    #[optimize(speed)]
+    fn wots_public_key(&self, scratch: &mut Scratch, address: &Address) -> Node {
         let mut secrets = address.wots_prf().compressed();
         let mut steps = address.compressed();
         let mut ends = [[0u8; N]; WOTS_CHAINS];
         for (chain, end) in (0..).zip(ends.iter_mut()) {
-            let secret = self.wots_secret(&mut secrets, chain);
-            *end = self.hash.chain(&mut steps, chain, secret, 0..WOTS_STEPS);
+            let secret = self.wots_secret(scratch, &mut secrets, chain);
+            *end = self
+                .hash
+                .chain(scratch, &mut steps, chain, secret, 0..WOTS_STEPS);
         }
         self.hash.t(&address.wots_pk().compressed(), &ends)
     }
 
+    #[optimize(speed)]
     fn parent(
         &self,
+        scratch: &mut Scratch,
         address: &Address,
         height: u32,
         index: u32,
@@ -436,7 +449,7 @@ impl Key {
     ) -> Node {
         let mut parent = address.tree().compressed();
         set_words(&mut parent, height, index);
-        self.hash.h(&parent, left, right)
+        self.hash.h(scratch, &parent, left, right)
     }
 }
 
@@ -466,6 +479,7 @@ impl KeySetup {
     /// Computes the next top-tree leaves in order, as many as fit in `out`, and returns the
     /// number of bytes written. Zero means every leaf has been produced.
     pub fn next_leaves(&mut self, out: &mut [u8]) -> usize {
+        let scratch = &mut Scratch::new();
         let address = Address::wots(TOP_LAYER, 0);
         let mut written = 0;
         for slot in out.as_chunks_mut::<N>().0 {
@@ -474,7 +488,7 @@ impl KeySetup {
             }
             let mut leaf_address = address;
             leaf_address.set_key_pair(self.next_leaf);
-            let mut node = self.key.wots_public_key(&leaf_address);
+            let mut node = self.key.wots_public_key(scratch, &leaf_address);
             slot.copy_from_slice(&node);
             written += N;
 
@@ -485,6 +499,7 @@ impl KeySetup {
             while index & 1 == 1 {
                 index >>= 1;
                 node = self.key.parent(
+                    scratch,
                     &address,
                     height as u32 + 1,
                     index,
@@ -496,7 +511,9 @@ impl KeySetup {
             if height == LIVE_HEIGHT {
                 for h in LIVE_HEIGHT..TOP_HEIGHT {
                     let sibling = self.key.surrogate(&address, h);
-                    node = self.key.parent(&address, h as u32 + 1, 0, &node, &sibling);
+                    node = self
+                        .key
+                        .parent(scratch, &address, h as u32 + 1, 0, &node, &sibling);
                 }
                 self.key.root = node;
             } else {
@@ -609,21 +626,26 @@ impl Key {
     /// public leaf.
     fn wots_sign(
         &self,
+        scratch: &mut Scratch,
         address: &Address,
         message: &Node,
         out: &mut [u8; WOTS_BYTES],
     ) -> Option<Node> {
-        let (counter, digits) = self.digit_search(address, message)?;
+        let (counter, digits) = self.digit_search(scratch, address, message)?;
         out[..WOTS_COUNTER_BYTES].copy_from_slice(&counter.to_be_bytes());
         let mut secrets = address.wots_prf().compressed();
         let mut steps = address.compressed();
         let mut ends = [[0u8; N]; WOTS_CHAINS];
         let values = out[WOTS_COUNTER_BYTES..].as_chunks_mut::<N>().0;
         for ((chain, end), slot) in (0..).zip(ends.iter_mut()).zip(values) {
-            let secret = self.wots_secret(&mut secrets, chain);
+            let secret = self.wots_secret(scratch, &mut secrets, chain);
             let digit = digits[chain as usize];
-            *slot = self.hash.chain(&mut steps, chain, secret, 0..digit);
-            *end = self.hash.chain(&mut steps, chain, *slot, digit..WOTS_STEPS);
+            *slot = self
+                .hash
+                .chain(scratch, &mut steps, chain, secret, 0..digit);
+            *end = self
+                .hash
+                .chain(scratch, &mut steps, chain, *slot, digit..WOTS_STEPS);
         }
         Some(self.hash.t(&address.wots_pk().compressed(), &ends))
     }
@@ -632,19 +654,24 @@ impl Key {
     /// and digits that add up to the required sum, with those digits; about one in 4,140
     /// qualifies. The 86-byte input spans two blocks and only the second holds the counter, so
     /// the first is compressed once.
-    fn digit_search(&self, address: &Address, message: &Node) -> Option<(u32, [u32; WOTS_CHAINS])> {
+    #[optimize(speed)]
+    fn digit_search(
+        &self,
+        scratch: &mut Scratch,
+        address: &Address,
+        message: &Node,
+    ) -> Option<(u32, [u32; WOTS_CHAINS])> {
         const { assert!(WOTS_LABEL.len() + N + 22 + N + WOTS_COUNTER_BYTES == 86) };
-        let mut first = [0; 64];
-        first[..20].copy_from_slice(WOTS_LABEL);
-        first[20..40].copy_from_slice(&self.pk_seed);
-        first[40..62].copy_from_slice(&address.compressed());
-        first[62..].copy_from_slice(&message[..2]);
-        let start = blake2s_midstate(&first);
-        let mut last = [0; N - 2 + WOTS_COUNTER_BYTES];
-        last[..N - 2].copy_from_slice(&message[2..]);
+        scratch.block[..20].copy_from_slice(WOTS_LABEL);
+        scratch.block[20..40].copy_from_slice(&self.pk_seed);
+        scratch.block[40..62].copy_from_slice(&address.compressed());
+        scratch.block[62..].copy_from_slice(&message[..2]);
+        let start = blake2s_midstate(scratch);
+        const LAST: usize = N - 2 + WOTS_COUNTER_BYTES;
         for counter in 0..=u32::MAX {
-            last[N - 2..].copy_from_slice(&counter.to_be_bytes());
-            let hash = blake2s_node(&start, &last);
+            scratch.block[..N - 2].copy_from_slice(&message[2..]);
+            scratch.block[N - 2..LAST].copy_from_slice(&counter.to_be_bytes());
+            let hash = blake2s_node(&start, scratch, LAST);
             if hash[0] & 0x80 != 0 {
                 continue;
             }
@@ -658,23 +685,24 @@ impl Key {
 
     /// The node at `height` and `index` of a lower tree, whose right half above the live subtree
     /// is a derived sibling.
-    fn xmss_node(&self, address: &Address, height: u32, index: u32) -> Node {
+    fn xmss_node(&self, scratch: &mut Scratch, address: &Address, height: u32, index: u32) -> Node {
         if height == LOWER_LIVE_HEIGHT && index == 1 {
             return self.surrogate(address, LOWER_LIVE_HEIGHT as usize);
         }
         if height == 0 {
             let mut leaf = *address;
             leaf.set_key_pair(index);
-            return self.wots_public_key(&leaf);
+            return self.wots_public_key(scratch, &leaf);
         }
-        let left = self.xmss_node(address, height - 1, index * 2);
-        let right = self.xmss_node(address, height - 1, index * 2 + 1);
-        self.parent(address, height, index, &left, &right)
+        let left = self.xmss_node(scratch, address, height - 1, index * 2);
+        let right = self.xmss_node(scratch, address, height - 1, index * 2 + 1);
+        self.parent(scratch, address, height, index, &left, &right)
     }
 
     /// The parent of `value` at `height` and `index` and its sibling.
     fn join(
         &self,
+        scratch: &mut Scratch,
         address: &Address,
         height: u32,
         index: u32,
@@ -682,9 +710,9 @@ impl Key {
         sibling: &Node,
     ) -> Node {
         if index & 1 == 0 {
-            self.parent(address, height + 1, index >> 1, value, sibling)
+            self.parent(scratch, address, height + 1, index >> 1, value, sibling)
         } else {
-            self.parent(address, height + 1, index >> 1, sibling, value)
+            self.parent(scratch, address, height + 1, index >> 1, sibling, value)
         }
     }
 }
@@ -734,9 +762,10 @@ impl Stream {
         let mut address = Address::wots(TOP_LAYER, 0);
         let leaf = u32::from(self.top_index());
         address.set_key_pair(leaf);
-        let mut node = key.wots_public_key(&address);
+        let scratch = &mut Scratch::new();
+        let mut node = key.wots_public_key(scratch, &address);
         for (height, sibling) in (0..).zip(self.top_path.as_chunks::<N>().0) {
-            node = key.join(&address, height, leaf >> height, &node, sibling);
+            node = key.join(scratch, &address, height, leaf >> height, &node, sibling);
         }
         self.path_accepted = node == key.root;
         self.path_accepted
@@ -752,14 +781,15 @@ impl Stream {
         if self.piece >= 1 + FORS_TREES + 2 * HEIGHTS.len() {
             return Some(0);
         }
+        let scratch = &mut Scratch::new();
         let size = if self.piece == 0 {
             out[..N].copy_from_slice(&self.randomizer);
             N
         } else if self.piece <= FORS_TREES {
-            self.fors_piece(key, self.piece - 1, out);
+            self.fors_piece(scratch, key, self.piece - 1, out);
             (FORS_HEIGHT as usize + 1) * N
         } else {
-            self.xmss_piece(key, self.piece - FORS_TREES - 1, out)?
+            self.xmss_piece(scratch, key, self.piece - FORS_TREES - 1, out)?
         };
         self.piece += 1;
         Some(size)
@@ -769,7 +799,7 @@ impl Stream {
     /// 1,024 leaves are hashed into a stack of subtree roots as they are made, keeping each path
     /// node as it appears. After the last tree, compresses the roots into the node the bottom
     /// layer signs.
-    fn fors_piece(&mut self, key: &Key, tree: usize, out: &mut [u8]) {
+    fn fors_piece(&mut self, scratch: &mut Scratch, key: &Key, tree: usize, out: &mut [u8]) {
         let height = FORS_HEIGHT as usize;
         let leaf = bits(&self.digest, tree * height, height);
         // FORS nodes are numbered across all FORS trees.
@@ -788,12 +818,12 @@ impl Stream {
         let mut depth = 0;
         for i in 0..1 << FORS_HEIGHT {
             set_words(&mut secrets, 0, first + i);
-            let mut secret = hash.f(&secrets, &key.sk_seed);
+            let mut secret = hash.f(scratch, &secrets, &key.sk_seed);
             if i == leaf {
                 secret_out.copy_from_slice(&secret);
             }
             set_words(&mut leaves, 0, first + i);
-            let mut node = hash.f(&leaves, &secret);
+            let mut node = hash.f(scratch, &leaves, &secret);
             secret.zeroize();
             // While the node is a right child, join it with the subtree root on its left.
             let (mut z, mut index) = (0, i);
@@ -809,7 +839,7 @@ impl Stream {
                 index >>= 1;
                 // `z` is at most the FORS height, 10.
                 set_words(&mut parents, z as u32, (first >> z) + index);
-                node = hash.h(&parents, &stack[depth], &node);
+                node = hash.h(scratch, &parents, &stack[depth], &node);
             }
             stack[depth] = node;
             depth += 1;
@@ -824,6 +854,7 @@ impl Stream {
     /// top layer's path is the one the host supplied.
     fn xmss_piece(
         &mut self,
+        scratch: &mut Scratch,
         key: &Key,
         piece: usize,
         out: &mut [u8; MAX_PIECE_BYTES],
@@ -838,7 +869,7 @@ impl Stream {
         let mut address = Address::wots(layer as u32, u64::from(index >> height));
         address.set_key_pair(leaf);
         if !path_piece {
-            self.message = key.wots_sign(&address, &self.message, out)?;
+            self.message = key.wots_sign(scratch, &address, &self.message, out)?;
             return Some(WOTS_BYTES);
         }
         let bytes = height as usize * N;
@@ -847,10 +878,10 @@ impl Stream {
         } else {
             let mut node = self.message;
             for level in 0..height {
-                let sibling = key.xmss_node(&address, level, (leaf >> level) ^ 1);
+                let sibling = key.xmss_node(scratch, &address, level, (leaf >> level) ^ 1);
                 let offset = level as usize * N;
                 out[offset..offset + N].copy_from_slice(&sibling);
-                node = key.join(&address, level, leaf >> level, &node, &sibling);
+                node = key.join(scratch, &address, level, leaf >> level, &node, &sibling);
             }
             self.message = node;
         }

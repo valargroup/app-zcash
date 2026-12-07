@@ -44,24 +44,52 @@ const IV_B: [u64; 8] = [
     0x5be0cd19137e2179,
 ];
 
-/// The BLAKE2s-256 state after `block`, the first of a longer input: unkeyed, sequential mode,
-/// 32-byte digest.
-pub(super) fn blake2s_midstate(block: &[u8; 64]) -> [u32; 8] {
+/// Working memory of BLAKE2s compressions: the block to compress and the round state. A
+/// key setup or signing step reuses one across its tree hashes, so the secrets that pass through
+/// are erased once, on drop, instead of after each of the many thousands of hashes in a step.
+pub(super) struct Scratch {
+    pub(super) block: [u8; 64],
+    m: [u32; 16],
+    v: [u32; 16],
+}
+
+impl Scratch {
+    /// Zeroed working memory.
+    pub(super) const fn new() -> Self {
+        Self {
+            block: [0; 64],
+            m: [0; 16],
+            v: [0; 16],
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        self.block.zeroize();
+        self.m.zeroize();
+        self.v.zeroize();
+    }
+}
+
+/// The BLAKE2s-256 state after `scratch.block`, the first block of a longer input: unkeyed,
+/// sequential mode, 32-byte digest.
+#[optimize(speed)]
+pub(super) fn blake2s_midstate(scratch: &mut Scratch) -> [u32; 8] {
     let mut h = IV_S;
     h[0] ^= 0x0101_0020;
-    compress_s(&mut h, block, 64, false);
+    compress_s(&mut h, scratch, 64, false);
     h
 }
 
-/// The first 20 bytes of BLAKE2s-256 over a 64-byte block that left `midstate`, then `tail`, which
-/// is the last block: 1 to 64 bytes.
-pub(super) fn blake2s_node(midstate: &[u32; 8], tail: &[u8]) -> [u8; 20] {
-    let mut block = [0; 64];
-    block[..tail.len()].copy_from_slice(tail);
+/// The first 20 bytes of BLAKE2s-256 over a 64-byte block that left `midstate`, then the first
+/// `len` bytes of `scratch.block`, which are the last block: 1 to 64 bytes.
+#[optimize(speed)]
+pub(super) fn blake2s_node(midstate: &[u32; 8], scratch: &mut Scratch, len: usize) -> [u8; 20] {
+    scratch.block[len..].fill(0);
     let mut h = *midstate;
     // The input is at most two blocks long.
-    compress_s(&mut h, &block, 64 + tail.len() as u32, true);
-    block.zeroize();
+    compress_s(&mut h, scratch, 64 + len as u32, true);
     let mut node = [0; 20];
     for (out, word) in node.as_chunks_mut::<4>().0.iter_mut().zip(h) {
         *out = word.to_le_bytes();
@@ -69,30 +97,29 @@ pub(super) fn blake2s_node(midstate: &[u32; 8], tail: &[u8]) -> [u8; 20] {
     node
 }
 
-/// Compresses one BLAKE2s block into `h`, `count` input bytes having been hashed through it.
-fn compress_s(h: &mut [u32; 8], block: &[u8; 64], count: u32, last: bool) {
-    let mut m = [0u32; 16];
+/// Compresses `scratch.block` into `h`, `count` input bytes having been hashed through it.
+#[optimize(speed)]
+fn compress_s(h: &mut [u32; 8], scratch: &mut Scratch, count: u32, last: bool) {
+    let Scratch { block, m, v } = scratch;
     for (word, bytes) in m.iter_mut().zip(block.as_chunks::<4>().0) {
         *word = u32::from_le_bytes(*bytes);
     }
-    let mut v = [0u32; 16];
     v[..8].copy_from_slice(h);
     v[8..].copy_from_slice(&IV_S);
     v[12] ^= count;
     if last {
         v[14] = !v[14];
     }
-    rounds_s(&mut v, &m);
-    m.zeroize();
+    rounds_s(v, m);
     for i in 0..8 {
         h[i] ^= v[i] ^ v[i + 8];
     }
-    v.zeroize();
 }
 
 /// BLAKE2s's ten rounds, in Thumb-2 assembly from valargroup/bonsai (Apache-2.0), which signs
 /// about a third faster than compiled Rust. It erases its stack copy of the message.
 #[cfg(target_feature = "thumb2")]
+#[optimize(speed)]
 fn rounds_s(v: &mut [u32; 16], m: &[u32; 16]) {
     /// The message schedule as byte offsets into the message words.
     const OFFSETS: [[u8; 16]; 10] = {
@@ -119,6 +146,7 @@ unsafe extern "C" {
 
 /// BLAKE2s's ten rounds, for targets without Thumb-2 (Nano X).
 #[cfg(not(target_feature = "thumb2"))]
+#[optimize(speed)]
 fn rounds_s(v: &mut [u32; 16], m: &[u32; 16]) {
     for s in &SIGMA {
         for (lane, [a, b, c, d]) in LANES.iter().enumerate() {
@@ -173,7 +201,16 @@ impl Blake2b {
         state
     }
 
+    /// Resumes an unkeyed hash after its first block, from that block's [`blake2b_midstate`].
+    pub(super) fn resume(midstate: &[u64; 8]) -> Self {
+        let mut state = Self::new();
+        state.h = *midstate;
+        state.count = 128;
+        state
+    }
+
     /// Appends `input`.
+    #[optimize(speed)]
     pub(super) fn update(&mut self, mut input: &[u8]) {
         while !input.is_empty() {
             if self.filled == 128 {
@@ -189,6 +226,7 @@ impl Blake2b {
     }
 
     /// The digest of everything appended.
+    #[optimize(speed)]
     pub(super) fn finalize(mut self) -> [u8; 64] {
         self.block[self.filled..].fill(0);
         // `filled` is at most 128.
@@ -217,7 +255,17 @@ impl Drop for Blake2b {
     }
 }
 
+/// The BLAKE2b-512 state after `block`, the first block of a longer unkeyed input.
+pub(super) fn blake2b_midstate(block: &[u8; 128]) -> [u64; 8] {
+    // Sequential mode, unkeyed, 64-byte digest, as in `Blake2b::new`.
+    let mut h = IV_B;
+    h[0] ^= 0x0101_0040;
+    compress_b(&mut h, block, 128, false);
+    h
+}
+
 /// Compresses one BLAKE2b block into `h`, `count` input bytes having been hashed through it.
+#[optimize(speed)]
 fn compress_b(h: &mut [u64; 8], block: &[u8; 128], count: u64, last: bool) {
     let mut m = [0u64; 16];
     for (word, bytes) in m.iter_mut().zip(block.as_chunks::<8>().0) {

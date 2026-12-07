@@ -6,8 +6,8 @@
 //! sends them as it makes them and keeps only the root, so the wallet stores the leaves and later
 //! supplies the path a signature needs. The reply ends with a tag (see [`derive::tag_of`]) that lets
 //! the device accept the key's public key again without repeating the setup.
-mod derive;
 mod blake2;
+mod derive;
 mod scheme;
 
 use crate::AppSW;
