@@ -72,7 +72,7 @@ Never delete snapshots by hand; regenerate deliberately with `--golden_run` scop
 
 **Crypto crate unit tests**:
 ```bash
-cargo test -p ledger_zcash_crypto --features unit_test --target apex_p
+cargo ledger test apex_p -- --release -p ledger_zcash_crypto --features unit_test
 ```
 These are SDK `TestType` cases run by `sdk_test_runner` under Speculos, not `#[test]` functions. Without the
 feature and a device target they compile away and the run reports success over an empty set.
