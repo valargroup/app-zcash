@@ -196,17 +196,20 @@ mod tests {
     /// The `pq_only` case of Common's `pq_ua_lookup_vectors.json`, written by an encoder
     /// independent of this one.
     #[test_case]
-    fn pq_address_matches_common_vector() -> TestType {
-        let mut commitment = [0u8; 32];
-        for (byte, value) in commitment.iter_mut().zip(0x20u8..) {
-            *byte = value;
-        }
-        let address = pq_address(PQ_SCHEME_BONSAI, &commitment, NetworkType::Main);
-        let expected = "tu1yweadkt6xp0s309relwhm44njehv35xdy64edhdmt9kwezxzyl3ecd6xnr3tapsgwqfv8u3j4dserc6h8ctuvh58";
-        if matches!(address.as_deref(), Ok(address) if address == expected) {
-            TestType::Success
-        } else {
-            TestType::Failure
-        }
-    }
+    const PQ_ADDRESS_MATCHES_COMMON_VECTOR: TestType = TestType {
+        modname: module_path!(),
+        name: "pq_address_matches_common_vector",
+        f: || {
+            let mut commitment = [0u8; 32];
+            for (byte, value) in commitment.iter_mut().zip(0x20u8..) {
+                *byte = value;
+            }
+            let address = pq_address(PQ_SCHEME_BONSAI, &commitment, NetworkType::Main);
+            let expected = "tu1yweadkt6xp0s309relwhm44njehv35xdy64edhdmt9kwezxzyl3ecd6xnr3tapsgwqfv8u3j4dserc6h8ctuvh58";
+            if !matches!(address.as_deref(), Ok(address) if address == expected) {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
 }
