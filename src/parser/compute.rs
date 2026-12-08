@@ -548,3 +548,39 @@ pub fn compute_v7_transparent_signature_digest(
 
     Ok(())
 }
+
+/// The ZIP 248 variant 0 digest that PQ input `index` signs: the same prefix as a legacy input's
+/// (txid, the legacy inputs' amounts and scripts, then `pq_spent_outputs_digest`, S.4b), the
+/// transparent bundle id, then the PQ signature context: its tag and the input's own outpoint,
+/// spent coin, sequence and two-byte position.
+#[cfg(feature = "variant_testnet")]
+pub fn compute_v7_pq_signature_digest(
+    tx_info: &TxInfo,
+    pq_spent_outputs_digest: &[u8; 32],
+    prevout: &[u8],
+    coin: &[u8],
+    sequence: u32,
+    index: usize,
+) -> Result<[u8; 32], ParserError> {
+    use crate::parser::personalization::ZCASH_PQ_SIGNATURE_CONTEXT_TAG;
+
+    let index = u16::try_from(index)
+        .map_err(|_| ParserError::from_str("v7 PQ input index out of range"))?;
+    let mut digest = [0u8; 32];
+    let mut hasher = Blake2b_256::default();
+    ok!(hasher.init_with_perso(ZCASH_SIGHASH_V7_PERSONALIZATION));
+    ok!(hasher.update(&[V7_SIGHASH_VARIANT_0]));
+    ok!(hasher.update(&tx_info.v7_txid));
+    ok!(hasher.update(&tx_info.amounts_hash));
+    ok!(hasher.update(&tx_info.scripts_hash));
+    ok!(hasher.update(pq_spent_outputs_digest));
+    ok!(hasher.update(&V7_BUNDLE_TRANSPARENT));
+    ok!(hasher.update(ZCASH_PQ_SIGNATURE_CONTEXT_TAG));
+    ok!(hasher.update(prevout));
+    ok!(hasher.update(coin));
+    ok!(hasher.update(&sequence.to_le_bytes()));
+    ok!(hasher.update(&index.to_le_bytes()));
+    ok!(hasher.finalize(&mut digest));
+    debug!("v7 PQ signature hash: {}", HexSlice(&digest));
+    Ok(digest)
+}

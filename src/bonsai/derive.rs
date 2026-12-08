@@ -6,7 +6,7 @@
 //! `[1, 0]`, whose first 60 bytes are the key's 40-byte secret and its public seed. The app never
 //! sees the seed, so the OS derives the scope key and the app takes the last step.
 use super::blake2::Blake2b;
-use super::scheme::{KeySetup, N, Node};
+use super::scheme::{Key, KeySetup, N, Node};
 use crate::AppSW;
 use crate::consts::ZCASH_BIP44_COIN_TYPE;
 use ledger_device_sdk::ecc::HDKeyDeriveMode;
@@ -117,10 +117,46 @@ pub fn key_setup(account: u32, index: u32) -> Result<KeySetup, AppSW> {
     with_seeds(account, index, KeySetup::new)
 }
 
+/// The account's regular Bonsai key `index`, with the root of `public_key`. The caller must have
+/// checked the public key's tag, which is what makes its root trusted. Refuses a public key whose
+/// public seed is not this key's.
+pub fn signing_key(account: u32, index: u32, public_key: &[u8; 2 * N]) -> Result<Key, AppSW> {
+    let (pk_seed, root) = public_key.split_at(N);
+    let key = with_seeds(account, index, |secret, pk_seed| {
+        Key::with_root(secret, pk_seed, root.try_into().unwrap())
+    })?;
+    if key.pk_seed()[..] != *pk_seed {
+        return Err(AppSW::IncorrectData);
+    }
+    Ok(key)
+}
+
+/// Checks `tag` against key `index` of `account` and its public key, in constant time.
+pub fn check_tag(
+    account: u32,
+    index: u32,
+    public_key: &[u8; 2 * N],
+    tag: &[u8; TAG_BYTES],
+) -> Result<(), AppSW> {
+    let expected = tag_of(account, index, public_key)?;
+    let difference = expected
+        .iter()
+        .zip(tag)
+        .fold(0, |acc, (a, b)| acc | (a ^ b));
+    if difference != 0 {
+        return Err(AppSW::IncorrectData);
+    }
+    Ok(())
+}
+
 /// The tag over key `index` of `account` and its public key: BLAKE2b-512 keyed by the account's tag
 /// key, truncated. Only a device holding this seed can make it, so a later command that carries
 /// the public key and its tag shows the device set that key up.
-pub fn tag(account: u32, index: u32, public_key: &[u8; 2 * N]) -> Result<[u8; TAG_BYTES], AppSW> {
+pub fn tag_of(
+    account: u32,
+    index: u32,
+    public_key: &[u8; 2 * N],
+) -> Result<[u8; TAG_BYTES], AppSW> {
     let tag_key = cryptovalue(&*scope_key(account)?, 0, TAG_KEY_TAG)?;
     let mut mac = Blake2b::keyed(&tag_key[..32]);
     for part in [

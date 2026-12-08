@@ -76,3 +76,6 @@ pub const ZCASH_EFFECTS_BUNDLES_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdEffBnd_
 pub const ZCASH_SIGHASH_V7_PERSONALIZATION: &[u8; 16] = b"ZcashSigHash_v7_";
 // ZIP 248's digest of the coins a v7 transaction's PQ inputs spend, S.4b of every signature digest.
 pub const ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxPqSpentOutHsh";
+// Starts the signature context of a PQ input.
+#[cfg(feature = "variant_testnet")]
+pub const ZCASH_PQ_SIGNATURE_CONTEXT_TAG: &[u8; 16] = b"ZTxPqSigContext_";

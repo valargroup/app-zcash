@@ -1,5 +1,5 @@
 //! ZIP 244 signature digests of the `fixtures.json` PCZTs under NU8, NU7 and NU6.3, and the ZIP 248
-//! digest of a v7 transaction that pays one of them to a PQ output, computed with Zakura's
+//! digests of v7 transactions that pay a PQ output or spend a PQ coin, computed with Zakura's
 //! `zcash_primitives` independently of the firmware.
 //!
 //! Run outside the repository so its `.cargo/config.toml` (device `core` rebuild) does not apply:
@@ -29,12 +29,12 @@ use transparent::{
     },
     sighash::{SighashType, SignableInput as TransparentInput, TransparentAuthorizingContext},
 };
-use transparent::pq::ParameterSet;
+use transparent::pq::{ParameterSet, single_key};
 use zcash_primitives::transaction::{
     Authorization, TransactionData,
-    sighash::{SignableInput, signature_hash},
+    sighash::{SignableInput, V7SignatureHashes, signature_hash},
     txid::TxIdDigester,
-    v7::{PqParts, PqTxOut, V7Fields},
+    v7::{PqParts, PqTxIn, PqTxOut, V7Fields},
 };
 use zcash_protocol::{
     consensus::{BlockHeight, BranchId},
@@ -223,23 +223,98 @@ fn v7_transaction(fixture: &Fixture) -> TransactionData<Unsigned> {
     .unwrap()
 }
 
+/// The Speculos seed's testnet Bonsai key (0, 0), from `tests/testnet-vectors`.
+const BONSAI_PUBLIC_KEY_0_0: &str = "d8adf35e705a7a2e35f64c10f47890539bd27a0411e3c4ad72ec9c0c906ba935b86d40f9d33814c2";
+/// Hash160 of the Speculos seed's testnet key `m/44'/1'/0'/0/2`, which the testnet test checks.
+const TESTNET_INPUT_KEY_HASH: &str = "26c680ec6ac9c0ed760177f92096f1c5571b72ef";
+const PQ_PREVOUT_TXID: [u8; 32] = [0x77; 32];
+const PQ_COIN_VALUE: u64 = 1_000_000;
+const LEGACY_PREVOUT_TXID: &str = "58854aa4e2e3b82aa2040c0bc3a6dc9b8ac6acb5e15bf0cfeacd09e77249c18a";
+const LEGACY_VALUE: u64 = 81_630_485;
+const PQ_SPEND_FEE: u64 = 10_000;
+
+/// The coin of Bonsai key (0, 0) that the PQ spend vectors spend.
+fn pq_coin() -> PqTxOut {
+    let public_key = hex::decode(BONSAI_PUBLIC_KEY_0_0).unwrap();
+    PqTxOut::new(
+        Zatoshis::from_u64(PQ_COIN_VALUE).unwrap(),
+        ParameterSet::Bonsai,
+        single_key::commitment(ParameterSet::Bonsai, &public_key).unwrap(),
+    )
+}
+
+/// A v7 transaction under NU8 spending `pq_coin` (output 1 of `PQ_PREVOUT_TXID`) and, if `legacy`,
+/// a coin of the testnet key `m/44'/1'/0'/0/2`, paying all but `PQ_SPEND_FEE` to `42` × 20.
+fn pq_spend(legacy: bool) -> TransactionData<Unsigned> {
+    let legacy_value = if legacy { LEGACY_VALUE } else { 0 };
+    let spent = legacy
+        .then(|| TxOut::new(Zatoshis::from_u64(LEGACY_VALUE).unwrap(), script(&format!("76a914{TESTNET_INPUT_KEY_HASH}88ac"))))
+        .into_iter()
+        .collect::<Vec<_>>();
+    let vin = spent
+        .iter()
+        .map(|_| TxIn::from_parts(OutPoint::new(bytes(LEGACY_PREVOUT_TXID), 0), (), 0))
+        .collect();
+    let paid = legacy_value + PQ_COIN_VALUE - PQ_SPEND_FEE;
+    let vout = vec![TxOut::new(Zatoshis::from_u64(paid).unwrap(), script(&format!("76a914{}88ac", "42".repeat(20))))];
+    let mut fields = V7Fields::default();
+    let fee = i64::try_from(PQ_SPEND_FEE).unwrap();
+    fields.value_deltas.transparent = ZatBalance::from_i64(fee).unwrap();
+    fields.value_deltas.fee = ZatBalance::from_i64(-fee).unwrap();
+    let pq_input = PqTxIn::from_parts(OutPoint::new(PQ_PREVOUT_TXID, 1), (), 0xffff_ffff);
+    TransactionData::from_parts_v7_with_pq(
+        BranchId::Nu8,
+        0,
+        BlockHeight::from_u32(0),
+        Some(TransparentBundle { vin, vout, authorization: SpentOutputs(spent) }),
+        None,
+        None,
+        None,
+        fields,
+        Some(PqParts::from_parts(vec![pq_input], Vec::new())),
+    )
+    .unwrap()
+}
+
+/// The ZIP 248 digest that PQ input 0 of `tx`, spending `pq_coin`, signs.
+fn pq_sighash(tx: &TransactionData<Unsigned>) -> [u8; 32] {
+    *V7SignatureHashes::new(tx, &[pq_coin()]).unwrap().pq_signature_hash(0).unwrap().as_ref()
+}
+
 fn shielded_sighash(tx: &TransactionData<Unsigned>) -> [u8; 32] {
     *signature_hash(tx, &SignableInput::Shielded, &tx.digest(TxIdDigester)).unwrap().as_ref()
 }
 
 fn transparent_sighash(tx: &TransactionData<Unsigned>, fixture: &Fixture) -> [u8; 32] {
     let first = &fixture.transparent_inputs[0];
-    let script_pubkey = script(&first.script);
+    first_input_sighash(tx, &script(&first.script), first.value, &[])
+}
+
+/// The digest that transparent input 0 of `tx`, spending `value` locked by `script_pubkey`, signs.
+/// `pq_spent` are the coins the PQ inputs of a v7 `tx` spend, which every v7 digest commits to.
+fn first_input_sighash(
+    tx: &TransactionData<Unsigned>,
+    script_pubkey: &Script,
+    value: u64,
+    pq_spent: &[PqTxOut],
+) -> [u8; 32] {
     let input = TransparentInput::from_parts(
         tx.transparent_bundle().unwrap(),
         SighashType::ALL,
         0,
-        &script_pubkey,
-        &script_pubkey,
-        Zatoshis::from_u64(first.value).unwrap(),
+        script_pubkey,
+        script_pubkey,
+        Zatoshis::from_u64(value).unwrap(),
     )
     .unwrap();
-    *signature_hash(tx, &SignableInput::Transparent(input), &tx.digest(TxIdDigester)).unwrap().as_ref()
+    let input = SignableInput::Transparent(input);
+    // `signature_hash` refuses a v7 transaction with PQ inputs: it has no PQ coins to commit to.
+    let digest = if pq_spent.is_empty() {
+        signature_hash(tx, &input, &tx.digest(TxIdDigester))
+    } else {
+        V7SignatureHashes::new(tx, pq_spent).and_then(|hashes| hashes.signature_hash(&input))
+    };
+    *digest.unwrap().as_ref()
 }
 
 fn main() {
@@ -263,5 +338,13 @@ fn main() {
     println!(
         "_NU8_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex(\"{}\")",
         hex::encode(transparent_sighash(&v7_transaction(transparent_only), transparent_only))
+    );
+    println!("_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex(\"{}\")", hex::encode(pq_sighash(&pq_spend(false))));
+    let mixed = pq_spend(true);
+    println!("_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex(\"{}\")", hex::encode(pq_sighash(&mixed)));
+    let legacy_script = script(&format!("76a914{TESTNET_INPUT_KEY_HASH}88ac"));
+    println!(
+        "_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex(\"{}\")",
+        hex::encode(first_input_sighash(&mixed, &legacy_script, LEGACY_VALUE, &[pq_coin()]))
     );
 }
