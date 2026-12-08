@@ -300,6 +300,10 @@ account, so its failure is not answered on the action:
   its `Output #i privacy`, and as `Output #i account` with the value `Account index <n + 1>`, the account of
   the change path, never by its address: change pays an internal address, which
   wallets never show their user.
+- When a transaction spends Orchard or Ironwood value, its transparent change is
+  revealed the same way, beside the recipients: the value it carries becomes
+  public, so its amount, `Public (transparent)` and its account are shown rather
+  than hidden as change.
 - Where the review would start, at the Orchard trailer in V5 or the
   Ironwood trailer in V6, the app shows `Transaction cannot be verified` in its
   place. Both of its buttons reject: the screen answers `Deny`, like a rejected

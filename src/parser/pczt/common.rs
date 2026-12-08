@@ -320,6 +320,14 @@ impl PcztParser {
             return self.refuse_reviewed_outputs(ctx);
         }
 
+        // Ironwood is a shielded pool; any Ironwood spend must set the from_private flag.
+        let spent_from_private =
+            self.orchard_spend_value_sum > 0 || self.ironwood_spend_value_sum > 0;
+        // Not in swap mode, for the reason given below; a swap refuses shielded actions anyway.
+        if spent_from_private && ctx.swap_params.is_none() {
+            reveal_transparent_change(ctx.tx_info).map_err(ParserError::from_sw)?;
+        }
+
         // An output to another seed account is not change: it is shown and the change stays hidden.
         // In the case of internal transfers between pools (for example, transparent -> Orchard or Orchard -> transparent),
         // we have to display the internal outputs on the clear-sign screen.
@@ -341,9 +349,6 @@ impl PcztParser {
         }
 
         let spent_from_public = self.transparent_input_count > 0;
-        let spent_from_private = self.orchard_spend_value_sum > 0;
-        // Ironwood is a shielded pool; any Ironwood spend must set the from_private flag.
-        let spent_from_private = spent_from_private || self.ironwood_spend_value_sum > 0;
         let transfer_type =
             TransferType::classify(spent_from_public, spent_from_private, &ctx.tx_info.outputs);
         // No validation remains: wipe every IVK and the OVK before the review wait.

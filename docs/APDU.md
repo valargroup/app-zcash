@@ -376,9 +376,13 @@ If the payload declared a change output, its account must be the one this input
 spends from; otherwise the command returns `ConditionsOfUseNotSatisfied`
 (`0x6986`) and no signature is produced. Two kinds of output count as change: a
 transparent one whose declared path the device recognises as its own, and a
-shielded one that decrypts under the account's internal viewing key. Both are
-filtered out of the review, so an output returning to another account would
-otherwise be hidden from the user while still being paid. Two change outputs
+shielded one that decrypts under the account's internal viewing key. Change is
+left out of the review, with two exceptions where it is shown by account: when
+every output is change, and transparent change when the transaction spends
+Orchard or Ironwood value (see
+[PCZT_APDU.md](./PCZT_APDU.md#refused-shielded-outputs)). A hidden output
+returning to another account would otherwise be paid without the user seeing
+it, and a shown one can still be missed. Two change outputs
 naming different accounts are refused while the payload is parsed.
 
 The same check guards every command that releases a signature over the approved

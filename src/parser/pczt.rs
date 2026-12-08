@@ -57,7 +57,7 @@ use crate::parser::orchard_decipher::{
 use crate::parser::{HASH_SIZE, ORCHARD_MEMO_SIZE};
 use crate::tx::{
     Hashers, OutputAddressKind, TransferType, TxInfo, TxOutput, TxOutputMemo, TxPool,
-    TxSigningState, reveal_self_transfer_outputs,
+    TxSigningState, reveal_self_transfer_outputs, reveal_transparent_change,
 };
 use crate::utils::blake2b_256_pers::{AsWriter as _, Blake2b256Personalization as _};
 use crate::utils::ensure_heap_headroom;

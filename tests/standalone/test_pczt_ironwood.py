@@ -655,8 +655,9 @@ def test_pczt_change_in_another_account_yields_no_signature(
         pczt_global = PCZT_V6_GLOBAL
         bundles = {"ironwood_bundle": _valid_ironwood_bundle()}
 
-    # The review shows the recipient alone: the foreign-account output is hidden, so the user has
-    # nothing to refuse on. Approving is the attacker's premise, not the defence.
+    # Spending transparent value, the review shows the recipient alone: the foreign-account output is
+    # hidden as change. Spending shielded value, it is shown by its account, which the user can still
+    # miss. Either way, approving is the attacker's premise, not the defence.
     with client.send_pczt(
         pczt_global=pczt_global,
         transparent_inputs=transparent_inputs,
