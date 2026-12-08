@@ -30,6 +30,5 @@ zeroize = { workspace = true }
 [features]
 # Enables the Ledger SDK on-device unit-test framework (TestType / sdk_test_runner). The
 # runner needs a device target:
-#   QT_QPA_PLATFORM=offscreen cargo test -p ledger_zcash_crypto --features unit_test \
-#       --target apex_p
+#   cargo ledger test apex_p -- --release -p ledger_zcash_crypto --features unit_test
 unit_test = ["ledger_device_sdk/unit_test"]
