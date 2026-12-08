@@ -508,3 +508,35 @@ def test_pczt_ironwood_own_account_transfer_shows_the_empty_user_address(
 
     assert client.own_account_prompts == [1]
     assert len(client.pczt_sign_ironwood(action_index=0).data) == 64
+
+
+# One unified address of the test vectors, paid either through its transparent receiver or through its
+# Orchard receiver: the address, the amount and the fee on the review are the same either way.
+ORCHARD_RECIPIENT = _transparent_to_orchard_bundle().actions[0].recipient
+SAME_ADDRESS_VALUE = _transparent_to_orchard_bundle().actions[0].value
+
+
+def _p2pkh_script(pubkey_hash: bytes) -> bytes:
+    return bytes.fromhex("76a914") + pubkey_hash + bytes.fromhex("88ac")
+
+
+@pytest.mark.parametrize("paid_pool", ["transparent", "orchard"])
+def test_pczt_user_address_review_states_the_paid_pool(backend, scenario_navigator: NavigateWithScenario, paid_pool):
+    """The same unified address reviews differently depending on the receiver the output pays."""
+    client = ZcashCommandSender(backend)
+    if paid_pool == "transparent":
+        output = PcztTransparentOutput(
+            value=SAME_ADDRESS_VALUE,
+            script_pubkey=_p2pkh_script(VECTOR_P2PKH),
+            output_extensions=user_address_extension(
+                [(UA_TYPECODE_SAPLING, VECTOR_SAPLING), (UA_TYPECODE_ORCHARD, ORCHARD_RECIPIENT)]
+            ),
+        )
+        send = _send_transparent(client, output)
+    else:
+        send = _send_orchard(client, _orchard_bundle(user_address_extension(SHIELDED_ITEMS)))
+
+    with send:
+        _review_approve(scenario_navigator, f"test_pczt_user_address_paid_pool_{paid_pool}")
+
+    assert len(client.pczt_sign_transparent(input_index=0).data) > 0

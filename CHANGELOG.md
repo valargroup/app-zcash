@@ -10,6 +10,7 @@
 - Accept output extension tags `0x01` and `0x02` together, so that a transfer to another account of
   the seed shows the unified address the user entered rather than its Orchard-only form. Tag `0x02`
   on an output that pays an internal address is refused
+- Security fixes
 
 ## 3.11.2
 

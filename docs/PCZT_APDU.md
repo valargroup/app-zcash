@@ -296,8 +296,8 @@ account, so its failure is not answered on the action:
   and memory whether it was refused or recognized as change.
 - When every output is change, the review reveals it, and more retained shielded
   outputs than the review can show are refused the same way: whether they are all
-  change depends on the account's keys. Each revealed output is shown by its amount
-  and as `Output #i account` with the value `Account index <n + 1>`, the account of
+  change depends on the account's keys. Each revealed output is shown by its amount,
+  its `Output #i privacy`, and as `Output #i account` with the value `Account index <n + 1>`, the account of
   the change path, never by its address: change pays an internal address, which
   wallets never show their user.
 - Where the review would start, at the Orchard trailer in V5 or the
@@ -369,6 +369,11 @@ never shortened. The receivers other than the paid one are not verified by the
 device: the host chooses them, so the user has to compare the whole address, not
 its first and last characters.
 
+A unified address does not say which of its receivers is paid. Every displayed
+output therefore carries, right after its amount, a field `Output #i privacy`
+with the value `Public (transparent)` or `Private (shielded)`, taken from the
+pool of the output itself and never from its address or from host metadata.
+
 Without the tag, a transparent output shows its t-address as before: when the user
 entered a unified address, that t-address is visibly not what they entered and
 they should reject the transaction. A shielded output without the tag shows the
@@ -412,7 +417,7 @@ before it shows it:
   budgets. Running out of either budget, or of memory for the output, refuses the
   transaction at the review (see "Refused shielded outputs"). Change notes beside it stay hidden. A swap carries no shielded
   action, so it never declares one.
-- The review shows its amount, then `Output #i account` with the value
+- The review shows its amount, its `Output #i privacy`, then `Output #i account` with the value
   `Account index <n + 1>` — the ZIP 32 index numbered from 1 — then
   `Output #i address`, then its memo if it has one. The address is the unified
   address the user entered when the output also carries tag `0x02` (see "User
