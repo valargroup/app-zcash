@@ -122,6 +122,10 @@ class InsType(IntEnum):
     PCZT_IRONWOOD_ACTION = 0x58
     PCZT_SIGN_IRONWOOD = 0x59
     PCZT_PQ_OUTPUT = 0x5A
+    # Bonsai key setup, testnet builds only. See docs/BONSAI_APDU.md.
+    BONSAI_KEY_SETUP = 0x60
+    BONSAI_TOP_LEAVES = 0x61
+    BONSAI_KEY = 0x62
     # Answered only by a build carrying the `heap_probe` cargo feature, which no released
     # application does. A build without it refuses this instruction, and a test relying on it
     # must treat that refusal as the expected answer rather than a failure.
@@ -212,6 +216,19 @@ class ZcashCommandSender:
             p2=P2.P2_NONE,
             data=b"",
         )
+
+    def bonsai_key_setup(self, account: int, index: int) -> RAPDU:
+        """Starts setting up Bonsai key `index` of `account`."""
+        data = account.to_bytes(4, "big") + index.to_bytes(4, "big")
+        return self.backend.exchange(cla=CLA, ins=InsType.BONSAI_KEY_SETUP, p1=0, p2=0, data=data)
+
+    def bonsai_top_leaves(self) -> RAPDU:
+        """The next page of the key's top-tree leaves."""
+        return self.backend.exchange(cla=CLA, ins=InsType.BONSAI_TOP_LEAVES, p1=0, p2=0, data=b"")
+
+    def bonsai_key(self) -> RAPDU:
+        """The finished key's public key, upper siblings and tag."""
+        return self.backend.exchange(cla=CLA, ins=InsType.BONSAI_KEY, p1=0, p2=0, data=b"")
 
     def get_version(self) -> RAPDU:
         return self.backend.exchange(cla=CLA, ins=InsType.GET_VERSION, p1=P1.P1_FIRST, p2=P2.P2_NONE, data=b"")

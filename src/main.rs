@@ -17,6 +17,9 @@
 
 #![no_std]
 #![no_main]
+// Builds the Bonsai hashes for speed in an app otherwise built for size. Only testnet builds
+// carry Bonsai so far.
+#![cfg_attr(feature = "variant_testnet", feature(optimize_attribute))]
 #![cfg_attr(test, feature(custom_test_frameworks))]
 // Under `test` the harness replaces `sample_main`, so nothing reaches the app's own entry points
 // — the swap library path in particular. Their dead-code warnings would bury the test output.
@@ -26,8 +29,12 @@
 #![cfg_attr(test, reexport_test_harness_main = "test_main")]
 
 mod app_ui;
+#[cfg(feature = "variant_testnet")]
+mod bonsai;
 
 mod handlers {
+    #[cfg(feature = "variant_testnet")]
+    pub mod bonsai;
     pub mod get_public_key;
     pub mod get_shielded_addr;
     pub mod get_trusted_input;
@@ -53,6 +60,10 @@ mod zip32;
 use core::mem::{self, MaybeUninit};
 
 use app_ui::menu::ui_menu_main;
+#[cfg(feature = "variant_testnet")]
+use consts::{INS_BONSAI_KEY, INS_BONSAI_KEY_SETUP, INS_BONSAI_TOP_LEAVES};
+#[cfg(feature = "variant_testnet")]
+use handlers::bonsai::{handler_bonsai_key, handler_bonsai_key_setup, handler_bonsai_top_leaves};
 use handlers::{
     get_public_key::handler_get_public_key, get_shielded_addr::handler_get_shielded_addr,
     get_version::handler_get_version, get_vk::handler_get_vk,
@@ -242,6 +253,12 @@ pub enum Instruction {
     PcztInvalid {
         sw: AppSW,
     },
+    #[cfg(feature = "variant_testnet")]
+    BonsaiKeySetup,
+    #[cfg(feature = "variant_testnet")]
+    BonsaiTopLeaves,
+    #[cfg(feature = "variant_testnet")]
+    BonsaiKey,
     #[cfg(feature = "heap_probe")]
     HeapProbe,
 }
@@ -380,6 +397,16 @@ impl TryFrom<ApduHeader> for Instruction {
                 Ok(Instruction::PcztInvalid {
                     sw: AppSW::WrongP1P2,
                 })
+            }
+            #[cfg(feature = "variant_testnet")]
+            (INS_BONSAI_KEY_SETUP, 0, 0) => Ok(Instruction::BonsaiKeySetup),
+            #[cfg(feature = "variant_testnet")]
+            (INS_BONSAI_TOP_LEAVES, 0, 0) => Ok(Instruction::BonsaiTopLeaves),
+            #[cfg(feature = "variant_testnet")]
+            (INS_BONSAI_KEY, 0, 0) => Ok(Instruction::BonsaiKey),
+            #[cfg(feature = "variant_testnet")]
+            (INS_BONSAI_KEY_SETUP | INS_BONSAI_TOP_LEAVES | INS_BONSAI_KEY, _, _) => {
+                Err(AppSW::WrongP1P2)
             }
             #[cfg(feature = "heap_probe")]
             (INS_HEAP_PROBE, 0, 0) => Ok(Instruction::HeapProbe),
@@ -600,6 +627,16 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
         let is_error = status != AppSW::Ok;
         let is_finished = tx_ctx.is_finished();
 
+        #[cfg(feature = "variant_testnet")]
+        if is_error
+            && matches!(
+                ins,
+                Instruction::BonsaiKeySetup | Instruction::BonsaiTopLeaves | Instruction::BonsaiKey
+            )
+        {
+            tx_ctx.bonsai.reset();
+        }
+
         // Reset transaction context in case of error during transaction signing
         if let (
             Instruction::GetTrustedInput { .. }
@@ -697,6 +734,12 @@ fn handle_apdu<'a>(
             ctx.pczt_parser.reset();
             Err(*sw)
         }
+        #[cfg(feature = "variant_testnet")]
+        Instruction::BonsaiKeySetup => handler_bonsai_key_setup(command, &mut ctx.bonsai),
+        #[cfg(feature = "variant_testnet")]
+        Instruction::BonsaiTopLeaves => handler_bonsai_top_leaves(command, &mut ctx.bonsai),
+        #[cfg(feature = "variant_testnet")]
+        Instruction::BonsaiKey => handler_bonsai_key(command, &ctx.bonsai),
         #[cfg(feature = "heap_probe")]
         Instruction::HeapProbe => handler_heap_probe(command),
     }
