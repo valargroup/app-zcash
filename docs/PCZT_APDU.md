@@ -35,8 +35,7 @@ packet with `IncorrectData`, ending the PCZT session:
   `PCZT_TRANSPARENT_OUTPUT`, then `PCZT_ORCHARD_ACTION`, and for V6
   transactions `PCZT_IRONWOOD_ACTION`. A V7 transaction sends
   `PCZT_PQ_OUTPUT` after `PCZT_TRANSPARENT_OUTPUT` instead of any shielded
-  command, with `PCZT_PQ_INPUT` between them when it spends PQ coins (testnet
-  builds only). See "PCZT_PQ_OUTPUT" and "PCZT_PQ_INPUT" below.
+  command, with `PCZT_PQ_INPUT` between them when it spends PQ coins. See "PCZT_PQ_OUTPUT" and "PCZT_PQ_INPUT" below.
 - `PCZT_HEADER` is sent exactly once and contains only the `Pczt` header and
   `common::Global` fields.
 - `PCZT_TRANSPARENT_INPUT` and `PCZT_TRANSPARENT_OUTPUT` are always sent. Use
@@ -547,12 +546,23 @@ Sent only for V7 transactions, after `PCZT_TRANSPARENT_OUTPUT`, as their last bu
 carries the post-quantum outputs of the transparent bundle (ZIP 248):
 
 - output count `CompactSize`, at most `10`
-- per output, 42 bytes: `value u64`, `format u8`, `scheme u8`, `commitment [u8; 32]`
+- per output:
+  - 42 bytes: `value u64`, `format u8`, `scheme u8`, `commitment [u8; 32]`
+  - `key u8`: `0` for a payment, or `1` for change, followed by the Bonsai key it returns to:
+    `account u32` and `index u32` big-endian, the key's public key (40 bytes) and its tag (32
+    bytes) from `INS_BONSAI_KEY`
 
 Outputs follow the count in the same packet and in later ones, each whole within one packet. Only
 format `0` with scheme `1` (Bonsai) is accepted. Each output is shown on the review as a Revision 2
 `tu` unified address holding one PQ receiver (typecode `0x04`, data `scheme || commitment`), for the
 app's network. The last output runs the review.
+
+A change output is accepted only if its tag shows this device set up that public key for that
+account and index, and its commitment is the key's single-key script, as for `PCZT_PQ_INPUT`.
+Otherwise the session ends with `SW_INVALID_TRANSACTION`. Change is hidden from the review, and a
+transaction has at most one change output, transparent or PQ. Every signature, legacy or PQ, is
+refused with `SW_CONDITIONS_OF_USE_NOT_SATISFIED` unless it spends from the change's account. A
+transaction whose only output is change shows it.
 
 Shielded bundles are refused in V7: `PCZT_ORCHARD_ACTION` and `PCZT_IRONWOOD_ACTION` end the
 session with `SW_INVALID_TRANSACTION`. The fee is the legacy and PQ inputs less every legacy and PQ
@@ -566,7 +576,7 @@ amount, script, sequence and two-byte index. Variant 0 allows `SIGHASH_ALL` only
 
 ## PCZT_PQ_INPUT
 
-Testnet builds only, like the Bonsai keys. Sent for a V7 transaction that spends PQ coins, after
+Sent for a V7 transaction that spends PQ coins, after
 `PCZT_TRANSPARENT_OUTPUT` and before `PCZT_PQ_OUTPUT`, with `P2_PCZT_CONTINUE`. A transaction
 without PQ inputs skips it. It carries every PQ input, each a coin of one of this device's Bonsai
 keys:

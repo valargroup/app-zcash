@@ -80,5 +80,4 @@ pub const ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxPqSpentO
 #[cfg(feature = "variant_testnet")]
 pub const ZCASH_PQ_COMMITMENT_PERSONALIZATION: &[u8; 16] = b"ZcashIP273Script";
 // Starts the signature context of a PQ input.
-#[cfg(feature = "variant_testnet")]
 pub const ZCASH_PQ_SIGNATURE_CONTEXT_TAG: &[u8; 16] = b"ZTxPqSigContext_";

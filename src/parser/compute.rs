@@ -553,7 +553,6 @@ pub fn compute_v7_transparent_signature_digest(
 /// (txid, the legacy inputs' amounts and scripts, then `pq_spent_outputs_digest`, S.4b), the
 /// transparent bundle id, then the PQ signature context: its tag and the input's own outpoint,
 /// spent coin, sequence and two-byte position.
-#[cfg(feature = "variant_testnet")]
 pub fn compute_v7_pq_signature_digest(
     tx_info: &TxInfo,
     pq_spent_outputs_digest: &[u8; 32],

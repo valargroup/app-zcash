@@ -4,7 +4,14 @@ import hashlib
 from dataclasses import replace
 
 import pytest
-from application_client.pczt import PcztGlobal, PcztPqInput, PcztPqOutput, PcztTransparentInput, PcztTransparentOutput
+from application_client.pczt import (
+    PcztGlobal,
+    PcztPqInput,
+    PcztPqOutput,
+    PcztTransparentInput,
+    PcztTransparentOutput,
+    PqChangeKey,
+)
 from application_client.zcash_bonsai import BonsaiKey, set_up_key, sign_pq_input, top_path
 from application_client.zcash_command_sender import Errors, ZcashCommandSender
 from application_client.zcash_response_unpacker import unpack_get_public_key_response
@@ -23,20 +30,41 @@ PQ_SIGNING_CONTEXT = b"ZcashT"
 
 # Computed by tests/sighash-vectors: a v7 transaction spending a coin of Bonsai key (0, 0) and, in
 # the mixed one, a coin of the legacy key `LEGACY_PATH`, paying all but the 10,000 fee to `42` x 20.
-_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex("7c81501784fd6ef6f704740411064038f16e9724df589fcc7466e959a454d4fa")
-_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex("c3f655b4665bbe249e544426c63d46e835fb672e7391266f5aafbfcfae502f62")
-_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex("32b2cdc172ab1690b07336b0418b01b279c1e0f9574c333d6cc373a9e286a276")
+_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex("c0e8dd1ae7430419a44b83eb87508354ebdf7ebe6b162fdcf5f2485266d16df9")
+# The PQ spend again, returning `PQ_CHANGE_VALUE` of the payment to Bonsai key (0, 1).
+_NU8_V7_PQ_CHANGE_SIGHASH = bytes.fromhex("c599d36b79bafcab6e2626538cbb29bc7a2e340088d5b3b82db178a22cdec80e")
+_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex("8f8619d95a183600109e4af0310571b4af9e64ef00cc5019190050f5e9786f81")
+_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex("ee8410662a1fd6cc012a51e856015e958840c98ef128696e218c0dea321803a2")
 LEGACY_PATH = "m/44'/1'/0'/0/2"
 LEGACY_KEY_HASH = bytes.fromhex("26c680ec6ac9c0ed760177f92096f1c5571b72ef")
 LEGACY_VALUE = 81_630_485
 PQ_COIN_VALUE = 1_000_000
+PQ_CHANGE_VALUE = 400_000
 FEE = 10_000
 
 
+def _pq_message(digest: bytes) -> bytes:
+    """What the device signs: the context's length, the testnet context, then the digest."""
+    return bytes([len(TESTNET_CONTEXT)]) + TESTNET_CONTEXT + digest
+
+
+def _commitment(key: BonsaiKey) -> bytes:
+    """The commitment of `key`'s single-key script."""
+    return hashlib.sha256(bytes([len(key.public_key)]) + key.public_key + b"\xba").digest()
+
+
+def _pq_change(key: BonsaiKey, account: int, index: int, pays: BonsaiKey | None = None) -> PcztPqOutput:
+    """`PQ_CHANGE_VALUE` back to `key`, which is key `index` of `account`. The coin pays `pays`
+    instead when given."""
+    return PcztPqOutput(
+        value=PQ_CHANGE_VALUE,
+        commitment=_commitment(pays or key),
+        change_key=PqChangeKey(account=account, index=index, public_key=key.public_key, tag=key.tag),
+    )
+
+
 def _pq_input(key: BonsaiKey) -> PcztPqInput:
-    commitment = hashlib.blake2b(
-        bytes([len(key.public_key)]) + key.public_key + b"\xba", digest_size=32, person=b"ZcashIP273Script"
-    ).digest()
+    commitment = _commitment(key)
     return PcztPqInput(
         prevout_txid=bytes([0x77] * 32),
         prevout_index=1,
@@ -185,3 +213,57 @@ def test_pq_signs_in_a_large_transaction(backend, scenario_navigator: NavigateWi
 
     for index in (0, 7):
         assert len(sign_pq_input(client, key, index)) == 7812
+
+
+def test_pq_change_signs(backend, scenario_navigator: NavigateWithScenario):
+    """The review shows the payment and the fee only: the change returns to key (0, 1)."""
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    change_key = set_up_key(client, 0, 1)
+    payment = replace(_payment(False), value=PQ_COIN_VALUE - FEE - PQ_CHANGE_VALUE)
+
+    with client.send_pczt(
+        V7_GLOBAL, [], [payment], pq_inputs=[_pq_input(key)], pq_outputs=[_pq_change(change_key, 0, 1)]
+    ):
+        review_approve(scenario_navigator, "test_pq_change_signs")
+
+    signature = sign_pq_input(client, key, 0)
+    assert verify(key.public_key, _pq_message(_NU8_V7_PQ_CHANGE_SIGHASH), signature)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda key, other: replace(_pq_change(key, 0, 1), change_key=PqChangeKey(0, 1, key.public_key, bytes(32))),
+        lambda key, other: _pq_change(key, 0, 1, pays=other),
+    ],
+    ids=["bad_tag", "pays_another_key"],
+)
+def test_pq_change_not_ours_refused(backend, change):
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    change_key = set_up_key(client, 0, 1)
+    payment = replace(_payment(False), value=PQ_COIN_VALUE - FEE - PQ_CHANGE_VALUE)
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.send_pczt(
+            V7_GLOBAL, [], [payment], pq_inputs=[_pq_input(key)], pq_outputs=[change(change_key, key)]
+        ):
+            pass
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+
+
+def test_pq_change_output_to_another_account_refused(backend, scenario_navigator: NavigateWithScenario):
+    """Change to account 1 is hidden from the review, so a spend from account 0 must not sign."""
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    other_account_key = set_up_key(client, 1, 0)
+    payment = replace(_payment(False), value=PQ_COIN_VALUE - FEE - PQ_CHANGE_VALUE)
+    with client.send_pczt(
+        V7_GLOBAL, [], [payment], pq_inputs=[_pq_input(key)], pq_outputs=[_pq_change(other_account_key, 1, 0)]
+    ):
+        review_approve(scenario_navigator, None, compare=False)
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.pczt_sign_pq(0)
+    assert e.value.status == Errors.SW_CONDITIONS_OF_USE_NOT_SATISFIED

@@ -18,7 +18,7 @@ String responses are encoded as:
 - UTF-8 bytes
 
 PCZT command payload framing is documented separately in
-[PCZT_APDU.md](./PCZT_APDU.md), and the testnet-only Bonsai key and signing commands in
+[PCZT_APDU.md](./PCZT_APDU.md), and the Bonsai key and signing commands in
 [BONSAI_APDU.md](./BONSAI_APDU.md).
 
 ## Status words
@@ -80,6 +80,7 @@ constraint differs by purpose: signing needs to know whether a path is a change
 path, whereas key export must not dictate a shape to the host. The requirement is
 stated with each command below.
 
+Both builds also hold the registered ZIP 32 subtree of Bonsai keys, `65535'/<coin type>'`.
 The testnet build (`variant_testnet`) is installed with `44'/1'` and `32'/1'` instead,
 and accepts coin type `1'` only; a mainnet build accepts coin type `133'` only. In
 both builds, any other coin type is refused with the status word the command uses for

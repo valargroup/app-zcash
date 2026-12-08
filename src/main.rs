@@ -17,9 +17,8 @@
 
 #![no_std]
 #![no_main]
-// Builds the Bonsai hashes for speed in an app otherwise built for size. Only testnet builds
-// carry Bonsai so far.
-#![cfg_attr(feature = "variant_testnet", feature(optimize_attribute))]
+// Builds the Bonsai hashes for speed in an app otherwise built for size.
+#![feature(optimize_attribute)]
 #![cfg_attr(test, feature(custom_test_frameworks))]
 // Under `test` the harness replaces `sample_main`, so nothing reaches the app's own entry points
 // — the swap library path in particular. Their dead-code warnings would bury the test output.
@@ -29,11 +28,9 @@
 #![cfg_attr(test, reexport_test_harness_main = "test_main")]
 
 mod app_ui;
-#[cfg(feature = "variant_testnet")]
 mod bonsai;
 
 mod handlers {
-    #[cfg(feature = "variant_testnet")]
     pub mod bonsai;
     pub mod get_public_key;
     pub mod get_shielded_addr;
@@ -60,18 +57,15 @@ mod zip32;
 use core::mem::{self, MaybeUninit};
 
 use app_ui::menu::ui_menu_main;
-#[cfg(feature = "variant_testnet")]
 use consts::{
     INS_BONSAI_KEY, INS_BONSAI_KEY_SETUP, INS_BONSAI_TOP_LEAVES, INS_PCZT_PQ_INPUT,
     INS_PCZT_SIGN_PQ, INS_PCZT_SIGN_PQ_NEXT, INS_PCZT_SIGN_PQ_PATH, MAX_PCZT_PQ_INPUTS_NUMBER,
     P1_PQ_PATH_MORE,
 };
-#[cfg(feature = "variant_testnet")]
 use handlers::bonsai::{
     handler_bonsai_key, handler_bonsai_key_setup, handler_bonsai_top_leaves,
     handler_pczt_sign_pq_next, handler_pczt_sign_pq_path,
 };
-#[cfg(feature = "variant_testnet")]
 use handlers::pczt::{handler_pczt_pq_input, handler_pczt_sign_pq};
 use handlers::{
     get_public_key::handler_get_public_key, get_shielded_addr::handler_get_shielded_addr,
@@ -262,26 +256,19 @@ pub enum Instruction {
     PcztInvalid {
         sw: AppSW,
     },
-    #[cfg(feature = "variant_testnet")]
     BonsaiKeySetup,
-    #[cfg(feature = "variant_testnet")]
     BonsaiTopLeaves,
-    #[cfg(feature = "variant_testnet")]
     BonsaiKey,
-    #[cfg(feature = "variant_testnet")]
     PcztPqInput {
         first: bool,
         last: bool,
     },
-    #[cfg(feature = "variant_testnet")]
     PcztSignPq {
         input_index: usize,
     },
-    #[cfg(feature = "variant_testnet")]
     PcztSignPqPath {
         more: bool,
     },
-    #[cfg(feature = "variant_testnet")]
     PcztSignPqNext,
     #[cfg(feature = "heap_probe")]
     HeapProbe,
@@ -422,18 +409,13 @@ impl TryFrom<ApduHeader> for Instruction {
                     sw: AppSW::WrongP1P2,
                 })
             }
-            #[cfg(feature = "variant_testnet")]
             (INS_BONSAI_KEY_SETUP, 0, 0) => Ok(Instruction::BonsaiKeySetup),
-            #[cfg(feature = "variant_testnet")]
             (INS_BONSAI_TOP_LEAVES, 0, 0) => Ok(Instruction::BonsaiTopLeaves),
-            #[cfg(feature = "variant_testnet")]
             (INS_BONSAI_KEY, 0, 0) => Ok(Instruction::BonsaiKey),
-            #[cfg(feature = "variant_testnet")]
             (INS_BONSAI_KEY_SETUP | INS_BONSAI_TOP_LEAVES | INS_BONSAI_KEY, _, _) => {
                 Err(AppSW::WrongP1P2)
             }
             // The PQ inputs always precede the PQ outputs, so they never finish the PCZT.
-            #[cfg(feature = "variant_testnet")]
             (INS_PCZT_PQ_INPUT, p1, P2_PCZT_CONTINUE)
                 if p1 == P1_FIRST || p1 == P1_NEXT || p1 == P1_LAST =>
             {
@@ -442,25 +424,20 @@ impl TryFrom<ApduHeader> for Instruction {
                     last: p1 == P1_LAST,
                 })
             }
-            #[cfg(feature = "variant_testnet")]
             (INS_PCZT_SIGN_PQ, 0, p2) if usize::from(p2) < MAX_PCZT_PQ_INPUTS_NUMBER => {
                 Ok(Instruction::PcztSignPq {
                     input_index: usize::from(p2),
                 })
             }
-            #[cfg(feature = "variant_testnet")]
             (INS_PCZT_SIGN_PQ_PATH, p1 @ (0 | P1_PQ_PATH_MORE), 0) => {
                 Ok(Instruction::PcztSignPqPath {
                     more: p1 == P1_PQ_PATH_MORE,
                 })
             }
-            #[cfg(feature = "variant_testnet")]
             (INS_PCZT_SIGN_PQ_NEXT, 0, 0) => Ok(Instruction::PcztSignPqNext),
-            #[cfg(feature = "variant_testnet")]
             (INS_PCZT_PQ_INPUT | INS_PCZT_SIGN_PQ, _, _) => Ok(Instruction::PcztInvalid {
                 sw: AppSW::WrongP1P2,
             }),
-            #[cfg(feature = "variant_testnet")]
             (INS_PCZT_SIGN_PQ_PATH | INS_PCZT_SIGN_PQ_NEXT, _, _) => Err(AppSW::WrongP1P2),
             #[cfg(feature = "heap_probe")]
             (INS_HEAP_PROBE, 0, 0) => Ok(Instruction::HeapProbe),
@@ -543,7 +520,6 @@ fn show_status_and_home_if_needed(
             (true, StatusType::Transaction)
         }
         // A PQ signature that finishes the transaction ends with its last, empty part.
-        #[cfg(feature = "variant_testnet")]
         (Instruction::PcztSignPqNext, AppSW::Ok)
             if tx_ctx.is_finished() && !tx_ctx.bonsai.is_signing() =>
         {
@@ -688,7 +664,6 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
         let is_error = status != AppSW::Ok;
         let is_finished = tx_ctx.is_finished();
 
-        #[cfg(feature = "variant_testnet")]
         if is_error
             && matches!(
                 ins,
@@ -730,7 +705,6 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
         {
             tx_ctx.reset(Default::default());
         }
-        #[cfg(feature = "variant_testnet")]
         if let (Instruction::PcztPqInput { .. } | Instruction::PcztSignPq { .. }, true) =
             (&ins, is_error)
         {
@@ -806,23 +780,16 @@ fn handle_apdu<'a>(
             ctx.pczt_parser.reset();
             Err(*sw)
         }
-        #[cfg(feature = "variant_testnet")]
         Instruction::BonsaiKeySetup => handler_bonsai_key_setup(command, &mut ctx.bonsai),
-        #[cfg(feature = "variant_testnet")]
         Instruction::BonsaiTopLeaves => handler_bonsai_top_leaves(command, &mut ctx.bonsai),
-        #[cfg(feature = "variant_testnet")]
         Instruction::BonsaiKey => handler_bonsai_key(command, &ctx.bonsai),
-        #[cfg(feature = "variant_testnet")]
         Instruction::PcztPqInput { first, last } => {
             handler_pczt_pq_input(command, ctx, *first, *last)
         }
-        #[cfg(feature = "variant_testnet")]
         Instruction::PcztSignPq { input_index } => handler_pczt_sign_pq(command, ctx, *input_index),
-        #[cfg(feature = "variant_testnet")]
         Instruction::PcztSignPqPath { more } => {
             handler_pczt_sign_pq_path(command, &mut ctx.bonsai, *more)
         }
-        #[cfg(feature = "variant_testnet")]
         Instruction::PcztSignPqNext => handler_pczt_sign_pq_next(command, &mut ctx.bonsai),
         #[cfg(feature = "heap_probe")]
         Instruction::HeapProbe => handler_heap_probe(command),

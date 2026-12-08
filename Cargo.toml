@@ -76,6 +76,10 @@ default = ["ledger_device_sdk/nano_nbgl", "legacy_path"]
 # prefixes and coin type never ship under the mainnet install parameters, nor the reverse.
 variant_testnet = ["ledger_device_sdk/variant_0"]
 
+# The testnet build, encoding addresses and deriving Bonsai keys for Regtest. Regtest shares coin
+# type 1 and the transparent prefixes with Testnet, so it keeps the testnet install parameters.
+variant_regtest = ["variant_testnet"]
+
 # Enables debug logging
 debug = ["ledger_device_sdk/debug", "ledger_device_sdk/log_debug"]
 
@@ -99,7 +103,8 @@ unit_test = ["ledger_device_sdk/unit_test"]
 
 [package.metadata.ledger]
 curve = ["secp256k1", "jubjub"]
-path = ["44'/133'", "32'/133'"]
+# 65534'/133' is the registered ZIP 32 subtree that holds Bonsai keys. See `src/bonsai/derive.rs`.
+path = ["44'/133'", "32'/133'", "65534'/133'"]
 name = "Zcash"
 flags = "0x800"
 builtin_target = true

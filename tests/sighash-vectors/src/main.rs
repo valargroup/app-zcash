@@ -223,8 +223,12 @@ fn v7_transaction(fixture: &Fixture) -> TransactionData<Unsigned> {
     .unwrap()
 }
 
-/// The Speculos seed's testnet Bonsai key (0, 0), from `tests/testnet-vectors`.
-const BONSAI_PUBLIC_KEY_0_0: &str = "a780be4c0c6bad1c452fabf05f6fa729ae0733902ae7ee94d2f5bde5f7ca46ac112af12388cc6847";
+/// The Speculos seed's Bonsai key (0, 0) on testnet, mainnet and Regtest, from `tests/testnet-vectors`.
+const TESTNET_BONSAI_PUBLIC_KEY_0_0: &str = "d8adf35e705a7a2e35f64c10f47890539bd27a0411e3c4ad72ec9c0c906ba935b86d40f9d33814c2";
+const MAINNET_BONSAI_PUBLIC_KEY_0_0: &str = "20d1b9c3c2efd4270c5df6ae24678ee254d287ca879768499e79c18ecad94e923ec989d6d9e3c92d";
+const REGTEST_BONSAI_PUBLIC_KEY_0_0: &str = "d8adf35e705a7a2e35f64c10f47890539bd27a0411e3c4ad72ec9c0c906ba935b86d40f9d33814c2";
+/// The Speculos seed's testnet Bonsai key (0, 1), which the change vector pays.
+const TESTNET_BONSAI_PUBLIC_KEY_0_1: &str = "be6d4ef13de603da127f77bee086d279492772c3e19e3b35848f3a2138432d9a095b494244d60e2d";
 /// Hash160 of the Speculos seed's testnet key `m/44'/1'/0'/0/2`, which the testnet test checks.
 const TESTNET_INPUT_KEY_HASH: &str = "26c680ec6ac9c0ed760177f92096f1c5571b72ef";
 const PQ_PREVOUT_TXID: [u8; 32] = [0x77; 32];
@@ -232,20 +236,29 @@ const PQ_COIN_VALUE: u64 = 1_000_000;
 const LEGACY_PREVOUT_TXID: &str = "58854aa4e2e3b82aa2040c0bc3a6dc9b8ac6acb5e15bf0cfeacd09e77249c18a";
 const LEGACY_VALUE: u64 = 81_630_485;
 const PQ_SPEND_FEE: u64 = 10_000;
+/// What the change vector returns to the Bonsai key it names.
+const PQ_CHANGE_VALUE: u64 = 400_000;
 
-/// The coin of Bonsai key (0, 0) that the PQ spend vectors spend.
-fn pq_coin() -> PqTxOut {
-    let public_key = hex::decode(BONSAI_PUBLIC_KEY_0_0).unwrap();
+/// A coin of `value` paying the Bonsai key `public_key`.
+fn pq_output(public_key: &str, value: u64) -> PqTxOut {
+    let public_key = hex::decode(public_key).unwrap();
     PqTxOut::new(
-        Zatoshis::from_u64(PQ_COIN_VALUE).unwrap(),
+        Zatoshis::from_u64(value).unwrap(),
         ParameterSet::Bonsai,
         single_key::commitment(ParameterSet::Bonsai, &public_key).unwrap(),
     )
 }
 
-/// A v7 transaction under NU8 spending `pq_coin` (output 1 of `PQ_PREVOUT_TXID`) and, if `legacy`,
-/// a coin of the testnet key `m/44'/1'/0'/0/2`, paying all but `PQ_SPEND_FEE` to `42` × 20.
-fn pq_spend(legacy: bool) -> TransactionData<Unsigned> {
+/// The coin of the Bonsai key `public_key` that the PQ spend vectors spend.
+fn pq_coin(public_key: &str) -> PqTxOut {
+    pq_output(public_key, PQ_COIN_VALUE)
+}
+
+/// A v7 transaction under NU8 spending a PQ coin (output 1 of `PQ_PREVOUT_TXID`) and, if `legacy`,
+/// a coin of the testnet key `m/44'/1'/0'/0/2`, paying all but `PQ_SPEND_FEE` to `42` × 20, less
+/// `PQ_CHANGE_VALUE` returned to the Bonsai key `change`, when given. The PQ input does not name its
+/// key: only its digest does, through the spent coin.
+fn pq_spend(legacy: bool, change: Option<&str>) -> TransactionData<Unsigned> {
     let legacy_value = if legacy { LEGACY_VALUE } else { 0 };
     let spent = legacy
         .then(|| TxOut::new(Zatoshis::from_u64(LEGACY_VALUE).unwrap(), script(&format!("76a914{TESTNET_INPUT_KEY_HASH}88ac"))))
@@ -255,7 +268,8 @@ fn pq_spend(legacy: bool) -> TransactionData<Unsigned> {
         .iter()
         .map(|_| TxIn::from_parts(OutPoint::new(bytes(LEGACY_PREVOUT_TXID), 0), (), 0))
         .collect();
-    let paid = legacy_value + PQ_COIN_VALUE - PQ_SPEND_FEE;
+    let change = change.map(|public_key| pq_output(public_key, PQ_CHANGE_VALUE));
+    let paid = legacy_value + PQ_COIN_VALUE - PQ_SPEND_FEE - change.as_ref().map_or(0, |_| PQ_CHANGE_VALUE);
     let vout = vec![TxOut::new(Zatoshis::from_u64(paid).unwrap(), script(&format!("76a914{}88ac", "42".repeat(20))))];
     let mut fields = V7Fields::default();
     let fee = i64::try_from(PQ_SPEND_FEE).unwrap();
@@ -271,14 +285,14 @@ fn pq_spend(legacy: bool) -> TransactionData<Unsigned> {
         None,
         None,
         fields,
-        Some(PqParts::from_parts(vec![pq_input], Vec::new())),
+        Some(PqParts::from_parts(vec![pq_input], change.into_iter().collect())),
     )
     .unwrap()
 }
 
-/// The ZIP 248 digest that PQ input 0 of `tx`, spending `pq_coin`, signs.
-fn pq_sighash(tx: &TransactionData<Unsigned>) -> [u8; 32] {
-    *V7SignatureHashes::new(tx, &[pq_coin()]).unwrap().pq_signature_hash(0).unwrap().as_ref()
+/// The ZIP 248 digest that PQ input 0 of `tx`, spending the coin of `public_key`, signs.
+fn pq_sighash(tx: &TransactionData<Unsigned>, public_key: &str) -> [u8; 32] {
+    *V7SignatureHashes::new(tx, &[pq_coin(public_key)]).unwrap().pq_signature_hash(0).unwrap().as_ref()
 }
 
 fn shielded_sighash(tx: &TransactionData<Unsigned>) -> [u8; 32] {
@@ -339,12 +353,31 @@ fn main() {
         "_NU8_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex(\"{}\")",
         hex::encode(transparent_sighash(&v7_transaction(transparent_only), transparent_only))
     );
-    println!("_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex(\"{}\")", hex::encode(pq_sighash(&pq_spend(false))));
-    let mixed = pq_spend(true);
-    println!("_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex(\"{}\")", hex::encode(pq_sighash(&mixed)));
+    let spend = pq_spend(false, None);
+    println!(
+        "_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex(\"{}\")",
+        hex::encode(pq_sighash(&spend, TESTNET_BONSAI_PUBLIC_KEY_0_0))
+    );
+    println!(
+        "_NU8_V7_MAINNET_PQ_SPEND_SIGHASH = bytes.fromhex(\"{}\")",
+        hex::encode(pq_sighash(&spend, MAINNET_BONSAI_PUBLIC_KEY_0_0))
+    );
+    println!(
+        "_NU8_V7_REGTEST_PQ_SPEND_SIGHASH = bytes.fromhex(\"{}\")",
+        hex::encode(pq_sighash(&spend, REGTEST_BONSAI_PUBLIC_KEY_0_0))
+    );
+    println!(
+        "_NU8_V7_PQ_CHANGE_SIGHASH = bytes.fromhex(\"{}\")",
+        hex::encode(pq_sighash(&pq_spend(false, Some(TESTNET_BONSAI_PUBLIC_KEY_0_1)), TESTNET_BONSAI_PUBLIC_KEY_0_0))
+    );
+    let mixed = pq_spend(true, None);
+    println!(
+        "_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex(\"{}\")",
+        hex::encode(pq_sighash(&mixed, TESTNET_BONSAI_PUBLIC_KEY_0_0))
+    );
     let legacy_script = script(&format!("76a914{TESTNET_INPUT_KEY_HASH}88ac"));
     println!(
         "_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex(\"{}\")",
-        hex::encode(first_input_sighash(&mixed, &legacy_script, LEGACY_VALUE, &[pq_coin()]))
+        hex::encode(first_input_sighash(&mixed, &legacy_script, LEGACY_VALUE, &[pq_coin(TESTNET_BONSAI_PUBLIC_KEY_0_0)]))
     );
 }

@@ -1,5 +1,6 @@
 //! Bonsai post-quantum keys: setting one up from the device seed, handing the wallet its public
-//! data, and signing with it. Testnet builds only while the wallet's key derivation is provisional.
+//! data, and signing with it. The derivation follows the wallet's, whose context string and ZIP
+//! number are still provisional (see `derive`).
 //!
 //! Setting up a key computes its top tree's 512 leaves, about 11 s on a Nano S Plus. The device
 //! sends them as it makes them and keeps only the root, so the wallet stores the leaves and later

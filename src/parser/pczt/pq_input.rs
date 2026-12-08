@@ -1,5 +1,4 @@
 //! Post-quantum inputs of a ZIP 248 v7 transaction: coins held by this device's Bonsai keys.
-//! Testnet builds only, like the keys.
 //!
 //! Each input names its key and carries the key's public key with the tag the device returned when
 //! it set the key up. A good tag shows this device made that public key, so the device trusts its
@@ -12,16 +11,11 @@ use super::*;
 use crate::bonsai::{self, TAG_BYTES};
 use crate::consts::MAX_PCZT_PQ_INPUTS_NUMBER;
 use crate::parser::compute::{compute_v7_pq_signature_digest, compute_v7_pq_spent_outputs_digest};
-use crate::parser::personalization::{
-    ZCASH_PQ_COMMITMENT_PERSONALIZATION, ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION,
+use crate::parser::personalization::ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION;
+
+use super::pq::{
+    PQ_FORMAT_0, PQ_OUTPUT_SIZE, PQ_SCHEME_BONSAI, PUBLIC_KEY_SIZE, single_key_commitment,
 };
-use ledger_device_sdk::hash::blake2::Blake2b_256;
-
-use super::pq::{PQ_FORMAT_0, PQ_OUTPUT_SIZE, PQ_SCHEME_BONSAI};
-
-/// `OP_CHECKBONSAISIG`, which ends a single-key Bonsai script.
-const OP_CHECKBONSAISIG: u8 = 0xba;
-const PUBLIC_KEY_SIZE: usize = 2 * bonsai::N;
 /// Outpoint, sequence, spent coin, account, key index, public key and tag.
 const PQ_INPUT_SIZE: usize =
     PREVOUT_SIZE + 4 + PQ_OUTPUT_SIZE + 4 + 4 + PUBLIC_KEY_SIZE + TAG_BYTES;
@@ -140,15 +134,7 @@ impl PcztParser {
             tag.try_into().unwrap(),
         )
         .map_err(ParserError::from_sw)?;
-        // The single-key script: push the public key, then OP_CHECKBONSAISIG.
-        let mut commitment = [0u8; 32];
-        let mut hasher = Blake2b_256::new();
-        ok!(hasher.init_with_perso(ZCASH_PQ_COMMITMENT_PERSONALIZATION));
-        ok!(hasher.update(&[PUBLIC_KEY_SIZE as u8])); // 40, one push opcode.
-        ok!(hasher.update(&input.public_key));
-        ok!(hasher.update(&[OP_CHECKBONSAISIG]));
-        ok!(hasher.finalize(&mut commitment));
-        if commitment[..] != input.coin[10..] {
+        if single_key_commitment(&input.public_key)?[..] != input.coin[10..] {
             return Err(ParserError::from_str("PQ input coin does not pay its key"));
         }
 

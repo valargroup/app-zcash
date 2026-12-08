@@ -1,9 +1,11 @@
 # Bonsai APDU commands
 
 Bonsai keys are the post-quantum transparent keys that v7 transactions spend
-from. Only testnet builds (`variant_testnet`) answer these commands, while the
-wallet's key derivation is still provisional. Other builds return
-`InsNotSupported` (`0x6D00`).
+from. Mainnet and testnet builds both answer these commands, each deriving the
+keys of its own network.
+
+The wallet's context string and ZIP number are still provisional. A build for
+release must carry the final values, because changing either changes every key.
 
 All commands use `CLA = 0xE0`, and `P1 = 0x00` and `P2 = 0x00` unless a
 command says otherwise. Any other `P1` or `P2` returns `WrongP1P2` (`0x6B00`).
@@ -15,9 +17,10 @@ does under the draft ZIP 333: the registered ZIP 32 key
 `m_ctx / 333' / coin_type' / account' / 0'` under the context string
 `Zcash PQ transparent keys`, where `0'` is the external scope, then the full-width
 cryptovalue of child `index'` with path tag `[1, 0]`: scheme 1 (Bonsai), then
-mode 0 (regular). The network enters only through the coin type, 1 on testnet.
-The first 60 bytes are the key's 40-byte secret and its 20-byte public seed,
-the inputs of ZPQ-B2SB-160 (`zpq-blake2-160` 0.4.0-rc.2) key generation.
+mode 0 (regular). The network enters only through the coin type, 133 on mainnet
+and 1 otherwise, so testnet and regtest builds derive the same keys. The first
+60 bytes are the key's 40-byte secret and its 20-byte public seed, the inputs of
+ZPQ-B2SB-160 (`zpq-blake2-160` 0.4.0-rc.2) key generation.
 
 `account` must be below `2^31` and `index` below `2^31 - 1`. Others return
 `IncorrectData` (`0x6A80`).

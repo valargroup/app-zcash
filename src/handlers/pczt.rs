@@ -13,14 +13,10 @@ fn are_pczt_transparent_signatures_done(ctx: &TxContext) -> bool {
 
 fn are_pczt_signatures_done(ctx: &TxContext) -> bool {
     let ironwood_done = ctx.pczt_parser.are_ironwood_signatures_done();
-    #[cfg(feature = "variant_testnet")]
-    let pq_done = ctx.pczt_parser.are_pq_signatures_done();
-    #[cfg(not(feature = "variant_testnet"))]
-    let pq_done = true;
     are_pczt_transparent_signatures_done(ctx)
         && ctx.pczt_parser.are_orchard_signatures_done()
         && ironwood_done
-        && pq_done
+        && ctx.pczt_parser.are_pq_signatures_done()
 }
 
 fn reset_pczt_parser_after_error(ctx: &mut TxContext) {
@@ -300,8 +296,7 @@ pub fn handler_pczt_pq_output<'a>(
 }
 
 /// Parses the PQ inputs of a v7 transaction, the stage between its transparent outputs and its PQ
-/// outputs. Testnet builds only.
-#[cfg(feature = "variant_testnet")]
+/// outputs.
 // See `handler_pczt_sign_pq`.
 #[inline(never)]
 pub fn handler_pczt_pq_input<'a>(
@@ -342,7 +337,6 @@ pub fn handler_pczt_pq_input<'a>(
 /// Starts the Bonsai signature of PQ input `input_index` of the approved PCZT, and replies with the
 /// top-tree leaf whose path the host sends next, as a big-endian u16. The signature itself follows
 /// over `INS_PCZT_SIGN_PQ_PATH` and `INS_PCZT_SIGN_PQ_NEXT`.
-#[cfg(feature = "variant_testnet")]
 // Not inlined: `handle_apdu`'s frame is on the stack for every command, Orchard signing included.
 #[inline(never)]
 pub fn handler_pczt_sign_pq<'a>(
