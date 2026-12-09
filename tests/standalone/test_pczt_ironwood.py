@@ -655,8 +655,9 @@ def test_pczt_change_in_another_account_yields_no_signature(
         pczt_global = PCZT_V6_GLOBAL
         bundles = {"ironwood_bundle": _valid_ironwood_bundle()}
 
-    # The review shows the recipient alone: the foreign-account output is hidden, so the user has
-    # nothing to refuse on. Approving is the attacker's premise, not the defence.
+    # Spending transparent value, the review shows the recipient alone: the foreign-account output is
+    # hidden as change. Spending shielded value, it is shown by its account, which the user can still
+    # miss. Either way, approving is the attacker's premise, not the defence.
     with client.send_pczt(
         pczt_global=pczt_global,
         transparent_inputs=transparent_inputs,
@@ -2574,7 +2575,8 @@ def _assert_own_account_ironwood_refused(
 
 @pytest.mark.parametrize("name, vector", _OWN_ACCOUNT_TRANSFER_VECTORS.items(), ids=_OWN_ACCOUNT_TRANSFER_VECTORS.keys())
 def test_pczt_ironwood_own_account_transfer_signs(backend, scenario_navigator: NavigateWithScenario, name, vector):
-    """Every OVK policy draws the same screens for one address scope: amount, account and that address."""
+    """Every OVK policy draws the same screens for one address scope: amount, account, then the address for the
+    external scope only, since an internal address is never shown."""
     scope = name.split("_address")[0]
     client = ZcashCommandSender(backend)
     client.own_account_consent = own_account_consent(scenario_navigator)

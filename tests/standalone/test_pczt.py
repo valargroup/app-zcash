@@ -2271,6 +2271,32 @@ def test_pczt_sign_tx_v5_orchard_to_orchard_with_change(
     )
 
 
+def test_pczt_sign_tx_v5_orchard_self_transfer_displays_the_account(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    """Every output returns to the spending account as change, so the review reveals it by its account."""
+    client = ZcashCommandSender(backend)
+    change = _mixed_real_and_dummy_orchard_bundle().actions[1]
+    actions = [_valid_orchard_action(), change]
+    bundle = PcztOrchardBundle(
+        actions=actions,
+        value_balance=sum(action.spend_value - action.value for action in actions),
+        flags=3,
+        anchor=bytes.fromhex("699c780066f179ff12b26a5ec5b1af3d418eb0eadec3d3b18f10c91d97b33109"),
+    )
+
+    with client.send_pczt(
+        pczt_global=PcztGlobal(),
+        transparent_inputs=[],
+        transparent_outputs=[],
+        orchard_bundle=bundle,
+    ):
+        _review_approve(scenario_navigator, "test_sign_tx_v5_orchard_self_transfer_displays_the_account")
+
+    assert len(client.pczt_sign_orchard(action_index=0).data) == 64
+
+
 def test_pczt_sign_tx_v5_orchard_dummy_spend_signature_is_refused(
     backend,
     scenario_navigator: NavigateWithScenario,
@@ -2553,7 +2579,8 @@ def _assert_own_account_orchard_refused(client: ZcashCommandSender, own_action: 
     ids=_OWN_ACCOUNT_ORCHARD_TRANSFER_VECTORS.keys(),
 )
 def test_pczt_orchard_own_account_transfer_signs(backend, scenario_navigator: NavigateWithScenario, name, vector):
-    """Every OVK policy signs and draws the same screens for one address scope: `Account index 2` and that address."""
+    """Every OVK policy signs and draws the same screens for one address scope: `2nd Account`, then the address
+    for the external scope only, since an internal address is never shown."""
     scope = name.split("_address")[0]
     client = ZcashCommandSender(backend)
     client.own_account_consent = own_account_consent(scenario_navigator)

@@ -1699,9 +1699,9 @@ checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
 name = "ledger_device_sdk"
-version = "1.47.1"
+version = "1.48.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e34bc6d708c5486861e04407364a62d81262f7386963c769ca82573c94a89fd"
+checksum = "3a6fabe4ffc0c2874e0d9062b91d8b9b253336131fab28b7b04ee210e6cfd03d"
 dependencies = [
  "const-zero",
  "include_gif",
@@ -1715,9 +1715,9 @@ dependencies = [
 
 [[package]]
 name = "ledger_secure_sdk_sys"
-version = "1.19.0"
+version = "1.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c73100d179b936b6ab37105d9df63b6290eb4e4d70d838f151398bdadd8feec4"
+checksum = "a68cb6ca7d64f117b5b78546bf46e3735d62aa0d69b79480ff469ff02ba30857"
 dependencies = [
  "bindgen",
  "cc",
@@ -2866,9 +2866,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.150"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8014e44b4736ed0538adeecded0fce2a272f22dc9578a7eb6b2d9993c74cfb9"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -3504,7 +3504,7 @@ dependencies = [
 
 [[package]]
 name = "zcash"
-version = "3.11.2"
+version = "3.11.3"
 dependencies = [
  "arrayvec",
  "bs58",

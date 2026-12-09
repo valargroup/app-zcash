@@ -57,7 +57,7 @@ use crate::parser::orchard_decipher::{
 use crate::parser::{HASH_SIZE, ORCHARD_MEMO_SIZE};
 use crate::tx::{
     Hashers, OutputAddressKind, TransferType, TxInfo, TxOutput, TxOutputMemo, TxPool,
-    TxSigningState,
+    TxSigningState, reveal_self_transfer_outputs, reveal_transparent_change,
 };
 use crate::utils::blake2b_256_pers::{AsWriter as _, Blake2b256Personalization as _};
 use crate::utils::ensure_heap_headroom;
@@ -411,8 +411,8 @@ fn parse_user_address_receivers(
 /// Parse `tag u8 · len u8 · value[len]` output extensions.
 ///
 /// Strict: an unknown extension may change the output's meaning, so any unknown, repeated,
-/// mis-sized or truncated entry is refused. An account declaration and a user address are mutually
-/// exclusive: the first names an output the wallet owns, the second one it pays.
+/// mis-sized or truncated entry is refused. An account declaration may come with the user address
+/// the user entered for that account, which the review then shows in place of the bare receiver.
 fn parse_output_extensions(
     reader: &mut ByteReader<'_>,
     kind: OutputKind,
@@ -470,10 +470,6 @@ fn parse_output_extensions(
             }
             _ => return Err(ParserError::from_str("Unknown PCZT output extension")),
         }
-    }
-
-    if extensions.account.is_some() && extensions.user_address.is_some() {
-        return Err(refused_user_address());
     }
 
     Ok(extensions)
@@ -558,13 +554,21 @@ fn own_account_path(source: &Bip32Path, account: u32) -> Result<Bip32Path, Parse
     Ok(path)
 }
 
-/// Record an output proven to pay another seed account; shown by account, as no wallet displays
-/// its internal address.
+/// Record an output proven to pay another seed account. It is shown by account, and by address
+/// only when that address is one the account gives out: no wallet shows its internal addresses.
+/// The address the user entered, when the host sends it, is the one shown.
 fn push_own_account_output(
     tx_info: &mut TxInfo,
     output: DecipheredOrchardOutput,
     account: u32,
+    address_kind: OutputAddressKind,
+    user_address: Option<&UserAddressReceivers>,
 ) -> Result<(), ParserError> {
+    // Refused at recognition already; checked again so that no path can drop the address unseen.
+    if address_kind == OutputAddressKind::Internal && user_address.is_some() {
+        return Err(refused_user_address());
+    }
+
     claim_retained_shielded_output(tx_info)?;
     claim_displayed_shielded_output(tx_info)?;
 
@@ -572,12 +576,34 @@ fn push_own_account_output(
         .outputs
         .try_reserve(1)
         .map_err(|_| ParserError::from_sw(AppSW::NotEnoughMemorySpace))?;
-    let address = UnifiedAddress::try_from_items(
-        Revision::R0,
-        alloc::vec![Uitem::Data(Receiver::Orchard(output.raw_address))],
-    )
-    .map(|address| address.encode(&ZCASH_NETWORK))
-    .map_err(|_| ParserError::from_str("Cannot encode PCZT own-account output address"))?;
+    let (address, address_kind) = match (address_kind, user_address) {
+        (OutputAddressKind::Internal, _) => (String::new(), OutputAddressKind::Internal),
+        (OutputAddressKind::Owned, Some(receivers)) => (
+            user_unified_address(
+                receivers,
+                UserReceiver::Orchard(output.raw_address),
+                ZCASH_NETWORK,
+            )?,
+            OutputAddressKind::UserEntered,
+        ),
+        (OutputAddressKind::Owned, None) => (
+            UnifiedAddress::try_from_items(
+                Revision::R0,
+                alloc::vec![Uitem::Data(Receiver::Orchard(output.raw_address))],
+            )
+            .map(|address| address.encode(&ZCASH_NETWORK))
+            .map_err(|_| ParserError::from_str("Cannot encode PCZT own-account output address"))?,
+            OutputAddressKind::Owned,
+        ),
+        (
+            OutputAddressKind::Transparent
+            | OutputAddressKind::UserEntered
+            | OutputAddressKind::ShieldedReceiverOnly,
+            _,
+        ) => {
+            return Err(ParserError::from_sw(AppSW::TechnicalProblem));
+        }
+    };
     let memo = match output.memo.as_ref() {
         Some(memo) => memo_display(tx_info, memo)?,
         None => None,
@@ -595,7 +621,7 @@ fn push_own_account_output(
         memo,
         pool: TxPool::Orchard,
         own_account: Some(account),
-        address_kind: OutputAddressKind::Owned,
+        address_kind,
     });
 
     Ok(())
@@ -1352,7 +1378,9 @@ impl PcztParser {
     }
 
     /// Accept a declared account only if the note decrypts under its IVK and fully validates;
-    /// otherwise refuse, never falling back to the undeclared paths.
+    /// otherwise refuse, never falling back to the undeclared paths. The address kind says which
+    /// IVK opened it: `Internal` for the internal one, `Owned` for the external one. A user address
+    /// is refused on an internal one.
     #[inline(never)]
     fn recognize_own_account_output(
         &self,
@@ -1362,7 +1390,7 @@ impl PcztParser {
         out_ciphertext: &[u8; ORCHARD_OUT_CIPHERTEXT_SIZE],
         note_version: u8,
         refusal: &'static str,
-    ) -> Result<DecipheredOrchardOutput, ParserError> {
+    ) -> Result<(DecipheredOrchardOutput, OutputAddressKind), ParserError> {
         let keys = tx_info
             .own_account_keys
             .iter()
@@ -1388,9 +1416,20 @@ impl PcztParser {
             out_ciphertext: *out_ciphertext,
         };
 
-        for ivk in [&keys.internal_ivk, &keys.external_ivk] {
+        for (ivk, address_kind) in [
+            (&keys.internal_ivk, OutputAddressKind::Internal),
+            (&keys.external_ivk, OutputAddressKind::Owned),
+        ] {
             match decipher_value_with_ivk(ivk, &action, note_version) {
-                Ok(Some(output)) => return Ok(output),
+                // No user enters an internal address, so one declared for it cannot describe the
+                // output. Answered at once, like any failed declaration: the host built the output.
+                Ok(Some(_))
+                    if address_kind == OutputAddressKind::Internal
+                        && self.current_action.output_user_address.is_some() =>
+                {
+                    return Err(refused_user_address());
+                }
+                Ok(Some(output)) => return Ok((output, address_kind)),
                 Ok(None) => {}
                 Err(ledger_zcash_crypto::Error::OutOfMemory) => {
                     return Err(ParserError::from_sw(AppSW::NotEnoughMemorySpace));
@@ -1806,9 +1845,9 @@ mod tests {
     };
 
     #[test_case]
-    const USER_ADDRESS_REFUSES_AN_ACCOUNT_DECLARATION_BESIDE_IT: TestType = TestType {
+    const USER_ADDRESS_KEEPS_AN_ACCOUNT_DECLARATION_BESIDE_IT: TestType = TestType {
         modname: module_path!(),
-        name: "user_address_refuses_an_account_declaration_beside_it",
+        name: "user_address_keeps_an_account_declaration_beside_it",
         f: || {
             let account = [PCZT_OUTPUT_EXTENSION_ACCOUNT, 4, 1, 0, 0, 0];
             let address = user_address_block(&[]);
@@ -1818,7 +1857,10 @@ mod tests {
             address_first.extend_from_slice(&account);
 
             for block in [&account_first, &address_first] {
-                if user_address(OutputKind::Shielded, block).is_ok() {
+                let extensions =
+                    parse_output_extensions(&mut ByteReader::new(block), OutputKind::Shielded)
+                        .map_err(|_| ())?;
+                if extensions.account != Some(1) || extensions.user_address.is_none() {
                     return Err(());
                 }
             }

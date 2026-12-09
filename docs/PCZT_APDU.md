@@ -296,7 +296,14 @@ account, so its failure is not answered on the action:
   and memory whether it was refused or recognized as change.
 - When every output is change, the review reveals it, and more retained shielded
   outputs than the review can show are refused the same way: whether they are all
-  change depends on the account's keys.
+  change depends on the account's keys. Each revealed output is shown by its amount,
+  its `Output #i privacy`, and as `Output #i account` with the account of the change path, named by its
+  ordinal from 1 (`1st Account` for account `0`), never by its address: change pays an internal address, which
+  wallets never show their user.
+- When a transaction spends Orchard or Ironwood value, its transparent change is
+  revealed the same way, beside the recipients: the value it carries becomes
+  public, so its amount, `Public (transparent)` and its account are shown rather
+  than hidden as change.
 - Where the review would start, at the Orchard trailer in V5 or the
   Ironwood trailer in V6, the app shows `Transaction cannot be verified` in its
   place. Both of its buttons reject: the screen answers `Deny`, like a rejected
@@ -327,8 +334,10 @@ the `notePlaintextVersion` byte, which is then mandatory: the version byte is
 what keeps the two optional parts apart, so a 117-byte packet, or an extension
 sent without the version byte, is refused.
 
-Tags `0x01` and `0x02` are mutually exclusive on one output. Tag `0x02` is
-accepted from app version 3.11.0.
+Tag `0x02` is accepted from app version 3.11.0. Tags `0x01` and `0x02` may go
+together on one output from app version 3.11.3: the output pays another account
+of the seed, and the review shows the unified address the user entered for it.
+Earlier versions refuse the pair.
 
 Refused with `IncorrectData`, ending the PCZT session: an unknown tag, a tag
 repeated within one block, a `len` other than the one its tag requires, a value
@@ -356,12 +365,18 @@ chosen by the app build) and shows it.
 Refused with `IncorrectData`: an unknown typecode or one not allowed for the
 output kind, items out of order or repeated, P2PKH and P2SH together, an item cut
 short, the tag repeated, the tag on a change output or a dummy output, and the tag
-together with tag `0x01`.
+together with tag `0x01` on an output that pays an internal address of the
+declared account.
 
 The rebuilt address is shown in full (about 213 characters with three receivers),
 never shortened. The receivers other than the paid one are not verified by the
 device: the host chooses them, so the user has to compare the whole address, not
 its first and last characters.
+
+A unified address does not say which of its receivers is paid. Every displayed
+output therefore carries, right after its amount, a field `Output #i privacy`
+with the value `Public (transparent)` or `Private (shielded)`, taken from the
+pool of the output itself and never from its address or from host metadata.
 
 Without the tag, a transparent output shows its t-address as before: when the user
 entered a unified address, that t-address is visibly not what they entered and
@@ -406,10 +421,15 @@ before it shows it:
   budgets. Running out of either budget, or of memory for the output, refuses the
   transaction at the review (see "Refused shielded outputs"). Change notes beside it stay hidden. A swap carries no shielded
   action, so it never declares one.
-- The review shows its amount, then `Output #i account` with the value
-  `Account index <n + 1>` — the ZIP 32 index numbered from 1 — then
-  `Output #i address` with the output's unified address, then its memo if it
-  has one.
+- The review shows its amount, its `Output #i privacy`, then `Output #i account` with the
+  account named by its ordinal from 1 — `1st Account` for ZIP 32 account `0` — then
+  `Output #i address`, then its memo if it has one. The address is the unified
+  address the user entered when the output also carries tag `0x02` (see "User
+  address receivers"), and the Orchard-only unified address of the note's
+  receiver otherwise. An output that decrypts under the account's internal
+  viewing key pays an internal address, which wallets never show their user: the
+  review shows its account and no `Output #i address` field, and refuses tag
+  `0x02` on it.
 - The destination account's viewing keys are wiped on a new `PCZT_HEADER`, on
   any parse error, and before the review, like the source account's.
 
@@ -419,7 +439,8 @@ source account cannot recover is still refused.
 The proof runs while the action is parsed, before any review, so its status word
 reaches the host whether or not the user ever sees the transaction. The first
 declaration of an account in a PCZT session therefore shows a confirmation,
-`Check Account index <n + 1>?`, before that account's keys are derived:
+`Check <ordinal> Account?` (`Check 2nd Account?` for account `1`), before that
+account's keys are derived:
 
 - It comes after the checks that do not depend on ownership — the path built
   from the source account, and the 4-account bound — so a declaration they

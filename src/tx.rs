@@ -13,6 +13,7 @@ use zcash_protocol::consensus::BranchId;
 use ledger_device_sdk::log::error;
 
 use crate::AppSW;
+use crate::consts::UNHARDENED_MASK;
 use crate::parser::orchard_decipher::{OrchardDecipherKeys, OwnAccountKeys};
 use crate::parser::personalization::ZCASH_IRONWOOD_HASH_PERSONALIZATION;
 use crate::parser::personalization::{
@@ -103,7 +104,7 @@ pub enum TxPool {
     // Transparent (public) output.
     #[default]
     Transparent,
-    // Orchard (shielded/private) output.
+    // Shielded (private) output, Orchard or Ironwood: both show the same privacy line.
     Orchard,
 }
 
@@ -123,6 +124,10 @@ pub enum OutputAddressKind {
     /// An address of one of the user's own seed accounts, proven by decryption. There is nothing
     /// to match.
     Owned,
+    /// An internal address of one of the user's own seed accounts: change, or a note that decrypts
+    /// under an internal viewing key. Wallets never show their user an internal address, so the
+    /// review shows the output's account instead, and the output must carry one.
+    Internal,
 }
 
 #[derive(Default)]
@@ -239,12 +244,71 @@ pub struct TxInfo {
     pub own_account_keys: Vec<OwnAccountKeys>,
 }
 
+/// Prepare the review of a transaction that pays only itself: every output is change.
+///
+/// The review hides change, so it would show no destination and no amount. Each output is shown
+/// instead, by its account.
+pub fn reveal_self_transfer_outputs(tx_info: &mut TxInfo) -> Result<(), AppSW> {
+    reveal_change_outputs(tx_info, |_| true)
+}
+
+/// Prepare the review of a transaction that spends shielded value: its transparent change is shown.
+///
+/// A transparent output is public on chain, so change paid there moves value out of the shielded
+/// pools. Returning to the account being spent does not make it private, so the review shows it,
+/// with its pool and account, instead of hiding it as change.
+pub fn reveal_transparent_change(tx_info: &mut TxInfo) -> Result<(), AppSW> {
+    reveal_change_outputs(tx_info, |output| output.pool == TxPool::Transparent)
+}
+
+/// Show the change outputs `selected` keeps by the account the change path names rather than by
+/// their internal address. That account is the one [`check_change_returns_to_signing_account`] binds
+/// to the account being spent, so what the review shows is what the signature requires.
+fn reveal_change_outputs(
+    tx_info: &mut TxInfo,
+    selected: impl Fn(&TxOutput) -> bool,
+) -> Result<(), AppSW> {
+    if !tx_info
+        .outputs
+        .iter()
+        .any(|output| output.is_change && selected(output))
+    {
+        return Ok(());
+    }
+
+    let account = tx_info.change_account.ok_or_else(|| {
+        error!("Revealed change outputs carry no change account");
+        AppSW::TechnicalProblem
+    })?;
+    if (account & !UNHARDENED_MASK) == 0 {
+        error!("Revealed change account is not hardened");
+        return Err(AppSW::TechnicalProblem);
+    }
+    let account = account & UNHARDENED_MASK;
+
+    for output in tx_info
+        .outputs
+        .iter_mut()
+        .filter(|output| output.is_change && selected(output))
+    {
+        output.is_change = false;
+        output.own_account = Some(account);
+        output.address_kind = OutputAddressKind::Internal;
+        // Never displayed; released before the review allocates.
+        output.address = String::new();
+    }
+
+    Ok(())
+}
+
 /// Refuse a signature that would spend from an account other than the one the change returns to.
 ///
-/// A transparent change output is dropped from the review, so nothing on screen says where its
-/// value goes. That is only acceptable while it comes back to the account being spent. Checked at
-/// signing rather than while parsing because the transparent outputs are parsed before the shielded
-/// bundles, so a shielded spend paying transparent change has no account to compare against yet.
+/// A transparent change output is left out of the review unless the transaction spends shielded
+/// value, so nothing on screen says where its value goes. That is only acceptable while it comes
+/// back to the account being spent; when it is shown, by account, the user can still miss it.
+/// Checked at signing rather than while parsing because the transparent outputs are parsed before
+/// the shielded bundles, so a shielded spend paying transparent change has no account to compare
+/// against yet.
 ///
 /// Every signing path is accepted: BIP-44 for a transparent input, ZIP-32 for an Orchard or an
 /// Ironwood action. **Every path that releases a signature must call this** — legacy `HASH_SIGN` and
@@ -439,4 +503,170 @@ impl<'s> TxContext<'s> {
     pub fn set_extra_header_data(&mut self) {
         self.is_extra_header_data_set = true;
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AppSW, OutputAddressKind, TxInfo, TxOutput, TxPool, reveal_self_transfer_outputs,
+        reveal_transparent_change,
+    };
+    use alloc::string::ToString;
+    use alloc::vec;
+    use ledger_device_sdk::testing::TestType;
+
+    const HARDENED: u32 = 0x8000_0000;
+
+    fn change_output() -> TxOutput {
+        TxOutput {
+            amount: 5000,
+            address: "u1internal".to_string(),
+            is_change: true,
+            ..Default::default()
+        }
+    }
+
+    fn tx_paying_itself(change_account: Option<u32>) -> TxInfo {
+        TxInfo {
+            outputs: vec![change_output(), change_output()],
+            change_account,
+            ..Default::default()
+        }
+    }
+
+    /// Every revealed output is shown by the change path's account, never by its address.
+    #[test_case]
+    const SELF_TRANSFER_IS_SHOWN_BY_ACCOUNT: TestType = TestType {
+        modname: module_path!(),
+        name: "self_transfer_is_shown_by_account",
+        f: || {
+            let mut tx_info = tx_paying_itself(Some(HARDENED | 2));
+            reveal_self_transfer_outputs(&mut tx_info).map_err(|_| ())?;
+            for output in tx_info.outputs.iter() {
+                if output.is_change
+                    || output.own_account != Some(2)
+                    || output.address_kind != OutputAddressKind::Internal
+                    || !output.address.is_empty()
+                {
+                    return Err(());
+                }
+            }
+            Ok(())
+        },
+    };
+
+    /// Outputs that are all change but name no account cannot be shown, so the review is refused.
+    #[test_case]
+    const SELF_TRANSFER_WITHOUT_ACCOUNT_IS_REFUSED: TestType = TestType {
+        modname: module_path!(),
+        name: "self_transfer_without_account_is_refused",
+        f: || {
+            let mut tx_info = tx_paying_itself(None);
+            match reveal_self_transfer_outputs(&mut tx_info) {
+                Err(AppSW::TechnicalProblem) => Ok(()),
+                _ => Err(()),
+            }
+        },
+    };
+
+    /// An unhardened account is not one the change path checks allow, so it is refused too.
+    #[test_case]
+    const SELF_TRANSFER_WITH_UNHARDENED_ACCOUNT_IS_REFUSED: TestType = TestType {
+        modname: module_path!(),
+        name: "self_transfer_with_unhardened_account_is_refused",
+        f: || {
+            let mut tx_info = tx_paying_itself(Some(2));
+            match reveal_self_transfer_outputs(&mut tx_info) {
+                Err(AppSW::TechnicalProblem) => Ok(()),
+                _ => Err(()),
+            }
+        },
+    };
+
+    /// A transaction without outputs has nothing to reveal and needs no account.
+    #[test_case]
+    const SELF_TRANSFER_WITHOUT_OUTPUTS_NEEDS_NO_ACCOUNT: TestType = TestType {
+        modname: module_path!(),
+        name: "self_transfer_without_outputs_needs_no_account",
+        f: || {
+            let mut tx_info = TxInfo::default();
+            reveal_self_transfer_outputs(&mut tx_info).map_err(|_| ())
+        },
+    };
+
+    fn shielded_output(is_change: bool) -> TxOutput {
+        TxOutput {
+            pool: TxPool::Orchard,
+            is_change,
+            ..change_output()
+        }
+    }
+
+    /// Transparent change is shown by its account; the shielded outputs keep their role.
+    #[test_case]
+    const TRANSPARENT_CHANGE_IS_SHOWN_BY_ACCOUNT: TestType = TestType {
+        modname: module_path!(),
+        name: "transparent_change_is_shown_by_account",
+        f: || {
+            let mut tx_info = TxInfo {
+                outputs: vec![
+                    shielded_output(false),
+                    change_output(),
+                    shielded_output(true),
+                ],
+                change_account: Some(HARDENED | 1),
+                ..Default::default()
+            };
+            reveal_transparent_change(&mut tx_info).map_err(|_| ())?;
+            let [recipient, transparent_change, shielded_change] = &tx_info.outputs[..] else {
+                return Err(());
+            };
+            let shown = !transparent_change.is_change
+                && transparent_change.own_account == Some(1)
+                && transparent_change.address_kind == OutputAddressKind::Internal
+                && transparent_change.address.is_empty()
+                && transparent_change.pool == TxPool::Transparent;
+            let untouched = !recipient.is_change
+                && recipient.own_account.is_none()
+                && shielded_change.is_change
+                && shielded_change.own_account.is_none();
+            if shown && untouched { Ok(()) } else { Err(()) }
+        },
+    };
+
+    /// Without transparent change there is nothing to reveal, so no account is needed.
+    #[test_case]
+    const NO_TRANSPARENT_CHANGE_NEEDS_NO_ACCOUNT: TestType = TestType {
+        modname: module_path!(),
+        name: "no_transparent_change_needs_no_account",
+        f: || {
+            let mut tx_info = TxInfo {
+                outputs: vec![shielded_output(false), shielded_output(true)],
+                ..Default::default()
+            };
+            reveal_transparent_change(&mut tx_info).map_err(|_| ())?;
+            if tx_info.outputs[1].is_change {
+                Ok(())
+            } else {
+                Err(())
+            }
+        },
+    };
+
+    /// Transparent change that names no account cannot be shown, so the review is refused.
+    #[test_case]
+    const TRANSPARENT_CHANGE_WITHOUT_ACCOUNT_IS_REFUSED: TestType = TestType {
+        modname: module_path!(),
+        name: "transparent_change_without_account_is_refused",
+        f: || {
+            let mut tx_info = TxInfo {
+                outputs: vec![shielded_output(false), change_output()],
+                ..Default::default()
+            };
+            match reveal_transparent_change(&mut tx_info) {
+                Err(AppSW::TechnicalProblem) => Ok(()),
+                _ => Err(()),
+            }
+        },
+    };
 }
