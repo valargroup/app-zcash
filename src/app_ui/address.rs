@@ -22,6 +22,7 @@ use alloc::string::String;
 use ledger_device_sdk::io::Comm;
 use ledger_device_sdk::nbgl::{Field, NbglAddressReview};
 
+use crate::utils::AccountName;
 use crate::{AppSW, app_ui::load_glyph};
 
 fn display_address(comm: &mut Comm, review_title: &str, addr: &str) -> Result<bool, AppSW> {
@@ -109,7 +110,7 @@ fn ui_display_fvk(
         shorten_fvk_to_display(fvk, SHORTENED_DISPLAY_LEN, PREFIX_LEN, ELLIPSIS)
     };
 
-    let account_str = format!("#{}", u64::from(account) + 1);
+    let account_str = format!("{}", AccountName(account));
     let account_field = [Field {
         name: "Account",
         value: account_str.as_str(),

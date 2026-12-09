@@ -297,8 +297,8 @@ account, so its failure is not answered on the action:
 - When every output is change, the review reveals it, and more retained shielded
   outputs than the review can show are refused the same way: whether they are all
   change depends on the account's keys. Each revealed output is shown by its amount,
-  its `Output #i privacy`, and as `Output #i account` with the value `Account index <n + 1>`, the account of
-  the change path, never by its address: change pays an internal address, which
+  its `Output #i privacy`, and as `Output #i account` with the account of the change path, named by its
+  ordinal from 1 (`1st Account` for account `0`), never by its address: change pays an internal address, which
   wallets never show their user.
 - When a transaction spends Orchard or Ironwood value, its transparent change is
   revealed the same way, beside the recipients: the value it carries becomes
@@ -421,8 +421,8 @@ before it shows it:
   budgets. Running out of either budget, or of memory for the output, refuses the
   transaction at the review (see "Refused shielded outputs"). Change notes beside it stay hidden. A swap carries no shielded
   action, so it never declares one.
-- The review shows its amount, its `Output #i privacy`, then `Output #i account` with the value
-  `Account index <n + 1>` — the ZIP 32 index numbered from 1 — then
+- The review shows its amount, its `Output #i privacy`, then `Output #i account` with the
+  account named by its ordinal from 1 — `1st Account` for ZIP 32 account `0` — then
   `Output #i address`, then its memo if it has one. The address is the unified
   address the user entered when the output also carries tag `0x02` (see "User
   address receivers"), and the Orchard-only unified address of the note's
@@ -439,7 +439,8 @@ source account cannot recover is still refused.
 The proof runs while the action is parsed, before any review, so its status word
 reaches the host whether or not the user ever sees the transaction. The first
 declaration of an account in a PCZT session therefore shows a confirmation,
-`Check Account index <n + 1>?`, before that account's keys are derived:
+`Check <ordinal> Account?` (`Check 2nd Account?` for account `1`), before that
+account's keys are derived:
 
 - It comes after the checks that do not depend on ownership — the path built
   from the source account, and the 4-account bound — so a declaration they

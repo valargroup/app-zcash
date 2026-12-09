@@ -674,7 +674,7 @@ def test_sign_tx_v5_self_transfer_shows_its_output(backend, scenario_navigator):
 
     The review filters change out, so a transaction whose every output is change would otherwise be
     presented with no output at all: no destination, no amount, only the fee. The change address is
-    internal to the wallet, so the output is shown as `Account index 1`, never by that address.
+    internal to the wallet, so the output is shown as `1st Account`, never by that address.
     """
     LOCKTIME = 0x00
     EXPIRY = 0x00

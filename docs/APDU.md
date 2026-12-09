@@ -125,7 +125,8 @@ Zcash deviations:
   `0x48` that asks for the signature. Change is filtered out of the review, so an output
   returning to another account would otherwise be paid without ever being displayed.
   When every output is change, the review shows each of them by amount, as
-  `Output #i privacy` `Public (transparent)`, and as `Account index <n + 1>`, the account of the change path, never by its address: a change
+  `Output #i privacy` `Public (transparent)`, and by the account of the change path, named
+  by its ordinal from 1 (`1st Account` for account `0`), never by its address: a change
   address is internal to the wallet, which never shows it to the user.
   Change information is accepted once per transaction; a second `P1 = 0xFF` is refused with
   `ConditionsOfUseNotSatisfied`.
@@ -223,8 +224,8 @@ P1 `0x80` with empty data until the full response has been collected. For UFVK,
 the first two response bytes encode the total UTF-8 string length.
 
 The command displays the requested viewing key on the device before returning
-the first response chunk, naming the account the key belongs to alongside it,
-numbered from 1.
+the first response chunk, naming the account the key belongs to alongside it
+by its ordinal from 1 (`1st Account` for account `0`).
 User rejection returns `Deny` with an empty response.
 
 Both P2 modes derive an Orchard key, so this command draws on the same
@@ -341,7 +342,8 @@ well above what a wallet-built transaction carries. The same applies to
 
 An output may declare the account of the seed it pays, in an extension block at
 the end of its metadata packet. The device derives that account's viewing keys,
-shows the output as `Account index <n + 1>` (the ZIP 32 index numbered from 1)
+shows the output by that account, named by its ordinal from 1 (`1st Account` for
+ZIP 32 account `0`),
 only if it decrypts under one of them, and refuses the transaction with
 `IncorrectData` otherwise. The output's address follows the account: the
 unified address the user entered when the output also carries user address

@@ -2,14 +2,16 @@
 
 ## 3.11.3
 
-- Show a transaction that pays only its own account by account, `Account index <n + 1>`, instead of
-  by the internal address its change pays, which wallets never show their user. This applies to
-  PCZT and legacy transactions alike
+- Show a transaction that pays only its own account by that account instead of by the internal
+  address its change pays, which wallets never show their user. This applies to PCZT and legacy
+  transactions alike
 - Show an output declared for another account of the seed (output extension tag `0x01`) without
   its address when it pays that account's internal address
 - Accept output extension tags `0x01` and `0x02` together, so that a transfer to another account of
   the seed shows the unified address the user entered rather than its Orchard-only form. Tag `0x02`
   on an output that pays an internal address is refused
+- Name accounts by their ordinal from 1, `1st Account`, `2nd Account`, in the transaction review,
+  the account check and the viewing key export, instead of `Account index <n + 1>` and `#<n + 1>`
 - Security fixes
 
 ## 3.11.2

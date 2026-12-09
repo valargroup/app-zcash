@@ -2579,7 +2579,7 @@ def _assert_own_account_orchard_refused(client: ZcashCommandSender, own_action: 
     ids=_OWN_ACCOUNT_ORCHARD_TRANSFER_VECTORS.keys(),
 )
 def test_pczt_orchard_own_account_transfer_signs(backend, scenario_navigator: NavigateWithScenario, name, vector):
-    """Every OVK policy signs and draws the same screens for one address scope: `Account index 2`, then the address
+    """Every OVK policy signs and draws the same screens for one address scope: `2nd Account`, then the address
     for the external scope only, since an internal address is never shown."""
     scope = name.split("_address")[0]
     client = ZcashCommandSender(backend)

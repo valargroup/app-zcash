@@ -33,7 +33,7 @@ use crate::consts::{
     UNVERIFIED_ADDRESS_FIELD_VALUE,
 };
 use crate::tx::{OutputAddressKind, TransferType, TxOutput, TxPool};
-use crate::utils::ensure_heap_headroom;
+use crate::utils::{AccountName, ensure_heap_headroom};
 use alloc::boxed::Box;
 use core::fmt;
 use ledger_device_sdk::sys::nbgl_contentTagValue_t;
@@ -235,7 +235,7 @@ pub fn ui_display_tx(
             format_zec_amount(output.amount)?,
             output
                 .own_account
-                .map(|account| try_format(format_args!("Account index {}", u64::from(account) + 1)))
+                .map(|account| try_format(format_args!("{}", AccountName(account))))
                 .transpose()?,
         ));
     }
