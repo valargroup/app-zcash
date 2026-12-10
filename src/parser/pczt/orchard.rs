@@ -1427,6 +1427,6 @@ fn orchard_pool_closed_to_deposits(branch_id: BranchId) -> bool {
         | BranchId::Nu6
         | BranchId::Nu6_1
         | BranchId::Nu6_2 => false,
-        BranchId::Nu6_3 | BranchId::Nu7 => true,
+        BranchId::Nu6_3 | BranchId::Nu7 | BranchId::Nu8 => true,
     }
 }
