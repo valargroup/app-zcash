@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.12.0
+
+- Accept the NU8 consensus branch ID (`0x42E13092`) for v5 and v6 transactions
+- Sign ZIP 248 v7 transactions, including ones that pay post-quantum (PQ) outputs, each shown as a
+  Revision 2 `tu` address
+- Set up Bonsai keys from the device seed on the ZIP 333 path (`INS_BONSAI_KEY_SETUP`,
+  `INS_BONSAI_TOP_LEAVES`, `INS_BONSAI_KEY`) and sign PQ inputs with them under the `ZcashT`
+  context (`INS_PCZT_SIGN_PQ`, `INS_PCZT_SIGN_PQ_PATH`, `INS_PCZT_SIGN_PQ_NEXT`)
+- Show a PQ output that returns to one of the device's Bonsai keys with its account beside its
+  address
+- Add a Regtest build (`variant_regtest`)
+
 ## 3.11.2
 
 - Build with the built-in Rust targets (`thumbv6m-none-eabi` for Nano X, `thumbv8m.main-none-eabi`
