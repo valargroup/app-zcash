@@ -548,21 +548,21 @@ carries the post-quantum outputs of the transparent bundle (ZIP 248):
 - output count `CompactSize`, at most `10`
 - per output:
   - 42 bytes: `value u64`, `format u8`, `scheme u8`, `commitment [u8; 32]`
-  - `key u8`: `0` for a payment, or `1` for change, followed by the Bonsai key it returns to:
-    `account u32` and `index u32` big-endian, the key's public key (40 bytes) and its tag (32
-    bytes) from `INS_BONSAI_KEY`
+  - `key u8`: `0` for a payment, or `1` for an output that returns to one of this device's Bonsai
+    keys (the wallet's change), followed by that key: `account u32` and `index u32` big-endian, the
+    key's public key (40 bytes) and its tag (32 bytes) from `INS_BONSAI_KEY`
 
 Outputs follow the count in the same packet and in later ones, each whole within one packet. Only
 format `0` with scheme `1` (Bonsai) is accepted. Each output is shown on the review as a Revision 2
 `tu` unified address holding one PQ receiver (typecode `0x04`, data `scheme || commitment`), for the
 app's network. The last output runs the review.
 
-A change output is accepted only if its tag shows this device set up that public key for that
-account and index, and its commitment is the key's single-key script, as for `PCZT_PQ_INPUT`.
-Otherwise the session ends with `SW_INVALID_TRANSACTION`. Change is hidden from the review, and a
-transaction has at most one change output, transparent or PQ. Every signature, legacy or PQ, is
-refused with `SW_CONDITIONS_OF_USE_NOT_SATISFIED` unless it spends from the change's account. A
-transaction whose only output is change shows it.
+An output that names a key is accepted only if its tag shows this device set up that public key
+for that account and index, and its commitment is the key's single-key script, as for
+`PCZT_PQ_INPUT`. Otherwise the session ends with `SW_INVALID_TRANSACTION`. The review shows it with
+the key's account beside its `tu` address, never hidden as change: ZIP 333 lets a signer present
+an output as change only when its key origin has scope 1, and wallets pay PQ change to an external
+key until internal keys are defined.
 
 Shielded bundles are refused in V7: `PCZT_ORCHARD_ACTION` and `PCZT_IRONWOOD_ACTION` end the
 session with `SW_INVALID_TRANSACTION`. The fee is the legacy and PQ inputs less every legacy and PQ

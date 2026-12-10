@@ -123,8 +123,8 @@ pub enum OutputAddressKind {
     /// The Orchard receiver re-encoded alone, because the host sent no receivers. The user cannot
     /// match it to the address they entered, so the review warns before showing it.
     ShieldedReceiverOnly,
-    /// An address of one of the user's own seed accounts, proven by decryption. There is nothing
-    /// to match.
+    /// An address of one of the user's own seed accounts, proven by decryption or, for a PQ
+    /// output, by its Bonsai key's setup tag. There is nothing to match.
     Owned,
 }
 
@@ -135,7 +135,8 @@ pub struct TxOutput {
     pub is_change: bool,
     pub memo: Option<TxOutputMemo>,
     pub pool: TxPool,
-    /// Seed account (ZIP 32) this output pays, proven by decryption; shown instead of an address.
+    /// Seed account (ZIP 32) this output pays, proven by decryption or, for a PQ output, by its
+    /// Bonsai key's setup tag; shown beside the address.
     pub own_account: Option<u32>,
     pub address_kind: OutputAddressKind,
 }

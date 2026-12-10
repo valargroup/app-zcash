@@ -5,9 +5,10 @@
 //! inputs (see `pq_input`), then the PQ outputs. Shielded bundles are refused in v7.
 //!
 //! An output may name one of this device's Bonsai keys, with the tag the device returned when it
-//! set the key up. If the tag is good and the output pays that key's script, the output is change:
-//! it goes back to the device, so the review hides it like transparent change, and its account must
-//! be the one every signature spends from (see `check_change_returns_to_pq_account`).
+//! set the key up. If the tag is good and the output pays that key's script, the output goes back
+//! to the device. The review still shows it, with the key's account beside its `tu` address: ZIP 333
+//! lets a signer present an output as change only when its key origin has scope 1, and wallets pay
+//! change to an external key (scope 0) until internal keys are defined.
 
 use super::*;
 use crate::bonsai::{self, TAG_BYTES};
@@ -34,7 +35,7 @@ const OP_CHECKBONSAISIG: u8 = 0xba;
 const NO_KEY: u8 = 0;
 /// Follows an output that names a key: then its account, index, public key and tag.
 const KEY: u8 = 1;
-/// Account, key index, public key and tag of the key a change output names.
+/// Account, key index, public key and tag of the key an output returning to this device names.
 const CHANGE_KEY_SIZE: usize = 4 + 4 + PUBLIC_KEY_SIZE + TAG_BYTES;
 /// Provisional ZIP 316 typecode of a PQ receiver, whose data is the scheme byte and commitment.
 const UA_TYPECODE_PQ: u8 = 0x04;
@@ -85,7 +86,7 @@ impl PcztParser {
     }
 
     /// Reads one 42-byte PQ output and the key it may name, hashes the output and adds it to the
-    /// review as a `tu` address, hidden when it is change.
+    /// review as a `tu` address, with the key's account when the output returns to this device.
     #[inline(never)]
     pub(super) fn parse_pq_output(
         &mut self,
@@ -117,13 +118,9 @@ impl PcztParser {
         }
         let mut commitment = [0u8; PQ_COMMITMENT_SIZE];
         commitment.copy_from_slice(&output[10..]);
-        let is_change = match change_key {
-            Some(key) => {
-                self.check_pq_change(ctx, &key, &commitment)?;
-                true
-            }
-            None => false,
-        };
+        let own_account = change_key
+            .map(|key| check_own_pq_output(&key, &commitment))
+            .transpose()?;
 
         ok!(ctx.hashers.pq_effects_hasher.update(&output));
 
@@ -140,11 +137,15 @@ impl PcztParser {
         ctx.tx_info.outputs.push(TxOutput {
             amount: value,
             address,
-            is_change,
+            is_change: false,
             memo: None,
             pool: TxPool::Transparent,
-            own_account: None,
-            address_kind: OutputAddressKind::Transparent,
+            own_account,
+            address_kind: if own_account.is_some() {
+                OutputAddressKind::Owned
+            } else {
+                OutputAddressKind::Transparent
+            },
         });
         self.total_output_amount = self
             .total_output_amount
@@ -157,38 +158,6 @@ impl PcztParser {
         }
 
         Ok(())
-    }
-
-    /// Accepts a change output: its key's tag must show this device set up that key, the output
-    /// must pay the key's single-key script, and it must be the transaction's only change.
-    /// Records the key's account for the signing check.
-    fn check_pq_change(
-        &mut self,
-        ctx: &mut PcztParserCtx<'_>,
-        key: &[u8; CHANGE_KEY_SIZE],
-        commitment: &[u8; PQ_COMMITMENT_SIZE],
-    ) -> Result<(), ParserError> {
-        let (account, rest) = key.split_at(4);
-        let (index, rest) = rest.split_at(4);
-        let (public_key, tag) = rest.split_at(PUBLIC_KEY_SIZE);
-        let account = u32::from_be_bytes(account.try_into().unwrap());
-        let public_key: &[u8; PUBLIC_KEY_SIZE] = public_key.try_into().unwrap();
-        bonsai::check_tag(
-            account,
-            u32::from_be_bytes(index.try_into().unwrap()),
-            public_key,
-            tag.try_into().unwrap(),
-        )
-        .map_err(ParserError::from_sw)?;
-        if single_key_commitment(public_key)? != *commitment {
-            return Err(ParserError::from_str("PQ change does not pay its key"));
-        }
-        if ctx.tx_info.is_change_found {
-            return Err(ParserError::from_str("Multiple change outputs detected"));
-        }
-        ctx.tx_info.is_change_found = true;
-        // `check_tag` refused a hardened account, so the bit is free.
-        super::record_change_account(ctx.tx_info, account | 0x8000_0000)
     }
 
     /// Reviews the transaction, then fixes its txid, which every v7 signature digest starts from.
@@ -216,6 +185,30 @@ impl PcztParser {
             },
         )
     }
+}
+
+/// Checks an output that names one of this device's Bonsai keys: the key's tag must show this
+/// device set it up, and the output must pay the key's single-key script. Returns the key's account.
+fn check_own_pq_output(
+    key: &[u8; CHANGE_KEY_SIZE],
+    commitment: &[u8; PQ_COMMITMENT_SIZE],
+) -> Result<u32, ParserError> {
+    let (account, rest) = key.split_at(4);
+    let (index, rest) = rest.split_at(4);
+    let (public_key, tag) = rest.split_at(PUBLIC_KEY_SIZE);
+    let account = u32::from_be_bytes(account.try_into().unwrap());
+    let public_key: &[u8; PUBLIC_KEY_SIZE] = public_key.try_into().unwrap();
+    bonsai::check_tag(
+        account,
+        u32::from_be_bytes(index.try_into().unwrap()),
+        public_key,
+        tag.try_into().unwrap(),
+    )
+    .map_err(ParserError::from_sw)?;
+    if single_key_commitment(public_key)? != *commitment {
+        return Err(ParserError::from_str("PQ output does not pay its key"));
+    }
+    Ok(account)
 }
 
 /// The commitment of a single-key Bonsai script: BLAKE2b-256, personalized with
