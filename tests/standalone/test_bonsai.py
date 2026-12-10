@@ -10,17 +10,13 @@ from ragger.navigator import NavigateWithScenario
 from ragger.navigator.navigation_scenario import NavigationScenarioData, UseCase
 
 # The Speculos seed's mainnet Bonsai keys, from the wallet's derivation (`tests/testnet-vectors 133`).
-BONSAI_PUBLIC_KEY_0_0 = bytes.fromhex("20d1b9c3c2efd4270c5df6ae24678ee254d287ca879768499e79c18ecad94e923ec989d6d9e3c92d")
-BONSAI_PUBLIC_KEY_1_0 = bytes.fromhex("494a20ecc646e9c0f4cfb9985605c2ef393afdf64642b1f3703877efda34c56a08343605c2623d28")
+BONSAI_PUBLIC_KEY_0_0 = bytes.fromhex("a18af14606efec5d15950c5cf9f02a46cbddfdb6c2a9ddc132d000c5701b0c709f498076147efe56")
+BONSAI_PUBLIC_KEY_1_0 = bytes.fromhex("e44d82e5cd36e82b2eb448c37f405e02abdb092f942b35b4ec825133ccfdea20f7bacea98205ad78")
 # From tests/sighash-vectors: spends a 1,000,000 coin of key (0, 0), paying all but 10,000 to `42` x 20.
-_NU8_V7_MAINNET_PQ_SPEND_SIGHASH = bytes.fromhex("1b7032d01c3ede1f84203f55f56b10e94e401a46180461de31a9c58267c281fa")
+_NU8_V7_MAINNET_PQ_SPEND_SIGHASH = bytes.fromhex("2bac6a62b701105d73376ad0c03e755145d5f35150441ae4cdc7567c7d54eedd")
 V7_GLOBAL = PcztGlobal(tx_version=7, version_group_id=0x8787A320, consensus_branch_id=0x42E13092)
 PQ_COIN_VALUE = 1_000_000
 FEE = 10_000
-
-
-def _pq_message(context: bytes, digest: bytes) -> bytes:
-    return bytes([len(context)]) + context + digest
 
 
 def test_bonsai_mainnet_keys_match_wallet(backend):
@@ -38,7 +34,9 @@ def test_pq_spend_signs_on_mainnet(backend, scenario_navigator: NavigateWithScen
         sequence=0xFFFF_FFFF,
         coin=PcztPqOutput(
             value=PQ_COIN_VALUE,
-            commitment=hashlib.sha256(bytes([len(key.public_key)]) + key.public_key + b"\xba").digest(),
+            commitment=hashlib.blake2b(
+                bytes([len(key.public_key)]) + key.public_key + b"\xba", digest_size=32, person=b"ZcashIP273Script"
+            ).digest(),
         ),
         account=0,
         index=0,
@@ -64,5 +62,4 @@ def test_pq_spend_signs_on_mainnet(backend, scenario_navigator: NavigateWithScen
 
     signature = sign_pq_input(client, key, 0)
     digest = _NU8_V7_MAINNET_PQ_SPEND_SIGHASH
-    assert verify(key.public_key, _pq_message(b"ZCASH/PQ/OUT/main\x00\x01", digest), signature)
-    assert not verify(key.public_key, _pq_message(b"ZCASH/PQ/OUT/test\x00\x01", digest), signature)
+    assert verify(key.public_key, digest, signature, b"ZcashT")

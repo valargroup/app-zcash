@@ -103,8 +103,8 @@ unit_test = ["ledger_device_sdk/unit_test"]
 
 [package.metadata.ledger]
 curve = ["secp256k1", "jubjub"]
-# 65534'/133' is the registered ZIP 32 subtree that holds Bonsai keys. See `src/bonsai/derive.rs`.
-path = ["44'/133'", "32'/133'", "65534'/133'"]
+# 333'/133' is the registered ZIP 32 subtree that holds Bonsai keys. See `src/bonsai/derive.rs`.
+path = ["44'/133'", "32'/133'", "333'/133'"]
 name = "Zcash"
 flags = "0x800"
 builtin_target = true

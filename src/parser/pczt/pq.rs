@@ -13,9 +13,11 @@ use super::*;
 use crate::bonsai::{self, TAG_BYTES};
 use crate::consts::MAX_PCZT_PQ_OUTPUTS_NUMBER;
 use crate::parser::compute::{V7ValueBalance, compute_v7_txid};
-use crate::parser::personalization::ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION;
+use crate::parser::personalization::{
+    ZCASH_PQ_COMMITMENT_PERSONALIZATION, ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION,
+};
 use bech32::{Bech32m, Checksum, Hrp};
-use ledger_device_sdk::hash::sha2::Sha2_256;
+use ledger_device_sdk::hash::blake2::Blake2b_256;
 
 /// The only PQ output format: the commitment is the BLAKE2b-256 hash of the committed script,
 /// personalized with `ZcashIP273Script`.
@@ -216,13 +218,14 @@ impl PcztParser {
     }
 }
 
-/// The commitment of a single-key Bonsai script: SHA-256 of a push of `public_key`, then
-/// `OP_CHECKBONSAISIG`.
+/// The commitment of a single-key Bonsai script: BLAKE2b-256, personalized with
+/// `ZcashIP273Script`, of a push of `public_key`, then `OP_CHECKBONSAISIG`.
 pub(super) fn single_key_commitment(
     public_key: &[u8; PUBLIC_KEY_SIZE],
 ) -> Result<[u8; PQ_COMMITMENT_SIZE], ParserError> {
     let mut commitment = [0u8; PQ_COMMITMENT_SIZE];
-    let mut hasher = Sha2_256::new();
+    let mut hasher = Blake2b_256::new();
+    ok!(hasher.init_with_perso(ZCASH_PQ_COMMITMENT_PERSONALIZATION));
     ok!(hasher.update(&[PUBLIC_KEY_SIZE as u8])); // 40, one push opcode.
     ok!(hasher.update(public_key));
     ok!(hasher.update(&[OP_CHECKBONSAISIG]));

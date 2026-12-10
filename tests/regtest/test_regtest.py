@@ -24,9 +24,8 @@ from .regtest_vectors import (
     UFVK_ACCOUNT_0,
 )
 
-REGTEST_CONTEXT = b"ZCASH/PQ/OUT/regtest\x00\x01"
 # Computed by tests/sighash-vectors: the testnet PQ spend, spending a coin of the Regtest key (0, 0).
-_NU8_V7_REGTEST_PQ_SPEND_SIGHASH = bytes.fromhex("c0e8dd1ae7430419a44b83eb87508354ebdf7ebe6b162fdcf5f2485266d16df9")
+_NU8_V7_REGTEST_PQ_SPEND_SIGHASH = bytes.fromhex("7c81501784fd6ef6f704740411064038f16e9724df589fcc7466e959a454d4fa")
 
 
 def test_get_ufvk_regtest(backend, scenario_navigator: NavigateWithScenario):
@@ -54,7 +53,7 @@ def test_get_orchard_uaddress_regtest(backend):
 
 
 def test_bonsai_keys_match_wallet_regtest(backend):
-    """Regtest keys differ from the testnet ones under the same coin type: the network is in the path."""
+    """Regtest shares coin type 1 with testnet, so it has the testnet keys."""
     client = ZcashCommandSender(backend)
 
     assert set_up_key(client, 0, 0).public_key == BONSAI_PUBLIC_KEY_0_0
@@ -63,7 +62,7 @@ def test_bonsai_keys_match_wallet_regtest(backend):
 
 
 def test_pq_spend_signs_regtest(backend, scenario_navigator: NavigateWithScenario):
-    """The testnet spend again, of the Regtest key's coin, signed under the Regtest context."""
+    """The testnet spend again, of the Regtest key's coin, under the same `ZcashT` context."""
     client = ZcashCommandSender(backend)
     key = set_up_key(client, 0, 0)
 
@@ -71,7 +70,7 @@ def test_pq_spend_signs_regtest(backend, scenario_navigator: NavigateWithScenari
         review_approve(scenario_navigator, None, compare=False)
 
     signature = sign_pq_input(client, key, 0)
-    assert verify(key.public_key, bytes([len(REGTEST_CONTEXT)]) + REGTEST_CONTEXT + _NU8_V7_REGTEST_PQ_SPEND_SIGHASH, signature)
+    assert verify(key.public_key, _NU8_V7_REGTEST_PQ_SPEND_SIGHASH, signature, b"ZcashT")
 
 
 def test_pq_payment_shows_regtest_address(backend, scenario_navigator: NavigateWithScenario):
