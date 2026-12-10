@@ -27,6 +27,8 @@ NU7_BRANCH_ID = 0x77190AD9
 NU8_BRANCH_ID = 0x42E13092
 # Next to the NU7 id, but not a branch id the protocol defines.
 UNDEFINED_BRANCH_ID = 0x77190AD8
+# Next to the NU8 id, but not a branch id the protocol defines.
+UNDEFINED_NU8_ADJACENT_BRANCH_ID = 0x42E13093
 
 
 def extension(cls):
@@ -551,11 +553,16 @@ def test_sign_tx_v5_nu8_trusted_input_and_tx(backend, scenario_navigator: Naviga
         )
 
 
-def test_sign_tx_v5_undefined_branch_id_rejected(backend):
+@pytest.mark.parametrize(
+    "branch_id",
+    [UNDEFINED_BRANCH_ID, UNDEFINED_NU8_ADJACENT_BRANCH_ID],
+    ids=["next_to_nu7", "next_to_nu8"],
+)
+def test_sign_tx_v5_undefined_branch_id_rejected(backend, branch_id):
     prevout_tx_bytes = _build_transparent_tx_v5(
         locktime=0,
         expiry=0,
-        branch_id=UNDEFINED_BRANCH_ID,
+        branch_id=branch_id,
         inputs=[
             {
                 "prev_txid": bytes.fromhex("11" * 32),
@@ -601,8 +608,8 @@ def _trusted_v5_prevout(client: ZcashCommandSender, branch_id: int = NU5_BRANCH_
 
 @pytest.mark.parametrize(
     "branch_id",
-    [SPROUT_BRANCH_ID, CANOPY_BRANCH_ID, UNDEFINED_BRANCH_ID],
-    ids=["sprout", "canopy", "undefined"],
+    [SPROUT_BRANCH_ID, CANOPY_BRANCH_ID, UNDEFINED_BRANCH_ID, UNDEFINED_NU8_ADJACENT_BRANCH_ID],
+    ids=["sprout", "canopy", "next_to_nu7", "next_to_nu8"],
 )
 def test_sign_tx_v5_branch_that_cannot_carry_it_is_rejected(backend, branch_id):
     """Refused at HASH_INPUT: the network could never mine a V5 transaction under this branch."""
