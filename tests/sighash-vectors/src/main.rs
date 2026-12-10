@@ -224,7 +224,7 @@ fn v7_transaction(fixture: &Fixture) -> TransactionData<Unsigned> {
 }
 
 /// The Speculos seed's testnet Bonsai key (0, 0), from `tests/testnet-vectors`.
-const BONSAI_PUBLIC_KEY_0_0: &str = "d8adf35e705a7a2e35f64c10f47890539bd27a0411e3c4ad72ec9c0c906ba935b86d40f9d33814c2";
+const BONSAI_PUBLIC_KEY_0_0: &str = "a780be4c0c6bad1c452fabf05f6fa729ae0733902ae7ee94d2f5bde5f7ca46ac112af12388cc6847";
 /// Hash160 of the Speculos seed's testnet key `m/44'/1'/0'/0/2`, which the testnet test checks.
 const TESTNET_INPUT_KEY_HASH: &str = "26c680ec6ac9c0ed760177f92096f1c5571b72ef";
 const PQ_PREVOUT_TXID: [u8; 32] = [0x77; 32];

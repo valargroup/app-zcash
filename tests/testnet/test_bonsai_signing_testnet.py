@@ -19,13 +19,13 @@ from ragger.navigator import NavigateWithScenario
 from .helpers import p2pkh_script, review_approve
 
 V7_GLOBAL = PcztGlobal(tx_version=7, version_group_id=0x8787A320, consensus_branch_id=0x42E13092, coin_type=1)
-TESTNET_CONTEXT = b"ZCASH/PQ/OUT/test\x00\x01"
+PQ_SIGNING_CONTEXT = b"ZcashT"
 
 # Computed by tests/sighash-vectors: a v7 transaction spending a coin of Bonsai key (0, 0) and, in
 # the mixed one, a coin of the legacy key `LEGACY_PATH`, paying all but the 10,000 fee to `42` x 20.
-_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex("c0e8dd1ae7430419a44b83eb87508354ebdf7ebe6b162fdcf5f2485266d16df9")
-_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex("8f8619d95a183600109e4af0310571b4af9e64ef00cc5019190050f5e9786f81")
-_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex("ee8410662a1fd6cc012a51e856015e958840c98ef128696e218c0dea321803a2")
+_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex("7c81501784fd6ef6f704740411064038f16e9724df589fcc7466e959a454d4fa")
+_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex("c3f655b4665bbe249e544426c63d46e835fb672e7391266f5aafbfcfae502f62")
+_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex("32b2cdc172ab1690b07336b0418b01b279c1e0f9574c333d6cc373a9e286a276")
 LEGACY_PATH = "m/44'/1'/0'/0/2"
 LEGACY_KEY_HASH = bytes.fromhex("26c680ec6ac9c0ed760177f92096f1c5571b72ef")
 LEGACY_VALUE = 81_630_485
@@ -33,13 +33,10 @@ PQ_COIN_VALUE = 1_000_000
 FEE = 10_000
 
 
-def _pq_message(digest: bytes) -> bytes:
-    """What the device signs: the context's length, the testnet context, then the digest."""
-    return bytes([len(TESTNET_CONTEXT)]) + TESTNET_CONTEXT + digest
-
-
 def _pq_input(key: BonsaiKey) -> PcztPqInput:
-    commitment = hashlib.sha256(bytes([len(key.public_key)]) + key.public_key + b"\xba").digest()
+    commitment = hashlib.blake2b(
+        bytes([len(key.public_key)]) + key.public_key + b"\xba", digest_size=32, person=b"ZcashIP273Script"
+    ).digest()
     return PcztPqInput(
         prevout_txid=bytes([0x77] * 32),
         prevout_index=1,
@@ -85,7 +82,7 @@ def test_pq_spend_signs(backend, scenario_navigator: NavigateWithScenario):
         review_approve(scenario_navigator, "test_pq_spend_signs")
 
     signature = sign_pq_input(client, key, 0)
-    assert verify(key.public_key, _pq_message(_NU8_V7_PQ_SPEND_SIGHASH), signature)
+    assert verify(key.public_key, _NU8_V7_PQ_SPEND_SIGHASH, signature, PQ_SIGNING_CONTEXT)
 
 
 def test_mixed_spend_signs_both_inputs(backend, scenario_navigator: NavigateWithScenario):
@@ -102,7 +99,7 @@ def test_mixed_spend_signs_both_inputs(backend, scenario_navigator: NavigateWith
     legacy = client.pczt_sign_transparent(input_index=0).data
     assert _ecdsa_signature_is_valid(public_key, legacy[:-1], _NU8_V7_MIXED_LEGACY_SIGHASH)
     signature = sign_pq_input(client, key, 0)
-    assert verify(key.public_key, _pq_message(_NU8_V7_MIXED_PQ_SIGHASH), signature)
+    assert verify(key.public_key, _NU8_V7_MIXED_PQ_SIGHASH, signature, PQ_SIGNING_CONTEXT)
 
 
 @pytest.mark.parametrize(

@@ -350,9 +350,7 @@ pub fn handler_pczt_sign_pq<'a>(
     ctx: &mut TxContext,
     input_index: usize,
 ) -> Result<CommandResponse<'a>, AppSW> {
-    use crate::consts::ZCASH_NETWORK;
     use crate::tx::check_change_returns_to_pq_account;
-    use zcash_protocol::consensus::NetworkType;
 
     if !command.get_data().is_empty() {
         return Err(reset_pczt_parser_with_sw(ctx, AppSW::WrongApduLength));
@@ -364,22 +362,18 @@ pub fn handler_pczt_sign_pq<'a>(
     check_change_returns_to_pq_account(&ctx.tx_info, request.account)
         .map_err(|sw| reset_pczt_parser_with_sw(ctx, sw))?;
 
-    // The PQ signing context binds the signature to the network, the output format and scheme.
-    let context: &[u8] = match ZCASH_NETWORK {
-        NetworkType::Main => b"ZCASH/PQ/OUT/main\x00\x01",
-        NetworkType::Test => b"ZCASH/PQ/OUT/test\x00\x01",
-        NetworkType::Regtest => b"ZCASH/PQ/OUT/regtest\x00\x01",
-    };
-    let mut message = [0u8; 1 + 22 + 32];
-    // Each context is at most 22 bytes.
-    message[0] = context.len() as u8;
-    message[1..1 + context.len()].copy_from_slice(context);
-    message[1 + context.len()..1 + context.len() + 32].copy_from_slice(&request.digest);
-    let message = &message[..1 + context.len() + 32];
-
+    // Every PQ spend signs its digest under Common's one context, on every network. The digest
+    // already commits to the spent coin's format and scheme.
+    const SIGNING_CONTEXT: &[u8] = b"ZcashT";
     let leaf = ctx
         .bonsai
-        .begin_signing(request.account, request.index, &request.public_key, message)
+        .begin_signing(
+            request.account,
+            request.index,
+            &request.public_key,
+            SIGNING_CONTEXT,
+            &request.digest,
+        )
         .map_err(|sw| reset_pczt_parser_with_sw(ctx, sw))?;
     ctx.note_signature_released();
     ctx.pczt_parser.note_pq_signed(input_index);

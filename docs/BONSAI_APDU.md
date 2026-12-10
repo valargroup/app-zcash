@@ -80,10 +80,10 @@ A PQ input of an approved V7 PCZT (see `PCZT_PQ_INPUT` in
    wallet takes from the leaves and siblings it stored at key setup.
 3. `INS_PCZT_SIGN_PQ_NEXT` returns the 7,812-byte signature in parts.
 
-The device signs `len || context || digest`: the length of the context as one
-byte, the context `"ZCASH/PQ/OUT/test\x00\x01"` (or `main` or `regtest` for
-the app's network), then the input's ZIP 248 PQ signature digest. This is the
-message Common's Bonsai verifier checks for a format 0, scheme 1 coin.
+The device signs the input's ZIP 248 PQ signature digest under the Bonsai
+context `ZcashT`, the same on every network. Bonsai frames the context itself,
+as FIPS 205 does. This is what Common's Bonsai verifier checks for a format 0,
+scheme 1 coin.
 
 Only one key setup or signature runs at a time: starting either drops the
 other, and so does any failed command. `INS_PCZT_SIGN_PQ_PATH` and

@@ -12,8 +12,10 @@ use super::*;
 use crate::bonsai::{self, TAG_BYTES};
 use crate::consts::MAX_PCZT_PQ_INPUTS_NUMBER;
 use crate::parser::compute::{compute_v7_pq_signature_digest, compute_v7_pq_spent_outputs_digest};
-use crate::parser::personalization::ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION;
-use ledger_device_sdk::hash::sha2::Sha2_256;
+use crate::parser::personalization::{
+    ZCASH_PQ_COMMITMENT_PERSONALIZATION, ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION,
+};
+use ledger_device_sdk::hash::blake2::Blake2b_256;
 
 use super::pq::{PQ_FORMAT_0, PQ_OUTPUT_SIZE, PQ_SCHEME_BONSAI};
 
@@ -140,7 +142,8 @@ impl PcztParser {
         .map_err(ParserError::from_sw)?;
         // The single-key script: push the public key, then OP_CHECKBONSAISIG.
         let mut commitment = [0u8; 32];
-        let mut hasher = Sha2_256::new();
+        let mut hasher = Blake2b_256::new();
+        ok!(hasher.init_with_perso(ZCASH_PQ_COMMITMENT_PERSONALIZATION));
         ok!(hasher.update(&[PUBLIC_KEY_SIZE as u8])); // 40, one push opcode.
         ok!(hasher.update(&input.public_key));
         ok!(hasher.update(&[OP_CHECKBONSAISIG]));

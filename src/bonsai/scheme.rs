@@ -283,7 +283,7 @@ impl TreeHash {
         let mut long = [0; 128];
         long[..N].copy_from_slice(seed);
         Self {
-            short: blake2s_midstate(&mut scratch),
+            short: blake2s_midstate(&mut scratch, &[0; 8]),
             long: blake2b_midstate(&long),
         }
     }
@@ -562,34 +562,31 @@ fn bits(bytes: &[u8], start: usize, count: usize) -> u32 {
 /// Tries randomizer counters from zero until the message digest puts the signature in the live
 /// subtrees, as the reference signer does. Returns the randomizer and the first 31 digest bytes.
 /// About one try in 512 qualifies. The keyed state is cloned only after the public seed has
-/// replaced the key in its buffer.
+/// replaced the key in its buffer. The message is framed with `context` as in FIPS 205: a zero
+/// byte, the context's length, the context, then the message. A context over 255 bytes fails.
 fn find_randomizer(
     sk_prf: &Node,
     pk_seed: &Node,
     root: &Node,
+    context: &[u8],
     message: &[u8],
 ) -> Option<(Node, [u8; 31])> {
     let fors_bits = FORS_TREES * FORS_HEIGHT as usize;
-    let mut mac = Blake2b::keyed(sk_prf);
-    for part in [pk_seed, MESSAGE_LABEL, message] {
+    let prefix = [0, u8::try_from(context.len()).ok()?];
+    let mut mac = Blake2b::personal(sk_prf, RANDOMIZER_PERSONALIZATION);
+    for part in [&pk_seed[..], &prefix, context, message] {
         mac.update(part);
     }
     for counter in 0..=u32::MAX {
         let mut candidate = mac.clone();
         candidate.update(&counter.to_be_bytes());
         let randomizer = candidate.node();
-        let mut first = Blake2b::new();
-        for part in [MESSAGE_LABEL, &randomizer, pk_seed, root, message] {
+        let mut first = Blake2b::personal(&[], MESSAGE_PERSONALIZATION);
+        for part in [&randomizer[..], pk_seed, root, &prefix, context, message] {
             first.update(part);
         }
-        let mut second = Blake2b::new();
-        for part in [
-            DIGEST_LABEL,
-            &randomizer,
-            pk_seed,
-            &first.finalize(),
-            &[0; 4],
-        ] {
+        let mut second = Blake2b::personal(&[], DIGEST_PERSONALIZATION);
+        for part in [&randomizer[..], pk_seed, &first.finalize()] {
             second.update(part);
         }
         let digest: [u8; 31] = second.finalize()[..31].try_into().unwrap();
@@ -602,11 +599,11 @@ fn find_randomizer(
 
 /// Signing.
 impl Key {
-    /// Starts signing `message`: searches randomizers from counter zero for a position in the
-    /// live subtrees.
-    pub fn start(&self, message: &[u8]) -> Option<Stream> {
+    /// Starts signing `message` under `context`: searches randomizers from counter zero for a
+    /// position in the live subtrees.
+    pub fn start(&self, context: &[u8], message: &[u8]) -> Option<Stream> {
         let (randomizer, digest) =
-            find_randomizer(&self.sk_prf, &self.pk_seed, &self.root, message)?;
+            find_randomizer(&self.sk_prf, &self.pk_seed, &self.root, context, message)?;
         Some(Stream {
             randomizer,
             address: bits(
@@ -654,8 +651,8 @@ impl Key {
 
     /// The smallest counter whose digit hash of `message` at `address` has a clear leading bit
     /// and digits that add up to the required sum, with those digits; about one in 4,140
-    /// qualifies. The 86-byte input spans two blocks and only the second holds the counter, so
-    /// the first is compressed once.
+    /// qualifies. The 66-byte input ends with the counter's two low bytes in its second block,
+    /// so the first block is compressed once for each value of the two high bytes.
     #[optimize(speed)]
     fn digit_search(
         &self,
@@ -663,23 +660,23 @@ impl Key {
         address: &Address,
         message: &Node,
     ) -> Option<(u32, [u32; WOTS_CHAINS])> {
-        const { assert!(WOTS_LABEL.len() + N + 22 + N + WOTS_COUNTER_BYTES == 86) };
-        scratch.block[..20].copy_from_slice(WOTS_LABEL);
-        scratch.block[20..40].copy_from_slice(&self.pk_seed);
-        scratch.block[40..62].copy_from_slice(&address.compressed());
-        scratch.block[62..].copy_from_slice(&message[..2]);
-        let start = blake2s_midstate(scratch);
-        const LAST: usize = N - 2 + WOTS_COUNTER_BYTES;
-        for counter in 0..=u32::MAX {
-            scratch.block[..N - 2].copy_from_slice(&message[2..]);
-            scratch.block[N - 2..LAST].copy_from_slice(&counter.to_be_bytes());
-            let hash = blake2s_node(&start, scratch, LAST);
-            if hash[0] & 0x80 != 0 {
-                continue;
-            }
-            let digits = wots_digits(&hash);
-            if digits.iter().sum::<u32>() == WOTS_DIGIT_SUM {
-                return Some((counter, digits));
+        const { assert!(N + 22 + N + WOTS_COUNTER_BYTES == 66) };
+        for high in 0..=u16::MAX {
+            scratch.block[..20].copy_from_slice(&self.pk_seed);
+            scratch.block[20..42].copy_from_slice(&address.compressed());
+            scratch.block[42..62].copy_from_slice(message);
+            scratch.block[62..].copy_from_slice(&high.to_be_bytes());
+            let start = blake2s_midstate(scratch, WOTS_PERSONALIZATION);
+            for low in 0..=u16::MAX {
+                scratch.block[..2].copy_from_slice(&low.to_be_bytes());
+                let hash = blake2s_node(&start, scratch, 2);
+                if hash[0] & 0x80 != 0 {
+                    continue;
+                }
+                let digits = wots_digits(&hash);
+                if digits.iter().sum::<u32>() == WOTS_DIGIT_SUM {
+                    return Some(((u32::from(high) << 16) | u32::from(low), digits));
+                }
             }
         }
         None

@@ -582,7 +582,8 @@ keys:
 Inputs follow the count in the same packet and in later ones, each whole within one packet. The
 device refuses an input with `IncorrectData` unless its tag shows this device set up that public key
 for that account and index, and its coin is format `0`, scheme `1`, and commits to the key's
-single-key script (`SHA-256(0x28 || public key || OP_CHECKBONSAISIG 0xba)`). So every PQ input is
+single-key script (BLAKE2b-256 personalized by `ZcashIP273Script` over
+`0x28 || public key || OP_CHECKBONSAISIG 0xba`). So every PQ input is
 the device's own coin. The coin's value enters the fee, and every V7 signature, legacy or PQ,
 commits to every spent coin through S.4b, so a wrong value only produces signatures the network
 refuses. PQ inputs are refused

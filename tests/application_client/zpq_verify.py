@@ -1,5 +1,5 @@
-"""ZPQ-B2SB-160 verifier, copied from `host/verify.py` of the published zpq-blake2-160 0.4.0-rc.1
-crate (valargroup/bonsai commit ee1a5e4), the version Common verifies. Apache-2.0. Reformatted
+"""ZPQ-B2SB-160 verifier, copied from `host/verify.py` of the published zpq-blake2-160 0.4.0-rc.2
+crate (valargroup/bonsai commit 58258f1), the version Common verifies. Apache-2.0. Reformatted
 by the repo's formatter, otherwise unchanged below this docstring."""
 
 import hashlib
@@ -7,9 +7,12 @@ import struct
 
 NODE_BYTES = 20
 HEIGHTS = (16, 8, 8)  # Top first.
-MESSAGE_LABEL = b"ZPQ-B2SB-160/FORS/v1"
-DIGEST_LABEL = b"ZPQ-B2SB-160/DGST/v1"
-WOTS_LABEL = b"ZPQ-B2SB-160/WOTS/v1"
+# BLAKE2b personalizations of the two message-digest stages and the randomizer.
+MESSAGE_PERSONALIZATION = b"ZPQMSGv1" + bytes(8)
+DIGEST_PERSONALIZATION = b"ZPQDGSv1" + bytes(8)
+RANDOMIZER_PERSONALIZATION = b"ZPQRNDv1" + bytes(8)
+MAX_CONTEXT_BYTES = 255
+WOTS_PERSONALIZATION = b"ZPQWOTv1"
 WOTS_CHAINS = 53  # Base-8 digits of a 160-bit hash, after the required leading zero bit.
 WOTS_DIGIT_SUM = 232  # Required sum of those digits, which replaces a checksum.
 WOTS_COUNTER_BYTES = 4
@@ -39,15 +42,25 @@ def tree_hashes(seed_bytes):
     return (seeded_hash(seed_bytes, hashlib.blake2s, 64), seeded_hash(seed_bytes, hashlib.blake2b, 128))
 
 
-def message_hash(randomizer, public_key, message):
-    """D, after the first stage I. Each stage starts with its own label; only I takes the message."""
-    first_stage = hashlib.blake2b(MESSAGE_LABEL + randomizer + public_key + message).digest()
-    return hashlib.blake2b(DIGEST_LABEL + randomizer + public_key[:NODE_BYTES] + first_stage + bytes(4)).digest()
+def message_with_context(message, context):
+    """The message bound to its context (M' in the spec), as in FIPS 205 pure SLH-DSA: a zero byte, the context length,
+    the context, the message."""
+    if len(context) > MAX_CONTEXT_BYTES:
+        raise ValueError("context longer than 255 bytes")
+    return bytes([0, len(context)]) + context + message
 
 
-def message_digest(randomizer, public_key, message):
+def message_hash(randomizer, public_key, message, context=b""):
+    """D, after the first stage I. Each stage has its own BLAKE2b personalization; only I takes the message."""
+    first_stage = hashlib.blake2b(
+        randomizer + public_key + message_with_context(message, context), person=MESSAGE_PERSONALIZATION
+    ).digest()
+    return hashlib.blake2b(randomizer + public_key[:NODE_BYTES] + first_stage, person=DIGEST_PERSONALIZATION).digest()
+
+
+def message_digest(randomizer, public_key, message, context=b""):
     """The FORS indices and the position, as the leading bits of D."""
-    digest = message_hash(randomizer, public_key, message)
+    digest = message_hash(randomizer, public_key, message, context)
     return int.from_bytes(digest, "big") >> (512 - (FORS_HEIGHT * FORS_TREES + sum(HEIGHTS)))
 
 
@@ -59,20 +72,20 @@ def chain(hash256, layer, tree, leaf, chain_index, value, start, end):
 
 def wots_digits(pk_seed, layer, tree, leaf, node, counter):
     """Base-8 digits, most significant first, of the hash of a signed node and a counter."""
-    data = WOTS_LABEL + pk_seed + address(layer, tree, 0, leaf) + node + counter
-    value = int.from_bytes(hashlib.blake2s(data).digest()[:NODE_BYTES], "big")
+    data = pk_seed + address(layer, tree, 0, leaf) + node + counter
+    value = int.from_bytes(hashlib.blake2s(data, person=WOTS_PERSONALIZATION).digest()[:NODE_BYTES], "big")
     if value >> (3 * WOTS_CHAINS):
         return None
     return [(value >> (i * 3)) & 7 for i in reversed(range(WOTS_CHAINS))]
 
 
-def verify(public_key, message, signature):
-    """Recover the root using only the signed message and public data."""
-    if len(public_key) != 2 * NODE_BYTES or len(signature) != SIGNATURE_BYTES:
+def verify(public_key, message, signature, context=b""):
+    """Recover the root using only the signed message, its context and public data."""
+    if len(public_key) != 2 * NODE_BYTES or len(signature) != SIGNATURE_BYTES or len(context) > MAX_CONTEXT_BYTES:
         return False
     pk_seed, root = public_key[:NODE_BYTES], public_key[NODE_BYTES:]
     hash256, hash512 = tree_hashes(pk_seed)
-    digest = message_digest(signature[:NODE_BYTES], public_key, message)
+    digest = message_digest(signature[:NODE_BYTES], public_key, message, context)
     heights = HEIGHTS
     height = sum(heights)
     fors_height = FORS_HEIGHT

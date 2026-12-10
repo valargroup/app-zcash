@@ -124,18 +124,19 @@ impl Provisioning {
         }
     }
 
-    /// Starts signing `message` with key `index` of `account`, whose public key the caller has
-    /// authenticated. Returns the top-tree leaf whose path the host must send.
+    /// Starts signing `message` under `context` with key `index` of `account`, whose public key the
+    /// caller has authenticated. Returns the top-tree leaf whose path the host must send.
     pub fn begin_signing(
         &mut self,
         account: u32,
         index: u32,
         public_key: &[u8; 2 * N],
+        context: &[u8],
         message: &[u8],
     ) -> Result<u16, AppSW> {
         self.0 = State::Idle;
         let key = derive::signing_key(account, index, public_key)?;
-        let stream = key.start(message).ok_or(AppSW::TechnicalProblem)?;
+        let stream = key.start(context, message).ok_or(AppSW::TechnicalProblem)?;
         let leaf = stream.top_index();
         self.0 = State::Signing(on_heap(Signing {
             key,
