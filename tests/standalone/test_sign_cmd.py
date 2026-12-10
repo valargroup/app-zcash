@@ -23,6 +23,7 @@ NU5_BRANCH_ID = 0xC2D6D0B4
 NU6_2_BRANCH_ID = 0x5437F330
 NU6_3_BRANCH_ID = 0x37A5165B
 NU7_BRANCH_ID = 0x77190AD9
+NU8_BRANCH_ID = 0x42E13092
 # Next to the NU7 id, but not a branch id the protocol defines.
 UNDEFINED_BRANCH_ID = 0x77190AD8
 
@@ -438,6 +439,105 @@ def test_sign_tx_v5_nu7_trusted_input_and_tx(backend, scenario_navigator: Naviga
         )
 
 
+def test_sign_tx_v5_nu8_trusted_input_and_tx(backend, scenario_navigator: NavigateWithScenario):
+    locktime = 0
+    expiry = 0
+    sighash_type = 0x01
+    input_amount = 81_630_485
+    send_amount = 81_628_565
+    path = "m/44'/133'/0'/0/1"
+    input_script_pubkey = bytes.fromhex("76a914ca3ba17907dde979bf4e88f5c1be0ddf0847b25d88ac")
+    output_script_pubkey = bytes.fromhex("76a91431352ad6f20315d1233d6e6da7ec1d6958f2bf1988ac")
+
+    prevout_tx_bytes = _build_transparent_tx_v5(
+        locktime=locktime,
+        expiry=expiry,
+        branch_id=NU8_BRANCH_ID,
+        inputs=[
+            {
+                "prev_txid": bytes.fromhex("11" * 32),
+                "prev_vout": 0,
+                "script": bytes.fromhex("6a"),
+                "sequence": 0xFFFFFFFF,
+            }
+        ],
+        outputs=[
+            {
+                "value": input_amount,
+                "script": input_script_pubkey,
+            }
+        ],
+    )
+    prevout_txid = nu5_txid_digests(prevout_tx_bytes)["final_digest"]
+
+    tx_bytes = _build_transparent_tx_v5(
+        locktime=locktime,
+        expiry=expiry,
+        branch_id=NU8_BRANCH_ID,
+        inputs=[
+            {
+                "prev_txid": prevout_txid,
+                "prev_vout": 0,
+                "script": input_script_pubkey,
+                "sequence": 0,
+            }
+        ],
+        outputs=[
+            {
+                "value": send_amount,
+                "script": output_script_pubkey,
+            }
+        ],
+    )
+
+    assert prevout_tx_bytes[8:12] == struct.pack("<I", NU8_BRANCH_ID)
+    assert tx_bytes[8:12] == struct.pack("<I", NU8_BRANCH_ID)
+
+    client = ZcashCommandSender(backend)
+
+    trusted_input = client.get_trusted_input(prevout_tx_bytes, 0).data
+    trusted_txid, trusted_input_idx, trusted_amount, _, _ = unpack_trusted_input_response(trusted_input)
+    assert trusted_txid == prevout_txid
+    assert trusted_input_idx == 0
+    assert trusted_amount == input_amount
+
+    response = client.get_public_key(path=path).data
+    public_key, _, _ = unpack_get_public_key_response(response)
+
+    client.hash_input(transaction=tx_bytes, trusted_inputs=[trusted_input])
+
+    with client.hash_sign_header(locktime=locktime, expiry=expiry, sighash_type=sighash_type):
+        scenario_navigator.review_approve()
+
+    resp = client.hash_sign(
+        path=path,
+        locktime=locktime,
+        expiry=expiry,
+        sighash_type=sighash_type,
+    ).data
+    signature = resp[:-1]
+    assert resp[-1] == sighash_type
+
+    assert check_tx_v5_signature_validity(
+        public_key,
+        signature,
+        tx_bytes,
+        input_index=0,
+        input_amounts=[input_amount],
+        sighash_type=sighash_type,
+    )
+
+    with pytest.raises(BadSignatureError):
+        check_tx_v5_signature_validity(
+            public_key,
+            signature,
+            _with_v5_branch_id(tx_bytes, NU7_BRANCH_ID),
+            input_index=0,
+            input_amounts=[input_amount],
+            sighash_type=sighash_type,
+        )
+
+
 def test_sign_tx_v5_undefined_branch_id_rejected(backend):
     prevout_tx_bytes = _build_transparent_tx_v5(
         locktime=0,
@@ -522,8 +622,10 @@ _V5_VERSION_AND_GROUP = "050000800a27a726"
         (_V4_VERSION_AND_GROUP, NU6_3_BRANCH_ID, False),
         (_V4_VERSION_AND_GROUP, NU7_BRANCH_ID, False),
         (_V5_VERSION_AND_GROUP, NU7_BRANCH_ID, True),
+        (_V4_VERSION_AND_GROUP, NU8_BRANCH_ID, False),
+        (_V5_VERSION_AND_GROUP, NU8_BRANCH_ID, True),
     ],
-    ids=["v4_under_nu6_3", "v4_under_nu7", "v5_under_nu7"],
+    ids=["v4_under_nu6_3", "v4_under_nu7", "v5_under_nu7", "v4_under_nu8", "v5_under_nu8"],
 )
 def test_sign_tx_signs_v5_only(backend, version_and_group, branch_id, accepted):
     """A V4 header is refused under any branch while the same packet with a V5 header is accepted."""

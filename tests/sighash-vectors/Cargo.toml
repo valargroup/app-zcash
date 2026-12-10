@@ -4,13 +4,14 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-# Host tool outside the workspace, on published crates only: independent of the device code.
+# Host tool outside the workspace, independent of the device code: published crates, plus the NU8
+# consensus branch id that no published release carries yet.
 [workspace]
 
 [dependencies]
-zcash_primitives = { version = "=0.31.0-pre.2", default-features = false, features = ["std"] }
-zcash_protocol = "=0.11.0-pre.1"
-transparent = { package = "zcash_transparent", version = "=0.11.0-pre.2" }
+zcash_primitives = { version = "=0.31.0", default-features = false, features = ["std"] }
+zcash_protocol = "=0.11.0"
+transparent = { package = "zcash_transparent", version = "=0.11.0" }
 sapling = { package = "sapling-crypto", version = "0.9", default-features = false }
 zcash_note_encryption = "*"
 orchard = { version = "=0.16.0", default-features = false, features = ["std"] }
@@ -18,3 +19,9 @@ nonempty = "0.11"
 hex = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[patch.crates-io]
+zcash_protocol = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "49295d47cd2ead2300b037aab91ea2f222d38642" }
+zcash_primitives = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "49295d47cd2ead2300b037aab91ea2f222d38642" }
+zcash_transparent = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "49295d47cd2ead2300b037aab91ea2f222d38642" }
+zcash_encoding = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "49295d47cd2ead2300b037aab91ea2f222d38642" }

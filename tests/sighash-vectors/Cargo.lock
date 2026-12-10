@@ -329,8 +329,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "equihash"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "306286e8dcc39ab3dfceb74c792ce8baffdab90591321d3ffaae64829734c37f"
+source = "git+https://github.com/zcashlabs/librustzcash.git?rev=49295d47cd2ead2300b037aab91ea2f222d38642#49295d47cd2ead2300b037aab91ea2f222d38642"
 dependencies = [
  "blake2b_simd",
  "corez",
@@ -1079,8 +1078,7 @@ dependencies = [
 [[package]]
 name = "zcash_encoding"
 version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b2871fd3c37eaeb635c815a9c97495553bf8237a481b9f8b37eba661764bf937"
+source = "git+https://github.com/zcashlabs/librustzcash.git?rev=49295d47cd2ead2300b037aab91ea2f222d38642#49295d47cd2ead2300b037aab91ea2f222d38642"
 dependencies = [
  "corez",
  "hex",
@@ -1102,9 +1100,8 @@ dependencies = [
 
 [[package]]
 name = "zcash_primitives"
-version = "0.31.0-pre.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f51d0187f228671d1a10bd7c0eee81e74a77d6b74e61c68acc409c0609ac970"
+version = "0.31.0"
+source = "git+https://github.com/zcashlabs/librustzcash.git?rev=49295d47cd2ead2300b037aab91ea2f222d38642#49295d47cd2ead2300b037aab91ea2f222d38642"
 dependencies = [
  "blake2b_simd",
  "corez",
@@ -1130,9 +1127,8 @@ dependencies = [
 
 [[package]]
 name = "zcash_protocol"
-version = "0.11.0-pre.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b92a9bf4c5aaac45d5d283c41e3649501e3c271bf0d5eb1f7604c9a89c4f5f52"
+version = "0.11.0"
+source = "git+https://github.com/zcashlabs/librustzcash.git?rev=49295d47cd2ead2300b037aab91ea2f222d38642#49295d47cd2ead2300b037aab91ea2f222d38642"
 dependencies = [
  "corez",
  "document-features",
@@ -1169,9 +1165,8 @@ dependencies = [
 
 [[package]]
 name = "zcash_transparent"
-version = "0.11.0-pre.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f97c4ba309c2bc4516a8c5696a481eb5fff5ee8c632c303098876920ce91ea9"
+version = "0.11.0"
+source = "git+https://github.com/zcashlabs/librustzcash.git?rev=49295d47cd2ead2300b037aab91ea2f222d38642#49295d47cd2ead2300b037aab91ea2f222d38642"
 dependencies = [
  "bip32",
  "bs58",
