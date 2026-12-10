@@ -27,6 +27,7 @@ from application_client.zcash_verify_sign import (
     check_orchard_spendauth_signature_validity,
     check_tx_v5_signature_validity,
     nu5_signature_digests,
+    other_sapling_digest,
 )
 from ragger.error import ExceptionRAPDU
 from ragger.navigator import NavigateWithScenario
@@ -2848,10 +2849,12 @@ def test_pczt_orchard_v5_nu8_branch_id_signs(
     signature = client.pczt_sign_orchard(action_index=0).data
     assert len(signature) == 64
 
-    def digest(global_fields: PcztGlobal) -> bytes:
+    def digest(global_fields: PcztGlobal, sapling_digest: bytes | None = None) -> bytes:
         tx_bytes = pczt_transaction_bytes(global_fields, [], [_TRANSPARENT_OUTPUT_299K], bundle)
-        return nu5_signature_digests(tx_bytes, [])["final_digest"]
+        return nu5_signature_digests(tx_bytes, [], sapling_digest=sapling_digest)["final_digest"]
 
     rk = bundle.actions[0].rk
     assert check_orchard_spendauth_signature_validity(rk, signature, digest(pczt_global))
     assert not check_orchard_spendauth_signature_validity(rk, signature, digest(PcztGlobal()))
+    # ZIP 219: the signature commits to an empty Sapling bundle, so it cannot authorize Sapling outputs.
+    assert not check_orchard_spendauth_signature_validity(rk, signature, digest(pczt_global, other_sapling_digest()))

@@ -13,6 +13,7 @@ from application_client.zcash_utils import ripemd160, write_varint
 from application_client.zcash_verify_sign import (
     check_tx_v5_signature_validity,
     nu5_txid_digests,
+    other_sapling_digest,
 )
 from ecdsa.keys import BadSignatureError
 from ragger.error import ExceptionRAPDU
@@ -535,6 +536,18 @@ def test_sign_tx_v5_nu8_trusted_input_and_tx(backend, scenario_navigator: Naviga
             input_index=0,
             input_amounts=[input_amount],
             sighash_type=sighash_type,
+        )
+
+    # ZIP 219: the signature commits to an empty Sapling bundle, so it cannot authorize Sapling outputs.
+    with pytest.raises(BadSignatureError):
+        check_tx_v5_signature_validity(
+            public_key,
+            signature,
+            tx_bytes,
+            input_index=0,
+            input_amounts=[input_amount],
+            sighash_type=sighash_type,
+            sapling_digest=other_sapling_digest(),
         )
 
 
