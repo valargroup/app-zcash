@@ -11,7 +11,8 @@ use crate::parser::compute::{V7ValueBalance, compute_v7_txid};
 use crate::parser::personalization::ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION;
 use bech32::{Bech32m, Checksum, Hrp};
 
-/// The only PQ output format: the commitment is the SHA-256 hash of the committed script.
+/// The only PQ output format: the commitment is the BLAKE2b-256 hash of the committed script,
+/// personalized with `ZcashIP273Script`.
 const PQ_FORMAT_0: u8 = 0;
 /// Bonsai, the only scheme of format 0 this app shows.
 const PQ_SCHEME_BONSAI: u8 = 0x01;
