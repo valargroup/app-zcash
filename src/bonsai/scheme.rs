@@ -497,8 +497,9 @@ impl KeySetup {
         self.next_leaf == TOP_LEAVES
     }
 
-    /// The key, once every leaf has been produced. An incomplete setup is dropped.
-    pub fn finish(self) -> Option<Key> {
-        self.is_complete().then_some(self.key)
+    /// The key, once every leaf has been produced. It stays in the setup: dropping the setup where
+    /// it lies is what wipes the key's secrets.
+    pub fn key(&self) -> Option<&Key> {
+        self.is_complete().then_some(&self.key)
     }
 }

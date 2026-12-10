@@ -62,21 +62,25 @@ impl Provisioning {
         Ok(len)
     }
 
+    /// Replaces the completed setup with the key's public reply.
     fn finish(&mut self) -> Result<(), AppSW> {
         let State::Setup {
             account,
             index,
             setup,
-        } = core::mem::replace(&mut self.0, State::Idle)
+        } = &self.0
         else {
             return Err(AppSW::BadState);
         };
-        let key = setup.finish().ok_or(AppSW::BadState)?;
+        let (account, index) = (*account, *index);
+        let key = setup.key().ok_or(AppSW::BadState)?;
         let public_key = key.public_key();
         let mut reply = [0; KEY_REPLY_BYTES];
         reply[..2 * N].copy_from_slice(&public_key);
         reply[2 * N..2 * N + UPPER_SIBLINGS * N].copy_from_slice(&key.upper_siblings());
-        drop(key);
+        // Assigning drops the setup where it lies, so `Key`'s `Drop` wipes the secrets in this
+        // slot. Moving the setup out first would wipe only the moved copy.
+        self.0 = State::Idle;
         reply[2 * N + UPPER_SIBLINGS * N..].copy_from_slice(&derive::tag(
             account,
             index,
