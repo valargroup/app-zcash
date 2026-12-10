@@ -1,10 +1,10 @@
 //! Bonsai keys from the device seed, as the software wallet derives them, and the tag that lets the
 //! device trust a key's public key later without setting the key up again.
 //!
-//! The software path is the registered ZIP 32 key `m_ctx / 0xfffe' / coin_type' / account'`, then
-//! the full-width cryptovalue of child `index'` with tag `[1, 0]`, whose first 60 bytes are the
-//! key's 40-byte secret and its public seed. The app never sees the seed, so the OS derives the
-//! account key and the app takes the last step.
+//! The software path is the registered ZIP 32 key `m_ctx / 333' / coin_type' / account' / 0'`,
+//! where `0'` is the external scope, then the full-width cryptovalue of child `index'` with tag
+//! `[1, 0]`, whose first 60 bytes are the key's 40-byte secret and its public seed. The app never
+//! sees the seed, so the OS derives the scope key and the app takes the last step.
 use super::blake2::Blake2b;
 use super::scheme::{KeySetup, N, Node};
 use crate::AppSW;
@@ -13,18 +13,19 @@ use ledger_device_sdk::ecc::HDKeyDeriveMode;
 use ledger_device_sdk::sys::{CX_CURVE_SECP256K1, CX_OK, sys_hdkey_derive};
 use zeroize::{Zeroize, Zeroizing};
 
-/// The wallet's context string and ZIP number, both still provisional there. A build for release
-/// must carry the final values, or every key changes under the funds it holds. The wallet moved
-/// from ZIP number 0xffff when Bonsai moved to BLAKE2, so no public seed of the SHA-2 keys is
-/// reused.
+/// The context string and ZIP number of the draft ZIP 333, as the wallet uses them. The context
+/// string is still provisional, and a build for release must carry the final one, or every key
+/// changes under the funds it holds.
 const CONTEXT: &[u8] = b"Zcash PQ transparent keys";
-const ZIP_NUMBER: u32 = 0xfffe;
+const ZIP_NUMBER: u32 = 333;
+/// The external scope, whose receivers the wallet gives out. ZIP 333 enables no other yet.
+const EXTERNAL_SCOPE: u32 = 0;
 const HARDENED: u32 = 0x8000_0000;
 /// Path tag of a regular Bonsai key: scheme 1 (Bonsai), then mode 0 (regular). The network enters
 /// only through the coin type, so Testnet and Regtest share keys, as they do in the wallet.
 const KEY_TAG: &[u8] = &[1, 0];
-/// Path tag of the account's tag key. Only this app uses it, at child 0', and the different
-/// path tag keeps it apart from key 0.
+/// Path tag of the account's tag key. Only this app uses it, at child 0' of the scope key, and the
+/// different path tag keeps it apart from key 0.
 const TAG_KEY_TAG: &[u8] = b"Ledger Bonsai key tag";
 /// Keys the software wallet refuses, so the device does too.
 const MAX_INDEX: u32 = HARDENED - 2;
@@ -46,8 +47,8 @@ const fn context_tlv() -> [u8; CONTEXT.len() + 4] {
     tlv
 }
 
-/// The registered key `m_ctx / 0xfffe' / coin_type' / account'`: its secret, then its chain code.
-fn account_key(account: u32) -> Result<Zeroizing<[u8; 64]>, AppSW> {
+/// The registered key `m_ctx / 333' / coin_type' / account' / 0'`: its secret, then its chain code.
+fn scope_key(account: u32) -> Result<Zeroizing<[u8; 64]>, AppSW> {
     if account >= HARDENED {
         return Err(AppSW::IncorrectData);
     }
@@ -55,6 +56,7 @@ fn account_key(account: u32) -> Result<Zeroizing<[u8; 64]>, AppSW> {
         ZIP_NUMBER | HARDENED,
         ZCASH_BIP44_COIN_TYPE | HARDENED,
         account | HARDENED,
+        EXTERNAL_SCOPE | HARDENED,
     ];
     let tlv = context_tlv();
     let mut key = Zeroizing::new([0u8; 64]);
@@ -82,11 +84,11 @@ fn account_key(account: u32) -> Result<Zeroizing<[u8; 64]>, AppSW> {
     Ok(key)
 }
 
-/// The full-width cryptovalue of child `child'` with `tag` under the account key.
-fn cryptovalue(account: &[u8; 64], child: u32, tag: &[u8]) -> Result<Zeroizing<[u8; 64]>, AppSW> {
+/// The full-width cryptovalue of child `child'` with `tag` under the scope key.
+fn cryptovalue(scope: &[u8; 64], child: u32, tag: &[u8]) -> Result<Zeroizing<[u8; 64]>, AppSW> {
     ledger_zcash_crypto::zip32_registered_cryptovalue(
-        account[..32].try_into().unwrap(),
-        account[32..].try_into().unwrap(),
+        scope[..32].try_into().unwrap(),
+        scope[32..].try_into().unwrap(),
         child | HARDENED,
         tag,
     )
@@ -103,7 +105,7 @@ fn with_seeds<T>(
     if index > MAX_INDEX {
         return Err(AppSW::IncorrectData);
     }
-    let material = cryptovalue(&*account_key(account)?, index, KEY_TAG)?;
+    let material = cryptovalue(&*scope_key(account)?, index, KEY_TAG)?;
     Ok(f(
         material[..2 * N].try_into().unwrap(),
         material[2 * N..3 * N].try_into().unwrap(),
@@ -119,7 +121,7 @@ pub fn key_setup(account: u32, index: u32) -> Result<KeySetup, AppSW> {
 /// key, truncated. Only a device holding this seed can make it, so a later command that carries
 /// the public key and its tag shows the device set that key up.
 pub fn tag(account: u32, index: u32, public_key: &[u8; 2 * N]) -> Result<[u8; TAG_BYTES], AppSW> {
-    let tag_key = cryptovalue(&*account_key(account)?, 0, TAG_KEY_TAG)?;
+    let tag_key = cryptovalue(&*scope_key(account)?, 0, TAG_KEY_TAG)?;
     let mut mac = Blake2b::keyed(&tag_key[..32]);
     for part in [
         TAG_LABEL,

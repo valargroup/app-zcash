@@ -201,6 +201,16 @@ impl Blake2b {
         state
     }
 
+    /// Starts a hash keyed by `key`, which may be empty, with a 16-byte personalization. The
+    /// personalization changes only the initial state.
+    pub(super) fn personal(key: &[u8], personal: &[u8; 16]) -> Self {
+        let mut state = Self::keyed(key);
+        let (low, high) = personal.split_at(8);
+        state.h[6] ^= u64::from_le_bytes(low.try_into().unwrap());
+        state.h[7] ^= u64::from_le_bytes(high.try_into().unwrap());
+        state
+    }
+
     /// Resumes an unkeyed hash after its first block, from that block's [`blake2b_midstate`].
     pub(super) fn resume(midstate: &[u64; 8]) -> Self {
         let mut state = Self::new();

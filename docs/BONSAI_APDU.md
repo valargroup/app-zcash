@@ -11,12 +11,13 @@ All commands use `CLA = 0xE0`, `P1 = 0x00` and `P2 = 0x00`. Any other `P1` or
 ## Key derivation
 
 The device derives regular key `index` of `account` the way the software wallet
-does: the registered ZIP 32 key `m_ctx / 0xfffe' / coin_type' / account'`
-under the context string `Zcash PQ transparent keys`, then the full-width
+does under the draft ZIP 333: the registered ZIP 32 key
+`m_ctx / 333' / coin_type' / account' / 0'` under the context string
+`Zcash PQ transparent keys`, where `0'` is the external scope, then the full-width
 cryptovalue of child `index'` with path tag `[1, 0]`: scheme 1 (Bonsai), then
 mode 0 (regular). The network enters only through the coin type, 1 on testnet.
 The first 60 bytes are the key's 40-byte secret and its 20-byte public seed,
-the inputs of ZPQ-B2SB-160 (`zpq-blake2-160` 0.4.0-rc.1) key generation.
+the inputs of ZPQ-B2SB-160 (`zpq-blake2-160` 0.4.0-rc.2) key generation.
 
 `account` must be below `2^31` and `index` below `2^31 - 1`. Others return
 `IncorrectData` (`0x6A80`).

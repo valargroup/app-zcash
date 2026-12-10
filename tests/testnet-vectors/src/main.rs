@@ -17,7 +17,7 @@ use pasta_curves::pallas;
 use transparent::keys::AccountPrivKey;
 use zcash_address::unified::{Address, Encoding, Fvk, Receiver, Revision, Ufvk, Uitem};
 use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType, TEST_NETWORK};
-use zakura_pq_keys::{PqKeyIndex, PqKeyOrigin, PqKeyPolicy, derive_pq_key_material};
+use zakura_pq_keys::{PqKeyIndex, PqKeyOrigin, PqKeyPolicy, PqKeyScope, derive_pq_key_material};
 use zip32::AccountId;
 use zpq_blake2_160::{KeyMode, SigningKey};
 
@@ -48,6 +48,7 @@ fn bonsai_public_key(seed: &[u8], network: NetworkType, account: u32, index: u32
         },
         account: zip32_02::AccountId::try_from(account).expect("a valid account"),
         policy: PqKeyPolicy::first_slice(),
+        scope: PqKeyScope::External,
         index: PqKeyIndex::new(index).expect("a valid index"),
     };
     let material = derive_pq_key_material(&secrecy::SecretVec::new(seed.to_vec()), &origin)

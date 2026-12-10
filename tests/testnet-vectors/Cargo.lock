@@ -1041,7 +1041,7 @@ dependencies = [
 [[package]]
 name = "zakura-pq-keys"
 version = "0.0.1"
-source = "git+https://github.com/zakura-core/wallet-libraries.git?rev=3a4f48cc5d30193669de11c62212cdfa999363c7#3a4f48cc5d30193669de11c62212cdfa999363c7"
+source = "git+https://github.com/zakura-core/wallet-libraries.git?rev=3277adfcf587b73cd1184030dc5f19deb48d8c12#3277adfcf587b73cd1184030dc5f19deb48d8c12"
 dependencies = [
  "secrecy",
  "zakura-protocol",
@@ -1054,8 +1054,7 @@ dependencies = [
 [[package]]
 name = "zakura-protocol"
 version = "7.0.0-alpha.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "360828df1782b37480b4d8f984a590c6ca27a9f499ebc9b34b384ea27f7c4a16"
+source = "git+https://github.com/zakura-core/common.git?rev=38ce631413d609bbd5878c7c848d622db301ddf2#38ce631413d609bbd5878c7c848d622db301ddf2"
 dependencies = [
  "corez",
  "hex",
@@ -1232,9 +1231,9 @@ dependencies = [
 
 [[package]]
 name = "zpq-blake2-160"
-version = "0.4.0-rc.1"
+version = "0.4.0-rc.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54c07746ffda57faf72012abf7e3ae75c1f9d5ea5a0fa82a71cac192b3d8ceac"
+checksum = "144e6f956bcce15400f7347934868c3a1e9818408a19c442856a10b0e8ed6b18"
 dependencies = [
  "blake2",
  "zeroize",

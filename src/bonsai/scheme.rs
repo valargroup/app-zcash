@@ -1,5 +1,5 @@
 //! Bonsai (ZPQ-B2SB-160, regular mode) key setup, ported from the valargroup/bonsai Ledger signer
-//! as of zpq-blake2-160 0.4.0-rc.1. The device cannot hold a key's top tree, so setup sends its
+//! as of zpq-blake2-160 0.4.0-rc.2. The device cannot hold a key's top tree, so setup sends its
 //! public leaves out as they are made and keeps only the nodes needed to reach the root.
 use super::blake2::{Blake2b, Scratch, blake2b_midstate, blake2s_midstate, blake2s_node};
 use core::ops::Range;
@@ -25,13 +25,14 @@ const WOTS_LEADING_ZERO_BITS: u32 = 1;
 const WOTS_STEPS: u32 = 7;
 const WOTS_DIGIT_SUM: u32 = 232;
 const WOTS_COUNTER_BYTES: usize = 4;
-const MESSAGE_LABEL: &[u8] = b"ZPQ-B2SB-160/FORS/v1";
-const DIGEST_LABEL: &[u8] = b"ZPQ-B2SB-160/DGST/v1";
-const WOTS_LABEL: &[u8] = b"ZPQ-B2SB-160/WOTS/v1";
-const PRUNED_NODE_LABEL: &[u8] = b"ZPQ-B2SB-160/pruned-node/v1";
-/// Label of the secret seed derivation. Its version changes with any change to the construction
-/// that [`PARAMETER_BLOCK`] does not describe.
-const KEY_LABEL: &[u8] = b"ZPQ-B2SB-160/key/v1";
+/// BLAKE2b personalizations of the two message-digest stages and the randomizer.
+const MESSAGE_PERSONALIZATION: &[u8; 16] = b"ZPQMSGv1\0\0\0\0\0\0\0\0";
+const DIGEST_PERSONALIZATION: &[u8; 16] = b"ZPQDGSv1\0\0\0\0\0\0\0\0";
+const RANDOMIZER_PERSONALIZATION: &[u8; 16] = b"ZPQRNDv1\0\0\0\0\0\0\0\0";
+/// BLAKE2s personalization of the one-time signature's digit hash.
+const WOTS_PERSONALIZATION: &[u8; 8] = b"ZPQWOTv1";
+/// BLAKE2b personalization of a pruned subtree's derived root.
+const PRUNED_NODE_PERSONALIZATION: &[u8; 16] = b"ZPQPRNv1\0\0\0\0\0\0\0\0";
 
 /// Position bits a randomizer must leave zero: in each layer, the bits that would select a leaf
 /// outside the live subtree.
@@ -61,12 +62,13 @@ const _: () = {
     assert!(PRUNED_POSITION_BITS == 0xFE00_8080);
 };
 
-/// The labels and the parent hash's name in [`PARAMETER_BLOCK`], in order.
-const PARAMETER_LABELS: [&[u8]; 5] = [
-    MESSAGE_LABEL,
-    DIGEST_LABEL,
-    WOTS_LABEL,
-    PRUNED_NODE_LABEL,
+/// The hash personalizations and the parent hash's name in [`PARAMETER_BLOCK`], in order.
+const PARAMETER_LABELS: [&[u8]; 6] = [
+    MESSAGE_PERSONALIZATION,
+    DIGEST_PERSONALIZATION,
+    RANDOMIZER_PERSONALIZATION,
+    WOTS_PERSONALIZATION,
+    PRUNED_NODE_PERSONALIZATION,
     b"BLAKE2s-256",
 ];
 const PARAMETER_BLOCK_BYTES: usize = {
@@ -116,7 +118,7 @@ const PARAMETER_BLOCK: [u8; PARAMETER_BLOCK_BYTES] = {
     block.bytes
 };
 
-/// The same bytes as `PUBLISHED_PARAMETER_BLOCK` in the reference signer (zpq-blake2-160 0.4.0-rc.1).
+/// The same bytes as `PUBLISHED_PARAMETER_BLOCK` in the reference signer (zpq-blake2-160 0.4.0-rc.2).
 /// If this fails to compile, the device would derive different keys from the software wallet.
 const PUBLISHED_PARAMETER_BLOCK: &[u8; PARAMETER_BLOCK_BYTES] = b"\
     \x00\x00\x00\x14\
@@ -135,10 +137,11 @@ const PUBLISHED_PARAMETER_BLOCK: &[u8; PARAMETER_BLOCK_BYTES] = b"\
     \x00\x00\x00\xe8\
     \x00\x00\x00\x01\
     \x00\x00\x00\x04\
-    \x00\x00\x00\x14ZPQ-B2SB-160/FORS/v1\
-    \x00\x00\x00\x14ZPQ-B2SB-160/DGST/v1\
-    \x00\x00\x00\x14ZPQ-B2SB-160/WOTS/v1\
-    \x00\x00\x00\x1bZPQ-B2SB-160/pruned-node/v1\
+    \x00\x00\x00\x10ZPQMSGv1\0\0\0\0\0\0\0\0\
+    \x00\x00\x00\x10ZPQDGSv1\0\0\0\0\0\0\0\0\
+    \x00\x00\x00\x10ZPQRNDv1\0\0\0\0\0\0\0\0\
+    \x00\x00\x00\x08ZPQWOTv1\
+    \x00\x00\x00\x10ZPQPRNv1\0\0\0\0\0\0\0\0\
     \x00\x00\x00\x0bBLAKE2s-256";
 
 struct BlockWriter {
@@ -304,16 +307,15 @@ impl TreeHash {
     }
 }
 
-/// SK.seed and SK.prf of a regular key: BLAKE2b-512 keyed by the 40-byte secret over the key label,
-/// regular mode (0), the secret's role (0 for tree secrets, 1 for randomizers) and the BLAKE2b-512
-/// hash of the parameter block.
+/// SK.seed and SK.prf of a regular key: BLAKE2b-512 keyed by the 40-byte secret over regular mode
+/// (0), the secret's role (0 for tree secrets, 1 for randomizers) and the BLAKE2b-512 hash of the
+/// parameter block.
 fn regular_seeds(secret: &[u8; 2 * N]) -> (Node, Node) {
     let mut parameters = Blake2b::new();
     parameters.update(&PARAMETER_BLOCK);
     let parameters = parameters.finalize();
     let derive = |role: u8| {
         let mut mac = Blake2b::keyed(secret);
-        mac.update(KEY_LABEL);
         mac.update(&[0, role]);
         mac.update(&parameters);
         mac.node()
@@ -353,14 +355,13 @@ impl Key {
     }
 
     /// The root derived for the pruned right subtree at `height` of the tree at `tree`: BLAKE2b-512
-    /// keyed by SK.prf over the public seed, the label and the compressed address.
+    /// keyed by SK.prf and personalized, over the public seed and the compressed address.
     fn surrogate(&self, tree: &Address, height: usize) -> Node {
         let mut address = tree.tree();
         address.word(24, height as u32);
         address.word(28, 1);
-        let mut mac = Blake2b::keyed(&self.sk_prf);
+        let mut mac = Blake2b::personal(&self.sk_prf, PRUNED_NODE_PERSONALIZATION);
         mac.update(&self.pk_seed);
-        mac.update(PRUNED_NODE_LABEL);
         mac.update(&address.compressed());
         mac.node()
     }

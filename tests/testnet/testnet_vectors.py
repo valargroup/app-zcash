@@ -24,6 +24,6 @@ ORCHARD_RK_ALPHA_1 = bytes.fromhex("8d5666ff8b62c0eec61a95c6dd9182e1f5d8d3b79062
 # The standalone fixture's anchor: the device cannot relate an anchor to a note.
 ORCHARD_ANCHOR = bytes.fromhex("699c780066f179ff12b26a5ec5b1af3d418eb0eadec3d3b18f10c91d97b33109")
 
-BONSAI_PUBLIC_KEY_0_0 = bytes.fromhex("d8adf35e705a7a2e35f64c10f47890539bd27a0411e3c4ad72ec9c0c906ba935b86d40f9d33814c2")
-BONSAI_PUBLIC_KEY_0_1 = bytes.fromhex("be6d4ef13de603da127f77bee086d279492772c3e19e3b35848f3a2138432d9a095b494244d60e2d")
-BONSAI_PUBLIC_KEY_1_0 = bytes.fromhex("aa76c410f57ca9aa7f90e123bdf609961f0e00bfd82c70921e10286b95215e7cf06c0e653a5f01ec")
+BONSAI_PUBLIC_KEY_0_0 = bytes.fromhex("a780be4c0c6bad1c452fabf05f6fa729ae0733902ae7ee94d2f5bde5f7ca46ac112af12388cc6847")
+BONSAI_PUBLIC_KEY_0_1 = bytes.fromhex("6b4888e5f0d814a178a0b4995efa4044071fd1f451dc458e133f6ab8d0ccf03114c5af29366de5ec")
+BONSAI_PUBLIC_KEY_1_0 = bytes.fromhex("aaa9bc3ca76b356069088dc2b00cd15c99cc4351e78d97078cd1636e3c5ff40799942c9a67521108")
