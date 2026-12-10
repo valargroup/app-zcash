@@ -15,6 +15,7 @@ use alloc::vec::Vec;
 pub use derive::{TAG_BYTES, check_tag};
 pub use scheme::N;
 use scheme::{Key, KeySetup, MAX_PIECE_BYTES, Stream, UPPER_SIBLINGS};
+use zeroize::Zeroize;
 
 /// Public leaves per reply: twelve fit in a short APDU.
 pub const LEAF_PAGE_BYTES: usize = 12 * N;
@@ -52,6 +53,13 @@ struct Signing {
     piece: [u8; MAX_PIECE_BYTES],
     piece_len: usize,
     sent: usize,
+}
+
+impl Drop for Signing {
+    /// Wipes the piece buffer, which may hold the unsent rest of a one-time signature.
+    fn drop(&mut self) {
+        self.piece.zeroize();
+    }
 }
 
 /// The one key setup or signature the app runs at a time. Starting either drops the other.
@@ -184,6 +192,10 @@ impl Provisioning {
         let len = (s.piece_len - s.sent).min(SIGNATURE_CHUNK_BYTES);
         out[..len].copy_from_slice(&s.piece[s.sent..s.sent + len]);
         s.sent += len;
+        // The host has read the whole piece, so the buffer need not keep it.
+        if s.sent == s.piece_len {
+            s.piece.zeroize();
+        }
         if len == 0 {
             self.0 = State::Idle;
         }
