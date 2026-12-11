@@ -18,13 +18,8 @@ use pasta_curves::pallas;
 use transparent::keys::AccountPrivKey;
 use zcash_address::unified::{Address, Encoding, Fvk, Receiver, Revision, Ufvk, Uitem};
 use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType, TEST_NETWORK};
-use zakura_pq_keys::{
-    PROVISIONAL_CONTEXT_STRING, PROVISIONAL_ZIP_NUMBER, PqKeyIndex, PqKeyOrigin, PqKeyPolicy, PqKeyScope,
-    derive_pq_key_material,
-};
+use zakura_pq_keys::{PqKeyIndex, PqKeyOrigin, PqKeyPolicy, PqKeyScope, derive_pq_key_material};
 use zip32::AccountId;
-use zip32::ChildIndex;
-use zip32::registered::{self, PathElement};
 use zpq_blake2_160::{KeyMode, SigningKey};
 
 const SPECULOS_DEFAULT_MNEMONIC: &str = "glory promote mansion idle axis finger extra february uncover one trip \
@@ -44,9 +39,7 @@ fn bip39_seed(mnemonic: &str) -> [u8; 64] {
     seed
 }
 
-/// The public key of the wallet's regular Bonsai key `index` of `account` on `network`. The wallet
-/// refuses Mainnet keys while ZIP 333's context string is provisional, so a Mainnet key follows the
-/// same path, coin type 133, through the ZIP 32 calls the wallet makes.
+/// The public key of the wallet's regular Bonsai key `index` of `account` on `network`.
 fn bonsai_public_key(seed: &[u8], network: NetworkType, account: u32, index: u32) -> [u8; 40] {
     let origin = PqKeyOrigin {
         network: match network {
@@ -59,22 +52,9 @@ fn bonsai_public_key(seed: &[u8], network: NetworkType, account: u32, index: u32
         scope: PqKeyScope::External,
         index: PqKeyIndex::new(index).expect("a valid index"),
     };
-    let material: Vec<u8> = if network == NetworkType::Main {
-        let path = [
-            PathElement::new(ChildIndex::hardened(133), &[]),
-            PathElement::new(ChildIndex::hardened(account), &[]),
-            PathElement::new(ChildIndex::hardened(0), &[]),
-            PathElement::new(ChildIndex::hardened(index), &[1, 0]),
-        ];
-        registered::cryptovalue_from_subpath(PROVISIONAL_CONTEXT_STRING, seed, PROVISIONAL_ZIP_NUMBER, &path)
-            .expect("ZIP 32 derives the key")
-            .to_vec()
-    } else {
-        derive_pq_key_material(&secrecy::SecretVec::new(seed.to_vec()), &origin)
-            .expect("the wallet derives the key")
-            .expose_secret()
-            .to_vec()
-    };
+    let material = derive_pq_key_material(&secrecy::SecretVec::new(seed.to_vec()), &origin)
+        .expect("the wallet derives the key");
+    let material = material.expose_secret();
     SigningKey::from_seed(
         KeyMode::Regular,
         material[..40].try_into().unwrap(),
