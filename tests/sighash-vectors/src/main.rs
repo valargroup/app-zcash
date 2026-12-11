@@ -1,4 +1,4 @@
-//! ZIP 244 signature digests of the `fixtures.json` PCZTs under NU7 and NU6.3, computed with
+//! ZIP 244 signature digests of the `fixtures.json` PCZTs under NU8, NU7 and NU6.3, computed with
 //! `zcash_primitives` independently of the firmware.
 //!
 //! Run outside the repository so its `.cargo/config.toml` (device `core` rebuild) does not apply:
@@ -31,8 +31,7 @@ use transparent::{
 use zcash_note_encryption::note_bytes::NoteBytesData;
 use zcash_primitives::transaction::{
     Authorization, TransactionData,
-    sighash::{SignableInput, signature_hash},
-    txid::TxIdDigester,
+    sighash::{PrecomputedSighashData, SignableInput},
 };
 use zcash_protocol::{
     consensus::{BlockHeight, BranchId},
@@ -180,15 +179,23 @@ fn transaction(fixture: &Fixture, branch: BranchId) -> TransactionData<Unsigned>
     )
 }
 
-fn shielded_sighash(tx: &TransactionData<Unsigned>) -> [u8; 32] {
-    *signature_hash(tx, &SignableInput::Shielded, &tx.digest(TxIdDigester)).as_ref()
+fn zip244(tx: TransactionData<Unsigned>) -> PrecomputedSighashData<Unsigned> {
+    let Ok(precomputed) = PrecomputedSighashData::new_zip244(tx) else {
+        panic!("a fixture transaction is V5 or later");
+    };
+    precomputed
 }
 
-fn transparent_sighash(tx: &TransactionData<Unsigned>, fixture: &Fixture) -> [u8; 32] {
+fn shielded_sighash(tx: TransactionData<Unsigned>) -> [u8; 32] {
+    *zip244(tx).signature_hash(&SignableInput::Shielded).as_ref()
+}
+
+fn transparent_sighash(tx: TransactionData<Unsigned>, fixture: &Fixture) -> [u8; 32] {
+    let precomputed = zip244(tx);
     let first = &fixture.transparent_inputs[0];
     let script_pubkey = script(&first.script);
     let input = TransparentInput::from_parts(
-        tx.transparent_bundle().unwrap(),
+        precomputed.tx().transparent_bundle().unwrap(),
         SighashType::ALL,
         0,
         &script_pubkey,
@@ -196,7 +203,7 @@ fn transparent_sighash(tx: &TransactionData<Unsigned>, fixture: &Fixture) -> [u8
         Zatoshis::from_u64(first.value).unwrap(),
     )
     .unwrap();
-    *signature_hash(tx, &SignableInput::Transparent(input), &tx.digest(TxIdDigester)).as_ref()
+    *precomputed.signature_hash(&SignableInput::Transparent(input)).as_ref()
 }
 
 fn main() {
@@ -204,16 +211,20 @@ fn main() {
     let fixtures: std::collections::BTreeMap<String, Fixture> =
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
 
-    for (branch_name, branch) in [("NU7", BranchId::Nu7), ("NU6_3", BranchId::Nu6_3)] {
+    for (branch_name, branch) in [
+        ("NU8", BranchId::Nu8),
+        ("NU7", BranchId::Nu7),
+        ("NU6_3", BranchId::Nu6_3),
+    ] {
         let payment = &fixtures["ironwood_payment"];
         println!(
             "_{branch_name}_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex(\"{}\")",
-            hex::encode(shielded_sighash(&transaction(payment, branch)))
+            hex::encode(shielded_sighash(transaction(payment, branch)))
         );
         let transparent_only = &fixtures["transparent_only"];
         println!(
             "_{branch_name}_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex(\"{}\")",
-            hex::encode(transparent_sighash(&transaction(transparent_only, branch), transparent_only))
+            hex::encode(transparent_sighash(transaction(transparent_only, branch), transparent_only))
         );
     }
 }

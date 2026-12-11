@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.12.0
+
+- Accept the NU8 consensus branch id (`0x42e13092`). V5 and V6 transactions sign under it as under
+  NU7, and value still may not enter the Orchard pool
+- Build `zcash_protocol`, `zcash_primitives`, `zcash_transparent` and `zcash_encoding` from their
+  0.11.0 / 0.31.0 releases with the NU8 branch id added, until a published release carries it
+
 ## 3.11.3
 
 - Show a transaction that pays only its own account by that account instead of by the internal

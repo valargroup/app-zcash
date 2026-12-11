@@ -28,9 +28,11 @@ def main():
         shutil.copyfile(sdk_dir / "src/seph.rs", work / "sdk_seph.rs")
         shutil.copyfile(Path(__file__).with_name("sdk_io.rs"), work / "sdk_io.rs")
         binary = work / "sdk-io-tests"
-        # nano_nbgl enables the NBGL loan the review callbacks need.
+        # nano_nbgl enables the NBGL loan the review callbacks need. Since 1.48.3 the SDK gates
+        # that loan on ledger_nbgl, a cfg its build script derives and rustc does not set here.
         subprocess.run(["rustc", "--edition=2024", "--test", "--cfg", 'feature="nano_nbgl"',
-                        str(work / "sdk_io.rs"), "-o", str(binary)], check=True)
+                        "--cfg", "ledger_nbgl", str(work / "sdk_io.rs"), "-o", str(binary)],
+                       check=True)
         # The SDK allows one Comm per process, so each test runs in its own.
         listing = subprocess.check_output([str(binary), "--list"], text=True)
         names = [line.removesuffix(": test") for line in listing.splitlines() if line.endswith(": test")]

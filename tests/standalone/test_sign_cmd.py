@@ -13,6 +13,7 @@ from application_client.zcash_utils import ripemd160, write_varint
 from application_client.zcash_verify_sign import (
     check_tx_v5_signature_validity,
     nu5_txid_digests,
+    other_sapling_digest,
 )
 from ecdsa.keys import BadSignatureError
 from ragger.error import ExceptionRAPDU
@@ -23,8 +24,11 @@ NU5_BRANCH_ID = 0xC2D6D0B4
 NU6_2_BRANCH_ID = 0x5437F330
 NU6_3_BRANCH_ID = 0x37A5165B
 NU7_BRANCH_ID = 0x77190AD9
+NU8_BRANCH_ID = 0x42E13092
 # Next to the NU7 id, but not a branch id the protocol defines.
 UNDEFINED_BRANCH_ID = 0x77190AD8
+# Next to the NU8 id, but not a branch id the protocol defines.
+UNDEFINED_NU8_ADJACENT_BRANCH_ID = 0x42E13093
 
 
 def extension(cls):
@@ -438,11 +442,127 @@ def test_sign_tx_v5_nu7_trusted_input_and_tx(backend, scenario_navigator: Naviga
         )
 
 
-def test_sign_tx_v5_undefined_branch_id_rejected(backend):
+def test_sign_tx_v5_nu8_trusted_input_and_tx(backend, scenario_navigator: NavigateWithScenario):
+    locktime = 0
+    expiry = 0
+    sighash_type = 0x01
+    input_amount = 81_630_485
+    send_amount = 81_628_565
+    path = "m/44'/133'/0'/0/1"
+    input_script_pubkey = bytes.fromhex("76a914ca3ba17907dde979bf4e88f5c1be0ddf0847b25d88ac")
+    output_script_pubkey = bytes.fromhex("76a91431352ad6f20315d1233d6e6da7ec1d6958f2bf1988ac")
+
+    prevout_tx_bytes = _build_transparent_tx_v5(
+        locktime=locktime,
+        expiry=expiry,
+        branch_id=NU8_BRANCH_ID,
+        inputs=[
+            {
+                "prev_txid": bytes.fromhex("11" * 32),
+                "prev_vout": 0,
+                "script": bytes.fromhex("6a"),
+                "sequence": 0xFFFFFFFF,
+            }
+        ],
+        outputs=[
+            {
+                "value": input_amount,
+                "script": input_script_pubkey,
+            }
+        ],
+    )
+    prevout_txid = nu5_txid_digests(prevout_tx_bytes)["final_digest"]
+
+    tx_bytes = _build_transparent_tx_v5(
+        locktime=locktime,
+        expiry=expiry,
+        branch_id=NU8_BRANCH_ID,
+        inputs=[
+            {
+                "prev_txid": prevout_txid,
+                "prev_vout": 0,
+                "script": input_script_pubkey,
+                "sequence": 0,
+            }
+        ],
+        outputs=[
+            {
+                "value": send_amount,
+                "script": output_script_pubkey,
+            }
+        ],
+    )
+
+    assert prevout_tx_bytes[8:12] == struct.pack("<I", NU8_BRANCH_ID)
+    assert tx_bytes[8:12] == struct.pack("<I", NU8_BRANCH_ID)
+
+    client = ZcashCommandSender(backend)
+
+    trusted_input = client.get_trusted_input(prevout_tx_bytes, 0).data
+    trusted_txid, trusted_input_idx, trusted_amount, _, _ = unpack_trusted_input_response(trusted_input)
+    assert trusted_txid == prevout_txid
+    assert trusted_input_idx == 0
+    assert trusted_amount == input_amount
+
+    response = client.get_public_key(path=path).data
+    public_key, _, _ = unpack_get_public_key_response(response)
+
+    client.hash_input(transaction=tx_bytes, trusted_inputs=[trusted_input])
+
+    with client.hash_sign_header(locktime=locktime, expiry=expiry, sighash_type=sighash_type):
+        scenario_navigator.review_approve()
+
+    resp = client.hash_sign(
+        path=path,
+        locktime=locktime,
+        expiry=expiry,
+        sighash_type=sighash_type,
+    ).data
+    signature = resp[:-1]
+    assert resp[-1] == sighash_type
+
+    assert check_tx_v5_signature_validity(
+        public_key,
+        signature,
+        tx_bytes,
+        input_index=0,
+        input_amounts=[input_amount],
+        sighash_type=sighash_type,
+    )
+
+    with pytest.raises(BadSignatureError):
+        check_tx_v5_signature_validity(
+            public_key,
+            signature,
+            _with_v5_branch_id(tx_bytes, NU7_BRANCH_ID),
+            input_index=0,
+            input_amounts=[input_amount],
+            sighash_type=sighash_type,
+        )
+
+    # ZIP 219: the signature commits to an empty Sapling bundle, so it cannot authorize Sapling outputs.
+    with pytest.raises(BadSignatureError):
+        check_tx_v5_signature_validity(
+            public_key,
+            signature,
+            tx_bytes,
+            input_index=0,
+            input_amounts=[input_amount],
+            sighash_type=sighash_type,
+            sapling_digest=other_sapling_digest(),
+        )
+
+
+@pytest.mark.parametrize(
+    "branch_id",
+    [UNDEFINED_BRANCH_ID, UNDEFINED_NU8_ADJACENT_BRANCH_ID],
+    ids=["next_to_nu7", "next_to_nu8"],
+)
+def test_sign_tx_v5_undefined_branch_id_rejected(backend, branch_id):
     prevout_tx_bytes = _build_transparent_tx_v5(
         locktime=0,
         expiry=0,
-        branch_id=UNDEFINED_BRANCH_ID,
+        branch_id=branch_id,
         inputs=[
             {
                 "prev_txid": bytes.fromhex("11" * 32),
@@ -488,8 +608,8 @@ def _trusted_v5_prevout(client: ZcashCommandSender, branch_id: int = NU5_BRANCH_
 
 @pytest.mark.parametrize(
     "branch_id",
-    [SPROUT_BRANCH_ID, CANOPY_BRANCH_ID, UNDEFINED_BRANCH_ID],
-    ids=["sprout", "canopy", "undefined"],
+    [SPROUT_BRANCH_ID, CANOPY_BRANCH_ID, UNDEFINED_BRANCH_ID, UNDEFINED_NU8_ADJACENT_BRANCH_ID],
+    ids=["sprout", "canopy", "next_to_nu7", "next_to_nu8"],
 )
 def test_sign_tx_v5_branch_that_cannot_carry_it_is_rejected(backend, branch_id):
     """Refused at HASH_INPUT: the network could never mine a V5 transaction under this branch."""
@@ -522,8 +642,10 @@ _V5_VERSION_AND_GROUP = "050000800a27a726"
         (_V4_VERSION_AND_GROUP, NU6_3_BRANCH_ID, False),
         (_V4_VERSION_AND_GROUP, NU7_BRANCH_ID, False),
         (_V5_VERSION_AND_GROUP, NU7_BRANCH_ID, True),
+        (_V4_VERSION_AND_GROUP, NU8_BRANCH_ID, False),
+        (_V5_VERSION_AND_GROUP, NU8_BRANCH_ID, True),
     ],
-    ids=["v4_under_nu6_3", "v4_under_nu7", "v5_under_nu7"],
+    ids=["v4_under_nu6_3", "v4_under_nu7", "v5_under_nu7", "v4_under_nu8", "v5_under_nu8"],
 )
 def test_sign_tx_signs_v5_only(backend, version_and_group, branch_id, accepted):
     """A V4 header is refused under any branch while the same packet with a V5 header is accepted."""

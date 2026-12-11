@@ -108,7 +108,7 @@ Zcash deviations:
   transaction being signed through the PCZT commands instead. `P2 = 0x05` selects the Sapling
   variant and `0x80` continues an in-progress hash.
 - The header's `consensus_branch_id` must be one the protocol defines — Sprout's `0`, then
-  Overwinter through NU7 — or the transaction is refused with `IncorrectData` (`0x6A80`). The
+  Overwinter through NU8 — or the transaction is refused with `IncorrectData` (`0x6A80`). The
   transaction being signed (`HASH_INPUT_START`) must moreover have a version its branch can
   carry: a V5 transaction under a branch that predates NU5 is refused the same way. A previous
   transaction given to `GET_TRUSTED_INPUT` keeps the branch id the host sends, which for V4 does
