@@ -1,0 +1,132 @@
+//! Bonsai post-quantum keys: setting one up from the device seed and handing the wallet its public
+//! data. The derivation follows the wallet's (see `derive`).
+//!
+//! Setting up a key computes its top tree's 512 leaves, about 11 s on a Nano S Plus. The device
+//! sends them as it makes them and keeps only the root, so the wallet stores the leaves and later
+//! supplies the path a signature needs. The reply ends with a tag (see [`derive::tag_of`]) that lets
+//! the device accept the key's public key again without repeating the setup.
+mod blake2;
+mod derive;
+mod scheme;
+
+use crate::AppSW;
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+pub use derive::{TAG_BYTES, check_tag};
+pub use scheme::N;
+use scheme::{KeySetup, UPPER_SIBLINGS};
+
+/// Public leaves per reply: twelve fit in a short APDU.
+pub const LEAF_PAGE_BYTES: usize = 12 * N;
+/// The public key, the derived siblings above the live subtree, then the tag.
+pub const KEY_REPLY_BYTES: usize = 2 * N + UPPER_SIBLINGS * N + TAG_BYTES;
+
+/// The setup state is on the heap. Kept in the app's static context, its bytes
+/// would come out of the stack, which Orchard signing on Nano X needs nearly all of. `Done` stays
+/// inline: it outlives the setup into the next transaction, whose parsing needs the heap.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "`Done` stays inline on purpose, see above"
+)]
+enum State {
+    Idle,
+    Setup(Box<[Setup; 1]>),
+    /// Holds only public data: the key's secrets are dropped once its root is known.
+    Done([u8; KEY_REPLY_BYTES]),
+}
+
+/// A key setup in progress.
+struct Setup {
+    account: u32,
+    index: u32,
+    setup: KeySetup,
+}
+
+/// The one key setup the app runs at a time. Starting another drops it.
+pub struct Provisioning(State);
+
+impl Provisioning {
+    pub const fn new() -> Self {
+        Self(State::Idle)
+    }
+
+    /// Starts setting up the regular Bonsai key `index` of `account`.
+    pub fn begin(&mut self, account: u32, index: u32) -> Result<(), AppSW> {
+        self.0 = State::Idle;
+        let setup = derive::key_setup(account, index)?;
+        self.0 = State::Setup(on_heap(Setup {
+            account,
+            index,
+            setup,
+        })?);
+        Ok(())
+    }
+
+    /// Writes the next page of top-tree leaves and returns its length. The page holding the last
+    /// leaf completes the key.
+    pub fn next_leaves(&mut self, out: &mut [u8; LEAF_PAGE_BYTES]) -> Result<usize, AppSW> {
+        let State::Setup(setup) = &mut self.0 else {
+            return Err(AppSW::BadState);
+        };
+        let setup = &mut setup[0].setup;
+        let len = setup.next_leaves(out);
+        if setup.is_complete() {
+            self.finish()?;
+        }
+        Ok(len)
+    }
+
+    /// Replaces the completed setup with the key's public reply.
+    fn finish(&mut self) -> Result<(), AppSW> {
+        let State::Setup(boxed) = &self.0 else {
+            return Err(AppSW::BadState);
+        };
+        let Setup {
+            account,
+            index,
+            setup,
+        } = &boxed[0];
+        let (account, index) = (*account, *index);
+        let key = setup.key().ok_or(AppSW::BadState)?;
+        let public_key = key.public_key();
+        let mut reply = [0; KEY_REPLY_BYTES];
+        reply[..2 * N].copy_from_slice(&public_key);
+        reply[2 * N..2 * N + UPPER_SIBLINGS * N].copy_from_slice(&key.upper_siblings());
+        // Assigning drops the setup where it lies, so `Key`'s `Drop` wipes the secrets before the
+        // heap frees them. Moving the setup out of its box first would wipe only the moved copy.
+        self.0 = State::Idle;
+        reply[2 * N + UPPER_SIBLINGS * N..].copy_from_slice(&derive::tag_of(
+            account,
+            index,
+            &public_key,
+        )?);
+        self.0 = State::Done(reply);
+        Ok(())
+    }
+
+    /// The finished key's public key, upper siblings and tag.
+    pub fn key(&self) -> Result<&[u8; KEY_REPLY_BYTES], AppSW> {
+        match &self.0 {
+            State::Done(reply) => Ok(reply),
+            _ => Err(AppSW::BadState),
+        }
+    }
+
+    /// Drops any setup in progress, after a failed command.
+    pub fn reset(&mut self) {
+        self.0 = State::Idle;
+    }
+}
+
+/// Moves `value` to the heap, or refuses with `NotEnoughMemorySpace` when the heap cannot hold it,
+/// instead of the allocator's panic.
+fn on_heap<T>(value: T) -> Result<Box<[T; 1]>, AppSW> {
+    let mut slot = Vec::new();
+    slot.try_reserve_exact(1)
+        .map_err(|_| AppSW::NotEnoughMemorySpace)?;
+    slot.push(value);
+    // At its exact capacity, the conversion keeps the allocation.
+    slot.into_boxed_slice()
+        .try_into()
+        .map_err(|_| AppSW::TechnicalProblem)
+}

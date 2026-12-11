@@ -4,12 +4,22 @@
 //! commitment to the script that spends it. This app pays to PQ outputs but does not spend them
 //! yet, so a v7 PCZT here has no PQ input, and its transparent bundle is legacy inputs and outputs
 //! plus the PQ outputs. Shielded bundles are refused in v7.
+//!
+//! An output may name one of this device's Bonsai keys, with the tag the device returned when it
+//! set the key up. If the tag is good and the output pays that key's script, the output goes back
+//! to the device. The review still shows it, with the key's account beside its `tu` address: ZIP 333
+//! lets a signer present an output as change only when its key origin has scope 1, and wallets pay
+//! change to an external key (scope 0) until internal keys are defined.
 
 use super::*;
+use crate::bonsai::{self, TAG_BYTES};
 use crate::consts::MAX_PCZT_V7_OUTPUTS_NUMBER;
 use crate::parser::compute::compute_v7_txid;
-use crate::parser::personalization::ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION;
+use crate::parser::personalization::{
+    ZCASH_PQ_COMMITMENT_PERSONALIZATION, ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION,
+};
 use bech32::{Bech32m, Checksum, Hrp};
+use ledger_device_sdk::hash::blake2::Blake2b_256;
 
 /// The only PQ output format: the commitment is the BLAKE2b-256 hash of the committed script,
 /// personalized with `ZcashIP273Script`.
@@ -19,8 +29,15 @@ const PQ_SCHEME_BONSAI: u8 = 0x01;
 const PQ_COMMITMENT_SIZE: usize = 32;
 /// Value, format, scheme and commitment.
 const PQ_OUTPUT_SIZE: usize = 8 + 1 + 1 + PQ_COMMITMENT_SIZE;
-/// Follows an output that names no key, the only kind this version accepts.
+const PUBLIC_KEY_SIZE: usize = 2 * bonsai::N;
+/// `OP_CHECKBONSAISIG`, which ends a single-key Bonsai script.
+const OP_CHECKBONSAISIG: u8 = 0xba;
+/// Follows an output that names no key.
 const NO_KEY: u8 = 0;
+/// Follows an output that names a key: then its account, index, public key and tag.
+const KEY: u8 = 1;
+/// Account, key index, public key and tag of the key an output returning to this device names.
+const CHANGE_KEY_SIZE: usize = 4 + 4 + PUBLIC_KEY_SIZE + TAG_BYTES;
 /// Provisional ZIP 316 typecode of a PQ receiver, whose data is the scheme byte and commitment.
 const UA_TYPECODE_PQ: u8 = 0x04;
 /// Length of a PQ receiver's data: the scheme byte and the commitment.
@@ -67,8 +84,8 @@ impl PcztParser {
         }
     }
 
-    /// Reads one 42-byte PQ output and its key flag, hashes the output and adds it to the review as a
-    /// `tu` address.
+    /// Reads one 42-byte PQ output and the key it may name, hashes the output and adds it to the
+    /// review as a `tu` address, with the key's account when the output returns to this device.
     #[inline(never)]
     pub(super) fn parse_pq_output(
         &mut self,
@@ -79,9 +96,15 @@ impl PcztParser {
         ok!(reader.read_exact(&mut output));
         let mut key_flag = [0u8; 1];
         ok!(reader.read_exact(&mut key_flag));
-        if key_flag[0] != NO_KEY {
-            return Err(ParserError::from_str("Bad PQ output key flag"));
-        }
+        let change_key = match key_flag[0] {
+            NO_KEY => None,
+            KEY => {
+                let mut key = [0u8; CHANGE_KEY_SIZE];
+                ok!(reader.read_exact(&mut key));
+                Some(key)
+            }
+            _ => return Err(ParserError::from_str("Bad PQ output key flag")),
+        };
 
         let mut value = [0u8; 8];
         value.copy_from_slice(&output[..8]);
@@ -94,6 +117,9 @@ impl PcztParser {
         }
         let mut commitment = [0u8; PQ_COMMITMENT_SIZE];
         commitment.copy_from_slice(&output[10..]);
+        let own_account = change_key
+            .map(|key| check_own_pq_output(&key, &commitment))
+            .transpose()?;
 
         ok!(ctx.hashers.pq_effects_hasher.update(&output));
 
@@ -113,8 +139,12 @@ impl PcztParser {
             is_change: false,
             memo: None,
             pool: TxPool::Transparent,
-            own_account: None,
-            address_kind: OutputAddressKind::Transparent,
+            own_account,
+            address_kind: if own_account.is_some() {
+                OutputAddressKind::Owned
+            } else {
+                OutputAddressKind::Transparent
+            },
         });
         self.total_output_amount = self
             .total_output_amount
@@ -149,6 +179,45 @@ impl PcztParser {
             fee,
         )
     }
+}
+
+/// Checks an output that names one of this device's Bonsai keys: the key's tag must show this
+/// device set it up, and the output must pay the key's single-key script. Returns the key's account.
+fn check_own_pq_output(
+    key: &[u8; CHANGE_KEY_SIZE],
+    commitment: &[u8; PQ_COMMITMENT_SIZE],
+) -> Result<u32, ParserError> {
+    let (account, rest) = key.split_at(4);
+    let (index, rest) = rest.split_at(4);
+    let (public_key, tag) = rest.split_at(PUBLIC_KEY_SIZE);
+    let account = u32::from_be_bytes(account.try_into().unwrap());
+    let public_key: &[u8; PUBLIC_KEY_SIZE] = public_key.try_into().unwrap();
+    bonsai::check_tag(
+        account,
+        u32::from_be_bytes(index.try_into().unwrap()),
+        public_key,
+        tag.try_into().unwrap(),
+    )
+    .map_err(ParserError::from_sw)?;
+    if single_key_commitment(public_key)? != *commitment {
+        return Err(ParserError::from_str("PQ output does not pay its key"));
+    }
+    Ok(account)
+}
+
+/// The commitment of a single-key Bonsai script: BLAKE2b-256, personalized with
+/// `ZcashIP273Script`, of a push of `public_key`, then `OP_CHECKBONSAISIG`.
+fn single_key_commitment(
+    public_key: &[u8; PUBLIC_KEY_SIZE],
+) -> Result<[u8; PQ_COMMITMENT_SIZE], ParserError> {
+    let mut commitment = [0u8; PQ_COMMITMENT_SIZE];
+    let mut hasher = Blake2b_256::new();
+    ok!(hasher.init_with_perso(ZCASH_PQ_COMMITMENT_PERSONALIZATION));
+    ok!(hasher.update(&[PUBLIC_KEY_SIZE as u8])); // 40, one push opcode.
+    ok!(hasher.update(public_key));
+    ok!(hasher.update(&[OP_CHECKBONSAISIG]));
+    ok!(hasher.finalize(&mut commitment));
+    Ok(commitment)
 }
 
 /// Encodes a Revision 2 unified address holding one PQ receiver, the way the wallet shows it.

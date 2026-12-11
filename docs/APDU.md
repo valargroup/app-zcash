@@ -18,7 +18,8 @@ String responses are encoded as:
 - UTF-8 bytes
 
 PCZT command payload framing is documented separately in
-[PCZT_APDU.md](./PCZT_APDU.md).
+[PCZT_APDU.md](./PCZT_APDU.md), and the Bonsai key setup commands in
+[BONSAI_APDU.md](./BONSAI_APDU.md).
 
 ## Status words
 
@@ -68,9 +69,9 @@ to each received frame before any decoding (`ledger_device_sdk` 1.41.0,
 
 ## Accepted derivation paths
 
-The app is installed with two BIP32 prefixes: `44'/133'` for the transparent tree
-and `32'/133'` for the shielded one. The OS refuses anything outside them, but the
-app checks the prefix itself and answers `IncorrectData` (`0x6A80`), because an OS
+The mainnet app is installed with `44'/133'` for the transparent tree, `32'/133'`
+for the shielded tree and `333'/133'` for registered ZIP 32 Bonsai keys.
+The app checks the prefix itself and answers `IncorrectData` (`0x6A80`), because an OS
 refusal surfaces through the derivation syscall as an abort rather than as a
 status word.
 
@@ -79,7 +80,7 @@ constraint differs by purpose: signing needs to know whether a path is a change
 path, whereas key export must not dictate a shape to the host. The requirement is
 stated with each command below.
 
-The testnet build (`variant_testnet`) is installed with `44'/1'` and `32'/1'` instead,
+The testnet build (`variant_testnet`) is installed with `44'/1'`, `32'/1'` and `333'/1'` instead,
 and accepts coin type `1'` only; a mainnet build accepts coin type `133'` only. In
 both builds, any other coin type is refused with the status word the command uses for
 a path outside its prefixes.

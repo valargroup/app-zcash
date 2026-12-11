@@ -1,5 +1,6 @@
-//! Prints the ZIP 248 digest of a v7 transaction that pays a PQ output, computed with Zakura's
-//! `zcash_primitives` independently of the firmware.
+//! Prints the Speculos seed's Bonsai public keys, from the wallet's own
+//! `zakura_pq_keys::derive_pq_key_material`, and the ZIP 248 digest of a v7 transaction that pays a
+//! PQ output, computed with Zakura's `zcash_primitives` independently of the firmware.
 //!
 //! Run outside the repository so its `.cargo/config.toml` (device `core` rebuild) does not apply:
 //!
@@ -10,6 +11,10 @@
 //! ```
 
 use std::{env, fs};
+
+use zakura_pq_keys::{PqKeyIndex, PqKeyOrigin, PqKeyPolicy, PqKeyScope, derive_pq_key_material};
+use zakura_protocol_keys::consensus::NetworkType;
+use zpq_blake2_160::{KeyMode, SigningKey};
 
 use serde::Deserialize;
 use transparent::{
@@ -78,6 +83,35 @@ impl Authorization for Unsigned {
     type TransparentAuth = SpentOutputs;
     type SaplingAuth = sapling::bundle::Authorized;
     type OrchardAuth = orchard::bundle::EffectsOnly;
+}
+
+const SPECULOS_DEFAULT_MNEMONIC: &str = "glory promote mansion idle axis finger extra february uncover one trip \
+     resource lawn turtle enact monster seven myth punch hobby comfort wild raise skin";
+
+fn bip39_seed(mnemonic: &str) -> [u8; 64] {
+    let mut seed = [0u8; 64];
+    pbkdf2::pbkdf2_hmac::<sha2::Sha512>(mnemonic.as_bytes(), b"mnemonic", 2048, &mut seed);
+    seed
+}
+
+/// The hex public key of the wallet's regular Bonsai key `index` of `account` on `network`.
+fn bonsai_public_key(seed: &[u8], network: NetworkType, account: u32, index: u32) -> String {
+    let origin = PqKeyOrigin {
+        network,
+        account: zip32_02::AccountId::try_from(account).expect("a valid account"),
+        policy: PqKeyPolicy::first_slice(),
+        scope: PqKeyScope::External,
+        index: PqKeyIndex::new(index).expect("a valid index"),
+    };
+    let material = derive_pq_key_material(&secrecy::SecretVec::new(seed.to_vec()), &origin)
+        .expect("the wallet derives the key");
+    let material = material.expose_secret();
+    let key = SigningKey::from_seed(
+        KeyMode::Regular,
+        material[..40].try_into().unwrap(),
+        material[40..60].try_into().unwrap(),
+    );
+    hex::encode(key.public_key())
 }
 
 fn bytes<const N: usize>(hex: &str) -> [u8; N] {
@@ -167,6 +201,14 @@ fn main() {
     let path = env::args().nth(1).expect("path to fixtures.json");
     let fixtures: std::collections::BTreeMap<String, Fixture> =
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+
+    let seed = bip39_seed(SPECULOS_DEFAULT_MNEMONIC);
+    for (name, network) in [("TESTNET", NetworkType::Test), ("MAINNET", NetworkType::Main)] {
+        for (account, index) in [(0, 0), (0, 1), (1, 0)] {
+            let key = bonsai_public_key(&seed, network, account, index);
+            println!("{name}_BONSAI_PUBLIC_KEY_{account}_{index} = bytes.fromhex(\"{key}\")");
+        }
+    }
 
     let transparent_only = &fixtures["transparent_only"];
     println!(
