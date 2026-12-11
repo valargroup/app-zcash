@@ -1041,7 +1041,7 @@ dependencies = [
 [[package]]
 name = "zakura-pq-keys"
 version = "0.0.1"
-source = "git+https://github.com/zakura-core/wallet-libraries.git?rev=3277adfcf587b73cd1184030dc5f19deb48d8c12#3277adfcf587b73cd1184030dc5f19deb48d8c12"
+source = "git+https://github.com/zakura-core/wallet-libraries.git?rev=4991bd169cfa0fab58c85446ba7d3916e85bfd3e#4991bd169cfa0fab58c85446ba7d3916e85bfd3e"
 dependencies = [
  "secrecy",
  "zakura-protocol",
@@ -1054,7 +1054,7 @@ dependencies = [
 [[package]]
 name = "zakura-protocol"
 version = "7.0.0-alpha.5"
-source = "git+https://github.com/zakura-core/common.git?rev=38ce631413d609bbd5878c7c848d622db301ddf2#38ce631413d609bbd5878c7c848d622db301ddf2"
+source = "git+https://github.com/zakura-core/common.git?rev=6fb8499be01c1601ec0ee409ba34141fb7b6e01a#6fb8499be01c1601ec0ee409ba34141fb7b6e01a"
 dependencies = [
  "corez",
  "hex",
