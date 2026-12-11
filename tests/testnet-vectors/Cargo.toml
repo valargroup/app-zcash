@@ -19,7 +19,7 @@ sha2 = "0.10"
 hex = "0.4"
 zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, features = ["sign"] }
 # The wallet's own Bonsai key derivation, so the device is checked against the wallet itself.
-zakura-pq-keys = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "3277adfcf587b73cd1184030dc5f19deb48d8c12" }
-zakura_protocol = { package = "zakura-protocol", git = "https://github.com/zakura-core/common.git", rev = "38ce631413d609bbd5878c7c848d622db301ddf2" }
+zakura-pq-keys = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "4991bd169cfa0fab58c85446ba7d3916e85bfd3e" }
+zakura_protocol = { package = "zakura-protocol", git = "https://github.com/zakura-core/common.git", rev = "6fb8499be01c1601ec0ee409ba34141fb7b6e01a" }
 zip32_02 = { package = "zip32", version = "0.2" }
 secrecy = "0.8"
