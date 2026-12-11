@@ -8,6 +8,8 @@
   `INS_BONSAI_TOP_LEAVES`, `INS_BONSAI_KEY`)
 - Show a PQ output that returns to one of the device's Bonsai keys with its account beside its
   address
+- Spend PQ coins of the device's Bonsai keys (`INS_PCZT_PQ_INPUT`) and sign them under the `ZcashT`
+  context (`INS_PCZT_SIGN_PQ`, `INS_PCZT_SIGN_PQ_PATH`, `INS_PCZT_SIGN_PQ_NEXT`)
 
 ## 3.12.0
 

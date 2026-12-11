@@ -33,10 +33,12 @@ The commands run in this order:
 2. `INS_BONSAI_TOP_LEAVES` 43 times.
 3. `INS_BONSAI_KEY` any number of times.
 
-A command out of this order returns `BadState` (`0xB007`). Starting a new
-setup discards the previous setup, including a completed key reply.
-The device also clears setup if any of these three commands fails during
-handling or reply delivery. A header rejected before dispatch leaves setup intact.
+A command out of this order returns `BadState` (`0xB007`).
+Setup and signing share one slot. Starting either replaces the previous state,
+including a completed key reply.
+The device clears the slot if any of the three setup or three signing commands
+fails during handling or reply delivery. Unrelated commands and headers
+rejected before the Bonsai handler runs leave the slot intact.
 
 ### INS_BONSAI_KEY_SETUP
 
@@ -68,3 +70,56 @@ big-endian) and the public key, truncated to 32 bytes. The tag key is the first
 under the external scope key. The wallet stores the tag with the key. A later command that
 carries the public key with its tag shows the device it set that key up, so the
 device can trust the public key without repeating the setup.
+
+## Signing
+
+A PQ input of an approved V7 PCZT (see `PCZT_PQ_INPUT` in
+[PCZT_APDU.md](./PCZT_APDU.md)) is signed in three steps:
+
+1. `INS_PCZT_SIGN_PQ` starts the signature and names the top-tree leaf it uses.
+2. `INS_PCZT_SIGN_PQ_PATH` sends that leaf's 16 siblings, 320 bytes, which the
+   wallet takes from the leaves and siblings it stored at key setup.
+3. `INS_PCZT_SIGN_PQ_NEXT` returns the 7,812-byte signature in parts.
+
+The device signs the input's ZIP 248 PQ signature digest under the Bonsai
+context `ZcashT`, the same on every network. Bonsai frames the context itself,
+as FIPS 205 does. This is what Common's Bonsai verifier checks for a format 0,
+scheme 1 coin.
+
+Without a signature in progress, `INS_PCZT_SIGN_PQ_PATH` and
+`INS_PCZT_SIGN_PQ_NEXT` return `BadState` (`0xB007`). See [Key setup](#key-setup)
+for when the device clears a signature.
+
+### INS_PCZT_SIGN_PQ
+
+- INS: `0x5C`
+- P2: the PQ input's index.
+- Data: empty.
+- Response: the top-tree leaf, `u16` big-endian. It is always one of the 512
+  live leaves.
+
+Returns `BadState` before the review is approved, and
+`ConditionsOfUseNotSatisfied` (`0x6986`) when legacy transparent change returns
+to a different account than the input's key. A PQ output to another account
+is shown on the review and does not trigger this refusal.
+
+### INS_PCZT_SIGN_PQ_PATH
+
+- INS: `0x5D`
+- P1: `0x80` while more of the path follows, `0x00` on its last part.
+- Data: the next part of the path, siblings from the leaf upward, 20 bytes
+  each.
+- Response: empty.
+
+The last part returns `IncorrectData` (`0x6A80`) unless the path hashes to the
+key's root.
+
+### INS_PCZT_SIGN_PQ_NEXT
+
+- INS: `0x5E`
+- Data: empty.
+- Response: the next part of the signature, at most 255 bytes, or empty once it
+  is all out. The empty reply also drops the key.
+
+Each reply that starts a new part computes it: the randomizer, one of the 18
+FORS trees, or one layer's one-time signature and path.

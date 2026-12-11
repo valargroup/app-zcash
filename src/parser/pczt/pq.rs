@@ -1,9 +1,8 @@
 //! Post-quantum outputs of a ZIP 248 v7 transaction.
 //!
 //! A PQ output is not a script: it is a value, a format byte, a scheme byte and a 32-byte
-//! commitment to the script that spends it. This app pays to PQ outputs but does not spend them
-//! yet, so a v7 PCZT here has no PQ input, and its transparent bundle is legacy inputs and outputs
-//! plus the PQ outputs. Shielded bundles are refused in v7.
+//! commitment to the script that spends it. A v7 PCZT here is legacy inputs and outputs, the PQ
+//! inputs (see `pq_input`), then the PQ outputs. Shielded bundles are refused in v7.
 //!
 //! An output may name one of this device's Bonsai keys, with the tag the device returned when it
 //! set the key up. If the tag is good and the output pays that key's script, the output goes back
@@ -23,21 +22,19 @@ use ledger_device_sdk::hash::blake2::Blake2b_256;
 
 /// The only PQ output format: the commitment is the BLAKE2b-256 hash of the committed script,
 /// personalized with `ZcashIP273Script`.
-const PQ_FORMAT_0: u8 = 0;
+pub(super) const PQ_FORMAT_0: u8 = 0;
 /// Bonsai, the only scheme of format 0 this app shows.
-const PQ_SCHEME_BONSAI: u8 = 0x01;
+pub(super) const PQ_SCHEME_BONSAI: u8 = 0x01;
 const PQ_COMMITMENT_SIZE: usize = 32;
 /// Value, format, scheme and commitment.
-const PQ_OUTPUT_SIZE: usize = 8 + 1 + 1 + PQ_COMMITMENT_SIZE;
-const PUBLIC_KEY_SIZE: usize = 2 * bonsai::N;
+pub(super) const PQ_OUTPUT_SIZE: usize = 8 + 1 + 1 + PQ_COMMITMENT_SIZE;
+pub(super) const PUBLIC_KEY_SIZE: usize = 2 * bonsai::N;
 /// `OP_CHECKBONSAISIG`, which ends a single-key Bonsai script.
 const OP_CHECKBONSAISIG: u8 = 0xba;
 /// Follows an output that names no key.
 const NO_KEY: u8 = 0;
 /// Follows an output that names a key: then its account, index, public key and tag.
 const KEY: u8 = 1;
-/// Account, key index, public key and tag of the key an output returning to this device names.
-const CHANGE_KEY_SIZE: usize = 4 + 4 + PUBLIC_KEY_SIZE + TAG_BYTES;
 /// Provisional ZIP 316 typecode of a PQ receiver, whose data is the scheme byte and commitment.
 const UA_TYPECODE_PQ: u8 = 0x04;
 /// Length of a PQ receiver's data: the scheme byte and the commitment.
@@ -45,7 +42,8 @@ const UA_PQ_RECEIVER_SIZE: usize = 1 + PQ_COMMITMENT_SIZE;
 const UA_PADDING_SIZE: usize = 16;
 
 impl PcztParser {
-    /// Reads the PQ output count of a v7 transaction and starts the PQ effects digest.
+    /// Reads the PQ output count of a v7 transaction and adds it to the PQ effects digest, which
+    /// the PQ input stage starts when there is one.
     #[inline(never)]
     pub(super) fn parse_pq_outputs_start(
         &mut self,
@@ -70,10 +68,12 @@ impl PcztParser {
         self.outputs_reviewed = false;
         self.pczt_finished = false;
 
-        // The PQ lists of the transparent effects: no PQ input, then the outputs.
+        // The PQ lists of the transparent effects: the inputs, then the outputs.
         let hasher = &mut ctx.hashers.pq_effects_hasher;
-        ok!(hasher.init_with_perso(ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION));
-        ok!(CompactSize::write(hasher.as_writer(), 0));
+        if self.pq_input_count == 0 {
+            ok!(hasher.init_with_perso(ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION));
+            ok!(CompactSize::write(hasher.as_writer(), 0));
+        }
         ok!(CompactSize::write(hasher.as_writer(), output_count));
 
         if output_count == 0 {
@@ -94,18 +94,6 @@ impl PcztParser {
     ) -> Result<(), ParserError> {
         let mut output = [0u8; PQ_OUTPUT_SIZE];
         ok!(reader.read_exact(&mut output));
-        let mut key_flag = [0u8; 1];
-        ok!(reader.read_exact(&mut key_flag));
-        let change_key = match key_flag[0] {
-            NO_KEY => None,
-            KEY => {
-                let mut key = [0u8; CHANGE_KEY_SIZE];
-                ok!(reader.read_exact(&mut key));
-                Some(key)
-            }
-            _ => return Err(ParserError::from_str("Bad PQ output key flag")),
-        };
-
         let mut value = [0u8; 8];
         value.copy_from_slice(&output[..8]);
         let value = ok!(Zatoshis::from_u64(u64::from_le_bytes(value))).into_u64();
@@ -117,9 +105,14 @@ impl PcztParser {
         }
         let mut commitment = [0u8; PQ_COMMITMENT_SIZE];
         commitment.copy_from_slice(&output[10..]);
-        let own_account = change_key
-            .map(|key| check_own_pq_output(&key, &commitment))
-            .transpose()?;
+        let own_account = match ok!(reader.read_u8()) {
+            NO_KEY => None,
+            KEY => {
+                let (account, _, _) = read_pq_key(reader, &commitment)?;
+                Some(account)
+            }
+            _ => return Err(ParserError::from_str("Bad PQ output key flag")),
+        };
 
         ok!(ctx.hashers.pq_effects_hasher.update(&output));
 
@@ -175,34 +168,34 @@ impl PcztParser {
         compute_v7_txid(
             ctx.tx_info,
             &pq_effects_digest,
-            self.transparent_input_count > 0,
+            self.transparent_input_count > 0 || self.pq_input_count > 0,
             fee,
         )
     }
 }
 
-/// Checks an output that names one of this device's Bonsai keys: the key's tag must show this
-/// device set it up, and the output must pay the key's single-key script. Returns the key's account.
-fn check_own_pq_output(
-    key: &[u8; CHANGE_KEY_SIZE],
-    commitment: &[u8; PQ_COMMITMENT_SIZE],
-) -> Result<u32, ParserError> {
-    let (account, rest) = key.split_at(4);
-    let (index, rest) = rest.split_at(4);
-    let (public_key, tag) = rest.split_at(PUBLIC_KEY_SIZE);
-    let account = u32::from_be_bytes(account.try_into().unwrap());
-    let public_key: &[u8; PUBLIC_KEY_SIZE] = public_key.try_into().unwrap();
-    bonsai::check_tag(
-        account,
-        u32::from_be_bytes(index.try_into().unwrap()),
-        public_key,
-        tag.try_into().unwrap(),
-    )
-    .map_err(ParserError::from_sw)?;
-    if single_key_commitment(public_key)? != *commitment {
-        return Err(ParserError::from_str("PQ output does not pay its key"));
+/// Reads the account, index and public key of a spent coin or owned output.
+/// The setup tag must authenticate the key and the coin must pay its single-key script.
+pub(super) fn read_pq_key(
+    reader: &mut ByteReader<'_>,
+    commitment: &[u8],
+) -> Result<(u32, u32, [u8; PUBLIC_KEY_SIZE]), ParserError> {
+    let mut account = [0; 4];
+    let mut index = [0; 4];
+    let mut public_key = [0; PUBLIC_KEY_SIZE];
+    let mut tag = [0; TAG_BYTES];
+    ok!(reader.read_exact(&mut account));
+    ok!(reader.read_exact(&mut index));
+    ok!(reader.read_exact(&mut public_key));
+    ok!(reader.read_exact(&mut tag));
+
+    let account = u32::from_be_bytes(account);
+    let index = u32::from_be_bytes(index);
+    bonsai::check_tag(account, index, &public_key, &tag).map_err(ParserError::from_sw)?;
+    if single_key_commitment(&public_key)? != commitment {
+        return Err(ParserError::from_str("PQ coin does not pay its key"));
     }
-    Ok(account)
+    Ok((account, index, public_key))
 }
 
 /// The commitment of a single-key Bonsai script: BLAKE2b-256, personalized with

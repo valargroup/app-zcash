@@ -50,6 +50,8 @@ pub const MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER: usize = 10;
 // and a v7 transaction has no shielded outputs, so they may use the shielded positions too.
 pub const MAX_PCZT_V7_OUTPUTS_NUMBER: usize =
     MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER + MAX_PCZT_SHIELDED_DISPLAYED_OUTPUTS_NUMBER;
+/// The batch a wallet sends a Ledger at once: each PQ signature takes the device tens of seconds.
+pub const MAX_PCZT_PQ_INPUTS_NUMBER: usize = 8;
 // Notes one shielded bundle may spend. Measured on the smallest device rather than chosen: a
 // transaction of this many actions parses, reviews and signs on Nano X in both shapes a wallet
 // builds — notes gathered to one transparent recipient, and a shielded send with its change note —
@@ -163,6 +165,13 @@ pub const INS_PCZT_PQ_OUTPUT: u8 = 0x5A;
 pub const INS_BONSAI_KEY_SETUP: u8 = 0x60;
 pub const INS_BONSAI_TOP_LEAVES: u8 = 0x61;
 pub const INS_BONSAI_KEY: u8 = 0x62;
+// PQ inputs of a v7 PCZT and their Bonsai signatures. See docs/PCZT_APDU.md.
+pub const INS_PCZT_PQ_INPUT: u8 = 0x5B;
+pub const INS_PCZT_SIGN_PQ: u8 = 0x5C;
+pub const INS_PCZT_SIGN_PQ_PATH: u8 = 0x5D;
+pub const INS_PCZT_SIGN_PQ_NEXT: u8 = 0x5E;
+/// P1 of a top-path part that more parts follow.
+pub const P1_PQ_PATH_MORE: u8 = 0x80;
 
 // Measurement-only instruction, outside the range the protocol assigns and absent from a released
 // application. See `crate::heap_probe` for why it must stay that way.

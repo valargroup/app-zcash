@@ -83,6 +83,7 @@ mod common;
 mod ironwood;
 mod orchard;
 mod pq;
+mod pq_input;
 mod transparent;
 
 const MAGIC_BYTES: &[u8; 4] = b"PCZT";
@@ -676,6 +677,8 @@ enum PcztParserState {
     WaitIronwoodOutputMetadata,
     WaitIronwoodTrailer,
     IronwoodActionsDone,
+    WaitPqInput,
+    PqInputsDone,
     WaitPqOutput,
     PqOutputsDone,
 }
@@ -895,6 +898,11 @@ pub struct PcztParser {
     /// Receivers of the user's address declared for the transparent output being parsed.
     transparent_output_user_address: Option<UserAddressReceivers>,
     pool_field_bytes: Vec<u8>,
+    /// PQ inputs declared, zero without the PQ input stage.
+    pq_input_count: usize,
+    pq_inputs: Vec<pq_input::PcztPqInput>,
+    /// A bit per PQ input whose signature has started.
+    pq_signed_inputs: u8,
     pq_output_count: usize,
     pq_output_parsed_count: usize,
 }
@@ -949,6 +957,9 @@ impl PcztParser {
             script_bytes: Vec::new(),
             transparent_output_user_address: None,
             pool_field_bytes: Vec::new(),
+            pq_input_count: 0,
+            pq_inputs: Vec::new(),
+            pq_signed_inputs: 0,
             pq_output_count: 0,
             pq_output_parsed_count: 0,
         }
@@ -1219,7 +1230,7 @@ impl PcztParser {
                 let prev_state = self.state;
 
                 match self.state {
-                    PcztParserState::TransparentOutputsDone => {
+                    PcztParserState::TransparentOutputsDone | PcztParserState::PqInputsDone => {
                         self.parse_pq_outputs_start(ctx, &mut reader)?
                     }
                     PcztParserState::WaitPqOutput => self.parse_pq_output(ctx, &mut reader)?,
