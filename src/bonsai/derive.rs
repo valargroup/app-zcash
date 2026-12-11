@@ -13,9 +13,8 @@ use ledger_device_sdk::ecc::HDKeyDeriveMode;
 use ledger_device_sdk::sys::{CX_CURVE_SECP256K1, CX_OK, sys_hdkey_derive};
 use zeroize::{Zeroize, Zeroizing};
 
-/// The context string and ZIP number of the draft ZIP 333, as the wallet uses them. The context
-/// string is still provisional, and a build for release must carry the final one, or every key
-/// changes under the funds it holds.
+/// ZIP 333's context string and ZIP number, as the wallet uses them. Changing either changes every
+/// key under the funds it holds.
 const CONTEXT: &[u8] = b"Zcash PQ transparent keys";
 const ZIP_NUMBER: u32 = 333;
 /// The external scope, whose receivers the wallet gives out. ZIP 333 enables no other yet.
