@@ -9,6 +9,7 @@ from application_client.pczt import (
     PcztIronwoodBundle,
     PcztOrchardAction,
     PcztOrchardBundle,
+    PcztPqOutput,
     PcztTransparentInput,
     PcztTransparentOutput,
     output_account_extension,
@@ -994,6 +995,138 @@ def test_pczt_nu8_transparent_only_signs(
     assert not _ecdsa_signature_is_valid(public_key, response[:-1], _NU7_TRANSPARENT_ONLY_SIGHASH)
 
 
+_V7_TX_VERSION = 7
+_V7_VERSION_GROUP_ID = 0x8787A320
+# The commitment of the `pq_only` case of Common's PQ address vectors; the v7 vector pays 500 to it.
+_V7_PQ_OUTPUT = PcztPqOutput(value=500, commitment=bytes(range(0x20, 0x40)))
+
+
+def _v7_global(branch_id: int = _NU8_BRANCH_ID) -> PcztGlobal:
+    return PcztGlobal(
+        tx_version=_V7_TX_VERSION,
+        version_group_id=_V7_VERSION_GROUP_ID,
+        consensus_branch_id=branch_id,
+    )
+
+
+def _transparent_input_300k() -> PcztTransparentInput:
+    """The `transparent_only` fixture's input, which every v7 vector spends."""
+    return PcztTransparentInput(
+        prevout_txid=bytes.fromhex("58854aa4e2e3b82aa2040c0bc3a6dc9b8ac6acb5e15bf0cfeacd09e77249c18a"),
+        prevout_index=0,
+        value=300000,
+        script_pubkey=_TRANSPARENT_INPUT_SCRIPT,
+        sequence=bytes.fromhex("00000000"),
+        signing_path=_TRANSPARENT_INPUT_PATH,
+    )
+
+
+def test_pczt_v7_pq_payment_signs(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    """A v7 payment to a PQ output signs over the ZIP 248 digest Common computes, not the v6 one."""
+    client = ZcashCommandSender(backend)
+    # Read first: the status screen after the last signature refuses commands.
+    public_key, _, _ = unpack_get_public_key_response(client.get_public_key(path=_TRANSPARENT_INPUT_PATH).data)
+
+    with client.send_pczt(
+        pczt_global=_v7_global(),
+        transparent_inputs=[_transparent_input_300k()],
+        transparent_outputs=[_TRANSPARENT_OUTPUT_299K],
+        pq_outputs=[_V7_PQ_OUTPUT],
+    ):
+        _review_approve(scenario_navigator, "test_pczt_v7_pq_payment_signs")
+
+    response = client.pczt_sign_transparent(input_index=0).data
+    assert response[-1] == 0x01  # SIGHASH_ALL
+    assert _ecdsa_signature_is_valid(public_key, response[:-1], _NU8_V7_PQ_PAYMENT_SIGHASH)
+    assert not _ecdsa_signature_is_valid(public_key, response[:-1], _NU8_TRANSPARENT_ONLY_SIGHASH)
+
+
+@pytest.mark.parametrize(
+    ("branch_id", "pczt_version"),
+    [(_NU7_BRANCH_ID, None), (_NU8_BRANCH_ID, 2)],
+    ids=["v7_under_nu7", "v7_in_pczt_v2"],
+)
+def test_pczt_v7_header_rejected(backend, branch_id: int, pczt_version: int | None):
+    """v7 exists from NU8 on, and only in PCZT version 3."""
+    client = ZcashCommandSender(backend)
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.send_pczt(
+            pczt_global=_v7_global(branch_id),
+            transparent_inputs=[],
+            transparent_outputs=[],
+            pczt_version=pczt_version,
+            pq_outputs=[],
+        ):
+            pass
+
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+    assert client.get_version().status == 0x9000
+
+
+@pytest.mark.parametrize(
+    ("transparent_count", "packet"),
+    [
+        pytest.param(10, write_varint(5), id="too_many_outputs"),
+        pytest.param(1, write_varint(1) + _V7_PQ_OUTPUT.serialize() + b"\x02", id="bad_key_flag"),
+    ],
+)
+def test_pczt_v7_pq_output_rejected(backend, transparent_count: int, packet: bytes):
+    """Reject a count exceeding the 14 shared labels or an unknown key flag in the first packet."""
+    client = ZcashCommandSender(backend)
+    output = PcztTransparentOutput(value=29000, script_pubkey=_TRANSPARENT_OUTPUT_299K.script_pubkey)
+    client._send_pczt_header(_v7_global())
+    client._send_pczt_transparent_inputs([_transparent_input_300k()])
+    client._send_pczt_transparent_outputs_sync([output] * transparent_count)
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange(cla=CLA, ins=InsType.PCZT_PQ_OUTPUT, p1=P1.P1_FIRST, p2=P2.P2_NONE, data=packet)
+
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+    assert client.get_version().status == 0x9000
+
+
+def test_pczt_v7_orchard_bundle_rejected(backend):
+    """A v7 PCZT ends with its PQ outputs; its txid has no room for a shielded bundle yet."""
+    client = ZcashCommandSender(backend)
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.send_pczt(
+            pczt_global=_v7_global(),
+            transparent_inputs=[_transparent_input_300k()],
+            transparent_outputs=[_TRANSPARENT_OUTPUT_299K],
+        ):
+            pass
+
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+    assert client.get_version().status == 0x9000
+
+
+def test_pczt_pq_outputs_on_v6_rejected(backend):
+    """PQ outputs exist only in v7."""
+    client = ZcashCommandSender(backend)
+    nu8_v6 = PcztGlobal(
+        tx_version=_V6_TX_VERSION,
+        version_group_id=_V6_VERSION_GROUP_ID,
+        consensus_branch_id=_NU8_BRANCH_ID,
+    )
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.send_pczt(
+            pczt_global=nu8_v6,
+            transparent_inputs=[_transparent_input_300k()],
+            transparent_outputs=[_TRANSPARENT_OUTPUT_299K],
+            pq_outputs=[_V7_PQ_OUTPUT],
+        ):
+            pass
+
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+    assert client.get_version().status == 0x9000
+
+
 # Computed by tests/sighash-vectors from the fixtures `export_fixtures.py` exports.
 _NU8_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex("98d70fe031e0bd02415ae2f3c0835830988cb73e838a97ea14fd7c59e34cf935")
 _NU7_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex("453e146d4ebe8317491faa8cab286fbdeaa8388af35c1bde784577c0a727e6da")
@@ -1001,6 +1134,9 @@ _NU6_3_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex("fa9992a4f6d6e0f05967b48fc4d97a9
 _NU8_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("8bec2dfb59f844a2e23fedfc92b27d63ba92f3d6a6786f2203d2561fec002394")
 _NU7_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("171b5d729963183df435f2c7aed7a5d02ac35c9944c511eecd3f581e4f5062f8")
 _NU6_3_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("a212a2e77ea2980f85a57ac2c820284349f1f39a602ad8170321c2be2ccab86a")
+# The `transparent_only` fixture as v7 under NU8, also paying `_V7_PQ_OUTPUT`, from
+# tests/bonsai-vectors.
+_NU8_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex("68230e5c89acf4862d30c4c0414e398eb5da5254ea28a042967738e875d5740f")
 
 
 def _ecdsa_signature_is_valid(public_key: bytes, signature: bytes, digest: bytes) -> bool:

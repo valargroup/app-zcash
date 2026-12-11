@@ -1,11 +1,16 @@
-use crate::consts::{OVERWINTERED_FLAG, V6_TX_VERSION, V6_VERSION_GROUP_ID};
+use crate::consts::{
+    OVERWINTERED_FLAG, V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID,
+};
+use crate::parser::personalization::{
+    ZCASH_EFFECTS_BUNDLES_HASH_PERSONALIZATION, ZCASH_HEADERS_HASH_PERSONALIZATION_V7,
+    ZCASH_IRONWOOD_HASH_PERSONALIZATION, ZCASH_ORCHARD_HASH_PERSONALIZATION_V6,
+    ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION, ZCASH_SIGHASH_V7_PERSONALIZATION,
+    ZCASH_TRANSPARENT_HASH_PERSONALIZATION_V7, ZCASH_VALUE_POOL_DELTAS_HASH_PERSONALIZATION,
+};
 use crate::parser::personalization::{
     ZCASH_HEADERS_HASH_PERSONALIZATION, ZCASH_SAPLING_HASH_PERSONALIZATION,
     ZCASH_TRANSPARENT_HASH_PERSONALIZATION, ZCASH_TRANSPARENT_INPUT_HASH_PERSONALIZATION,
     ZCASH_TX_PERSONALIZATION_PREFIX,
-};
-use crate::parser::personalization::{
-    ZCASH_IRONWOOD_HASH_PERSONALIZATION, ZCASH_ORCHARD_HASH_PERSONALIZATION_V6,
 };
 use corez::io::Write;
 use ledger_device_sdk::hash::{HashInit as _, blake2::Blake2b_256, sha2::Sha2_256};
@@ -402,4 +407,116 @@ fn empty_digest(personalization: &[u8; 16]) -> Result<[u8; 32], ParserError> {
     ok!(hasher.init_with_perso(personalization));
     ok!(hasher.finalize(&mut hash));
     Ok(hash)
+}
+
+/// ZIP 248 bundle identifiers as they are encoded: a compactSize bundle type, then a compactSize
+/// variant. Both are below 253, so each is one byte.
+const V7_BUNDLE_TRANSPARENT: [u8; 2] = [0, 0];
+const V7_BUNDLE_FEE: [u8; 2] = [5, 0];
+const V7_SIGHASH_VARIANT_0: u8 = 0;
+
+/// Fixes `tx_info.v7_txid`, the ZIP 248 transaction id of a v7 transaction whose only bundle is
+/// the transparent one. `pq_effects_digest` covers its PQ inputs and outputs, and the lock time is
+/// committed only when the bundle spends something, as ZIP 248 requires.
+pub fn compute_v7_txid(
+    tx_info: &mut TxInfo,
+    pq_effects_digest: &[u8; 32],
+    has_inputs: bool,
+    fee: u64,
+) -> Result<(), ParserError> {
+    let branch_id = tx_info
+        .branch_id
+        .expect("branch_id is set by the PCZT header, which every v7 parse starts with");
+
+    let mut header_digest = [0u8; 32];
+    let mut hasher = Blake2b_256::default();
+    ok!(hasher.init_with_perso(ZCASH_HEADERS_HASH_PERSONALIZATION_V7));
+    ok!(hasher.update(&(V7_TX_VERSION | OVERWINTERED_FLAG).to_le_bytes()));
+    ok!(hasher.update(&V7_VERSION_GROUP_ID.to_le_bytes()));
+    ok!(hasher.update(&u32::from(branch_id).to_le_bytes()));
+    ok!(hasher.update(&tx_info.expiry_height.to_le_bytes()));
+    ok!(hasher.finalize(&mut header_digest));
+
+    // With no shielded bundles, the transparent pool funds exactly the fee.
+    let fee = i64::try_from(fee).map_err(|_| ParserError::from_str("v7 fee out of range"))?;
+    let mut deltas_digest = [0u8; 32];
+    let mut hasher = Blake2b_256::default();
+    ok!(hasher.init_with_perso(ZCASH_VALUE_POOL_DELTAS_HASH_PERSONALIZATION));
+    // Zero deltas have no entry.
+    if fee != 0 {
+        ok!(hasher.update(&V7_BUNDLE_TRANSPARENT));
+        ok!(hasher.update(&fee.to_le_bytes()));
+        ok!(hasher.update(&V7_BUNDLE_FEE));
+        ok!(hasher.update(&(-fee).to_le_bytes()));
+    }
+    ok!(hasher.finalize(&mut deltas_digest));
+
+    let mut transparent_digest = [0u8; 32];
+    let mut hasher = Blake2b_256::default();
+    ok!(hasher.init_with_perso(ZCASH_TRANSPARENT_HASH_PERSONALIZATION_V7));
+    ok!(hasher.update(&tx_info.prevouts_hash));
+    ok!(hasher.update(&tx_info.sequence_hash));
+    ok!(hasher.update(&tx_info.outputs_hash));
+    ok!(hasher.update(pq_effects_digest));
+    if has_inputs {
+        ok!(hasher.update(&tx_info.locktime.to_le_bytes()));
+    }
+    ok!(hasher.finalize(&mut transparent_digest));
+
+    let mut effects_digest = [0u8; 32];
+    let mut hasher = Blake2b_256::default();
+    ok!(hasher.init_with_perso(ZCASH_EFFECTS_BUNDLES_HASH_PERSONALIZATION));
+    ok!(hasher.update(&V7_BUNDLE_TRANSPARENT));
+    ok!(hasher.update(&transparent_digest));
+    ok!(hasher.finalize(&mut effects_digest));
+
+    let mut personalization = [0u8; 16];
+    personalization[..12].copy_from_slice(ZCASH_TX_PERSONALIZATION_PREFIX);
+    personalization[12..].copy_from_slice(&u32::from(branch_id).to_le_bytes());
+    let mut hasher = Blake2b_256::default();
+    ok!(hasher.init_with_perso(&personalization));
+    ok!(hasher.update(&header_digest));
+    ok!(hasher.update(&deltas_digest));
+    ok!(hasher.update(&effects_digest));
+    ok!(hasher.finalize(&mut tx_info.v7_txid));
+    debug!("v7 txid digest: {}", HexSlice(&tx_info.v7_txid));
+
+    Ok(())
+}
+
+/// Sets `tx_info.signature_digest` to the ZIP 248 variant 0 digest that the legacy transparent
+/// input at `index` signs: the txid, the amounts and scripts of every legacy input,
+/// `pq_spent_outputs_digest` (S.4b), the transparent bundle id, then the input's own outpoint,
+/// amount, script, sequence and two-byte position. Variant 0 allows `SIGHASH_ALL` only.
+pub fn compute_v7_transparent_signature_digest(
+    tx_info: &mut TxInfo,
+    prevout: &[u8],
+    amount: &[u8; 8],
+    script_pubkey: &[u8],
+    sequence: u32,
+    index: usize,
+) -> Result<(), ParserError> {
+    let index = u16::try_from(index)
+        .map_err(|_| ParserError::from_str("v7 transparent input index out of range"))?;
+    tx_info.sighash_type = SIGHASH_ALL;
+
+    // This version spends no PQ coins, so S.4b hashes none.
+    let pq_spent_outputs_digest = empty_digest(ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION)?;
+    let mut hasher = Blake2b_256::default();
+    ok!(hasher.init_with_perso(ZCASH_SIGHASH_V7_PERSONALIZATION));
+    ok!(hasher.update(&[V7_SIGHASH_VARIANT_0]));
+    ok!(hasher.update(&tx_info.v7_txid));
+    ok!(hasher.update(&tx_info.amounts_hash));
+    ok!(hasher.update(&tx_info.scripts_hash));
+    ok!(hasher.update(&pq_spent_outputs_digest));
+    ok!(hasher.update(&V7_BUNDLE_TRANSPARENT));
+    ok!(hasher.update(prevout));
+    ok!(hasher.update(amount));
+    write_transparent_script(hasher.as_writer(), script_pubkey)?;
+    ok!(hasher.update(&sequence.to_le_bytes()));
+    ok!(hasher.update(&index.to_le_bytes()));
+    ok!(hasher.finalize(&mut tx_info.signature_digest));
+    debug!("v7 signature hash: {}", HexSlice(&tx_info.signature_digest));
+
+    Ok(())
 }

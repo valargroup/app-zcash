@@ -3503,9 +3503,10 @@ dependencies = [
 
 [[package]]
 name = "zcash"
-version = "3.12.0"
+version = "3.13.0"
 dependencies = [
  "arrayvec",
+ "bech32",
  "bs58",
  "corez",
  "f4jumble",

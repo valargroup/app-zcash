@@ -26,7 +26,8 @@ The NU7 and NU8 PCZT tests check each signature against a digest the device had 
 `sighash-vectors/` rebuilds the fixture transactions with `zcash_primitives` and prints their
 NU8, NU7 and NU6.3 signature digests, and each signature must verify under its own branch and
 fail under another. `sighash-vectors/export_fixtures.py` writes the fixture
-fields it reads; the run command is in `sighash-vectors/src/main.rs`.
+fields it reads; the run command is in `sighash-vectors/src/main.rs`. `bonsai-vectors/` does the
+same for v7 transactions that pay PQ outputs, with Zakura's Common crates.
 
 `test_usb_reply.py` pauses emulator ticker events to verify immediate USB HID
 replies and sends overlapping commands during review to check that approval and
