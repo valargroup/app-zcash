@@ -79,9 +79,7 @@ impl LegacyOutputParser {
             // external outputs, and clearing the flag would show it several where there is one.
             if !ctx.tx_info.outputs.iter().any(|output| !output.is_change) {
                 info!("No external output; revealing the self-transfer outputs");
-                for output in ctx.tx_info.outputs.iter_mut() {
-                    output.is_change = false;
-                }
+                ok!(crate::tx::reveal_self_transfer_outputs(ctx.tx_info));
             }
 
             // The review is deliberately not run here. On this path `locktime` and

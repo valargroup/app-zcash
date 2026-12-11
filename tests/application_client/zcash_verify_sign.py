@@ -79,6 +79,7 @@ def check_tx_v5_signature_validity(
     input_index: int | None,
     input_amounts: list[int],
     sighash_type: int = 0x01,
+    sapling_digest: bytes | None = None,
 ) -> bool:
     # Reset signature first bit (parity info) if set
     mutable_signature = bytearray(signature)
@@ -90,6 +91,7 @@ def check_tx_v5_signature_validity(
         input_index=input_index,
         input_amounts=input_amounts,
         sighash_type=sighash_type,
+        sapling_digest=sapling_digest,
     )
 
     pk = VerifyingKey.from_string(public_key, curve=SECP256k1)
@@ -168,13 +170,16 @@ def nu5_signature_digests(
     input_amounts: list[int],
     sighash_type: int = 0x01,
     input_index: int | None = None,
+    sapling_digest: bytes | None = None,
 ) -> dict[str, bytes]:
+    """ZIP 244 signature digests; `sapling_digest` replaces the empty Sapling bundle's digest."""
     tx = _parse_v5_tx(tx_bytes)
     return _nu5_signature_digests(
         tx=tx,
         input_amounts=input_amounts,
         sighash_type=sighash_type,
         input_index=input_index,
+        sapling_digest=sapling_digest,
     )
 
 
@@ -183,12 +188,14 @@ def _nu5_signature_hash(
     input_index: int | None,
     input_amounts: list[int],
     sighash_type: int,
+    sapling_digest: bytes | None = None,
 ) -> bytes:
     return nu5_signature_digests(
         tx_bytes=tx_bytes,
         input_amounts=input_amounts,
         sighash_type=sighash_type,
         input_index=input_index,
+        sapling_digest=sapling_digest,
     )["final_digest"]
 
 
@@ -237,6 +244,7 @@ def _nu5_signature_digests(
     input_amounts: list[int],
     sighash_type: int,
     input_index: int | None,
+    sapling_digest: bytes | None = None,
 ) -> dict[str, bytes]:
     inputs = tx["inputs"]
     outputs = tx["outputs"]
@@ -309,7 +317,8 @@ def _nu5_signature_digests(
         )
 
     header_digest = _header_digest(tx)
-    sapling_digest = _blake2b_256(ZCASH_SAPLING_HASH_PERSONALIZATION, b"")
+    if sapling_digest is None:
+        sapling_digest = _blake2b_256(ZCASH_SAPLING_HASH_PERSONALIZATION, b"")
     orchard_digest = _orchard_digest(tx)
 
     return {
@@ -325,6 +334,11 @@ def _nu5_signature_digests(
             orchard_digest,
         ),
     }
+
+
+def other_sapling_digest() -> bytes:
+    """A Sapling digest other than the empty bundle's, under the same personalization."""
+    return _blake2b_256(ZCASH_SAPLING_HASH_PERSONALIZATION, bytes(1))
 
 
 def _header_digest(tx: dict) -> bytes:

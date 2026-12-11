@@ -31,6 +31,31 @@ const BIP44_PURPOSE: u32 = 44;
 const BIP44_PATH_LEN: usize = 5;
 const BIP44_ACCOUNT_OFFSET: usize = 2;
 
+/// An account as the device names it: `1st Account` for account index `0`, `20th Account` for
+/// index `19`.
+///
+/// An ordinal reads the same whether the user counts accounts from 0 or from 1, where a bare
+/// number would be off by one for one of the two. Takes the unhardened index.
+pub struct AccountName(pub u32);
+
+impl core::fmt::Display for AccountName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let number = u64::from(self.0) + 1;
+        write!(f, "{number}{} Account", ordinal_suffix(number))
+    }
+}
+
+/// English ordinal suffix of `number`: `st`, `nd`, `rd`, or `th`, including for 11 to 13.
+fn ordinal_suffix(number: u64) -> &'static str {
+    match (number % 100, number % 10) {
+        (11..=13, _) => "th",
+        (_, 1) => "st",
+        (_, 2) => "nd",
+        (_, 3) => "rd",
+        _ => "th",
+    }
+}
+
 /// The account component of a derivation path, hardening bit included.
 ///
 /// Accepts both trees the app derives in: BIP-44 for transparent keys, ZIP-32 for shielded ones.
@@ -267,4 +292,45 @@ pub fn encode_string_response(value: &str) -> Result<Vec<u8>, AppSW> {
     response.extend_from_slice(&len.to_be_bytes());
     response.extend_from_slice(value_bytes);
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ordinal_suffix;
+    use ledger_device_sdk::testing::TestType;
+
+    #[test_case]
+    const ACCOUNT_ORDINAL_SUFFIXES: TestType = TestType {
+        modname: module_path!(),
+        name: "account_ordinal_suffixes",
+        f: || {
+            // The suffix only: formatting through `core::fmt` crashes this test harness, so the full
+            // name is covered by the review snapshots.
+            let suffixed = |number: u64, expected: &str| {
+                if ordinal_suffix(number) == expected {
+                    Ok(())
+                } else {
+                    Err(())
+                }
+            };
+            suffixed(1, "st")?;
+            suffixed(2, "nd")?;
+            suffixed(3, "rd")?;
+            suffixed(4, "th")?;
+            suffixed(10, "th")?;
+            suffixed(11, "th")?;
+            suffixed(12, "th")?;
+            suffixed(13, "th")?;
+            suffixed(20, "th")?;
+            suffixed(21, "st")?;
+            suffixed(22, "nd")?;
+            suffixed(23, "rd")?;
+            suffixed(101, "st")?;
+            suffixed(111, "th")?;
+            suffixed(112, "th")?;
+            suffixed(113, "th")?;
+            suffixed(u64::from(u32::MAX) + 1, "th")?;
+            Ok(())
+        },
+    };
 }

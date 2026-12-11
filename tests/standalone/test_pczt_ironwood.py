@@ -58,6 +58,9 @@ _NU6_3_BRANCH_ID = 0x37A5165B  # BranchId::Nu6_3
 # BranchId::Nu7 and its undefined neighbour.
 _NU7_BRANCH_ID = 0x77190AD9
 _UNDEFINED_ADJACENT_BRANCH_ID = 0x77190AD8
+# BranchId::Nu8 and its undefined neighbour.
+_NU8_BRANCH_ID = 0x42E13092
+_UNDEFINED_NU8_ADJACENT_BRANCH_ID = 0x42E13093
 
 PCZT_V6_GLOBAL = PcztGlobal(
     tx_version=_V6_TX_VERSION,
@@ -655,8 +658,9 @@ def test_pczt_change_in_another_account_yields_no_signature(
         pczt_global = PCZT_V6_GLOBAL
         bundles = {"ironwood_bundle": _valid_ironwood_bundle()}
 
-    # The review shows the recipient alone: the foreign-account output is hidden, so the user has
-    # nothing to refuse on. Approving is the attacker's premise, not the defence.
+    # Spending transparent value, the review shows the recipient alone: the foreign-account output is
+    # hidden as change. Spending shielded value, it is shown by its account, which the user can still
+    # miss. Either way, approving is the attacker's premise, not the defence.
     with client.send_pczt(
         pczt_global=pczt_global,
         transparent_inputs=transparent_inputs,
@@ -929,9 +933,72 @@ def test_pczt_nu7_transparent_only_signs(
     assert not _ecdsa_signature_is_valid(public_key, response[:-1], _NU6_3_TRANSPARENT_ONLY_SIGHASH)
 
 
+def test_pczt_ironwood_nu8_branch_id_signs(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    client = ZcashCommandSender(backend)
+
+    nu8_global = PcztGlobal(
+        tx_version=_V6_TX_VERSION,
+        version_group_id=_V6_VERSION_GROUP_ID,
+        consensus_branch_id=_NU8_BRANCH_ID,
+    )
+
+    with client.send_pczt(
+        pczt_global=nu8_global,
+        transparent_inputs=[],
+        transparent_outputs=[_TRANSPARENT_OUTPUT_299K],
+        ironwood_bundle=_valid_ironwood_bundle(),
+    ):
+        _review_approve(scenario_navigator, "test_pczt_ironwood_nu8_branch_id_signs")
+
+    auth_sig = client.pczt_sign_ironwood(action_index=0).data
+    assert len(auth_sig) == 64
+
+
+def test_pczt_nu8_transparent_only_signs(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+):
+    client = ZcashCommandSender(backend)
+    # Read first: the status screen after the last signature refuses commands.
+    public_key, _, _ = unpack_get_public_key_response(client.get_public_key(path=_TRANSPARENT_INPUT_PATH).data)
+
+    nu8_global = PcztGlobal(
+        tx_version=_V6_TX_VERSION,
+        version_group_id=_V6_VERSION_GROUP_ID,
+        consensus_branch_id=_NU8_BRANCH_ID,
+    )
+    transparent_input = PcztTransparentInput(
+        prevout_txid=bytes.fromhex("58854aa4e2e3b82aa2040c0bc3a6dc9b8ac6acb5e15bf0cfeacd09e77249c18a"),
+        prevout_index=0,
+        value=300000,
+        script_pubkey=_TRANSPARENT_INPUT_SCRIPT,
+        sequence=bytes.fromhex("00000000"),
+        signing_path=_TRANSPARENT_INPUT_PATH,
+    )
+
+    # A V6 transaction always carries the Ironwood section, empty here.
+    with client.send_pczt(
+        pczt_global=nu8_global,
+        transparent_inputs=[transparent_input],
+        transparent_outputs=[_TRANSPARENT_OUTPUT_299K],
+        ironwood_bundle=PcztIronwoodBundle(actions=[], flags=0, value_balance=0, anchor=bytes(32)),
+    ):
+        _review_approve(scenario_navigator, "test_pczt_nu8_transparent_only_signs")
+
+    response = client.pczt_sign_transparent(input_index=0).data
+    assert response[-1] == 0x01  # SIGHASH_ALL
+    assert _ecdsa_signature_is_valid(public_key, response[:-1], _NU8_TRANSPARENT_ONLY_SIGHASH)
+    assert not _ecdsa_signature_is_valid(public_key, response[:-1], _NU7_TRANSPARENT_ONLY_SIGHASH)
+
+
 # Computed by tests/sighash-vectors from the fixtures `export_fixtures.py` exports.
+_NU8_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex("98d70fe031e0bd02415ae2f3c0835830988cb73e838a97ea14fd7c59e34cf935")
 _NU7_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex("453e146d4ebe8317491faa8cab286fbdeaa8388af35c1bde784577c0a727e6da")
 _NU6_3_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex("fa9992a4f6d6e0f05967b48fc4d97a9969bbd13c278a541b0b5cb155900d2d8c")
+_NU8_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("8bec2dfb59f844a2e23fedfc92b27d63ba92f3d6a6786f2203d2561fec002394")
 _NU7_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("171b5d729963183df435f2c7aed7a5d02ac35c9944c511eecd3f581e4f5062f8")
 _NU6_3_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("a212a2e77ea2980f85a57ac2c820284349f1f39a602ad8170321c2be2ccab86a")
 
@@ -950,10 +1017,11 @@ def _ecdsa_signature_is_valid(public_key: bytes, signature: bytes, digest: bytes
 @pytest.mark.parametrize(
     ("branch_id", "digest", "other_digest"),
     [
+        (_NU8_BRANCH_ID, _NU8_IRONWOOD_PAYMENT_SIGHASH, _NU7_IRONWOOD_PAYMENT_SIGHASH),
         (_NU7_BRANCH_ID, _NU7_IRONWOOD_PAYMENT_SIGHASH, _NU6_3_IRONWOOD_PAYMENT_SIGHASH),
         (_NU6_3_BRANCH_ID, _NU6_3_IRONWOOD_PAYMENT_SIGHASH, _NU7_IRONWOOD_PAYMENT_SIGHASH),
     ],
-    ids=["nu7", "nu6_3"],
+    ids=["nu8", "nu7", "nu6_3"],
 )
 def test_pczt_ironwood_spend_authorization_commits_to_the_branch(
     backend,
@@ -984,15 +1052,21 @@ def test_pczt_ironwood_spend_authorization_commits_to_the_branch(
     assert not check_orchard_spendauth_signature_validity(bundle.actions[0].rk, signature, other_digest)
 
 
+@pytest.mark.parametrize(
+    "branch_id",
+    [_UNDEFINED_ADJACENT_BRANCH_ID, _UNDEFINED_NU8_ADJACENT_BRANCH_ID],
+    ids=["next_to_nu7", "next_to_nu8"],
+)
 def test_pczt_ironwood_undefined_adjacent_branch_id_rejected(
     backend,
+    branch_id: int,
 ):
     client = ZcashCommandSender(backend)
 
     bad_global = PcztGlobal(
         tx_version=_V6_TX_VERSION,
         version_group_id=_V6_VERSION_GROUP_ID,
-        consensus_branch_id=_UNDEFINED_ADJACENT_BRANCH_ID,
+        consensus_branch_id=branch_id,
     )
 
     with pytest.raises(ExceptionRAPDU) as e:
@@ -2574,7 +2648,8 @@ def _assert_own_account_ironwood_refused(
 
 @pytest.mark.parametrize("name, vector", _OWN_ACCOUNT_TRANSFER_VECTORS.items(), ids=_OWN_ACCOUNT_TRANSFER_VECTORS.keys())
 def test_pczt_ironwood_own_account_transfer_signs(backend, scenario_navigator: NavigateWithScenario, name, vector):
-    """Every OVK policy draws the same screens for one address scope: amount, account and that address."""
+    """Every OVK policy draws the same screens for one address scope: amount, account, then the address for the
+    external scope only, since an internal address is never shown."""
     scope = name.split("_address")[0]
     client = ZcashCommandSender(backend)
     client.own_account_consent = own_account_consent(scenario_navigator)

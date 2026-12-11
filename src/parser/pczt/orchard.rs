@@ -751,7 +751,7 @@ impl PcztParser {
         out_ciphertext: &[u8; ORCHARD_OUT_CIPHERTEXT_SIZE],
     ) -> Result<(), ParserError> {
         if let Some(account) = self.current_action.output_account {
-            let output = self.recognize_own_account_output(
+            let (output, address_kind) = self.recognize_own_account_output(
                 ctx.tx_info,
                 account,
                 enc_ciphertext,
@@ -762,7 +762,13 @@ impl PcztParser {
             self.validate_deciphered_orchard_output(&output)?;
             // Its budgets and memory are shared with the undeclared outputs before it, whose
             // recognition must not reach the host, so running out of them waits for the review.
-            let pushed = push_own_account_output(ctx.tx_info, output, account);
+            let pushed = push_own_account_output(
+                ctx.tx_info,
+                output,
+                account,
+                address_kind,
+                self.current_action.output_user_address.as_ref(),
+            );
             self.defer_output_refusal(pushed);
             return Ok(());
         }
@@ -1421,6 +1427,6 @@ fn orchard_pool_closed_to_deposits(branch_id: BranchId) -> bool {
         | BranchId::Nu6
         | BranchId::Nu6_1
         | BranchId::Nu6_2 => false,
-        BranchId::Nu6_3 | BranchId::Nu7 => true,
+        BranchId::Nu6_3 | BranchId::Nu7 | BranchId::Nu8 => true,
     }
 }

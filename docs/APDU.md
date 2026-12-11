@@ -29,7 +29,7 @@ stated again with the command that returns it.
 | --- | --- | --- |
 | `0x6986` | `ConditionsOfUseNotSatisfied` | The request contradicts what the user approved — chiefly a change output whose account is not the one being spent. |
 | `0xB007` | `BadState` | The command has no meaning in the current phase: a continuation opened before the review, or any round resuming a finished transaction. |
-| `0x6A80` | `IncorrectData` | Malformed payload, or a derivation path outside the shape the command accepts — including a malformed output extension block or user address receivers, and a shielded output declared for an account it does not decrypt under or for the account being spent. |
+| `0x6A80` | `IncorrectData` | Malformed payload, or a derivation path outside the shape the command accepts — including a malformed output extension block or user address receivers, a shielded output declared for an account it does not decrypt under or for the account being spent, and user address receivers on a declared output that pays an internal address of its account. |
 | `0x6A84` | `NotEnoughMemorySpace` | An allocation the device refused: retained memo text past its per-transaction budget, a shielded action's ciphertext buffer the heap cannot hold, an Orchard derivation past the per-run cap, outputs declared for more than four other accounts, or a transaction whose remaining parse the heap cannot hold. Where the outcome depends on which shielded outputs belong to the account (the output budgets, a review the heap cannot draw), the transaction is refused with `Deny` instead. |
 | `0x6B00` | `WrongP1P2` | The P1/P2 combination has no meaning for this command. |
 | `0x6F03` | `RngFailure` | The hardware random number generator reported a failure. No signature is produced. |
@@ -108,7 +108,7 @@ Zcash deviations:
   transaction being signed through the PCZT commands instead. `P2 = 0x05` selects the Sapling
   variant and `0x80` continues an in-progress hash.
 - The header's `consensus_branch_id` must be one the protocol defines — Sprout's `0`, then
-  Overwinter through NU7 — or the transaction is refused with `IncorrectData` (`0x6A80`). The
+  Overwinter through NU8 — or the transaction is refused with `IncorrectData` (`0x6A80`). The
   transaction being signed (`HASH_INPUT_START`) must moreover have a version its branch can
   carry: a V5 transaction under a branch that predates NU5 is refused the same way. A previous
   transaction given to `GET_TRUSTED_INPUT` keeps the branch id the host sends, which for V4 does
@@ -124,6 +124,10 @@ Zcash deviations:
   transaction but refuses to sign it, with `ConditionsOfUseNotSatisfied` (`0x6986`) on the
   `0x48` that asks for the signature. Change is filtered out of the review, so an output
   returning to another account would otherwise be paid without ever being displayed.
+  When every output is change, the review shows each of them by amount, as
+  `Output #i privacy` `Public (transparent)`, and by the account of the change path, named
+  by its ordinal from 1 (`1st Account` for account `0`), never by its address: a change
+  address is internal to the wallet, which never shows it to the user.
   Change information is accepted once per transaction; a second `P1 = 0xFF` is refused with
   `ConditionsOfUseNotSatisfied`.
 - The path of the `0x48` that asks for the signature must be a five-component BIP-44 path with
@@ -220,8 +224,8 @@ P1 `0x80` with empty data until the full response has been collected. For UFVK,
 the first two response bytes encode the total UTF-8 string length.
 
 The command displays the requested viewing key on the device before returning
-the first response chunk, naming the account the key belongs to alongside it,
-numbered from 1.
+the first response chunk, naming the account the key belongs to alongside it
+by its ordinal from 1 (`1st Account` for account `0`).
 User rejection returns `Deny` with an empty response.
 
 Both P2 modes derive an Orchard key, so this command draws on the same
@@ -338,8 +342,14 @@ well above what a wallet-built transaction carries. The same applies to
 
 An output may declare the account of the seed it pays, in an extension block at
 the end of its metadata packet. The device derives that account's viewing keys,
-shows the output as `Account index <n>` only if it decrypts under one of them,
-and refuses the transaction with `IncorrectData` otherwise; a fifth distinct
+shows the output by that account, named by its ordinal from 1 (`1st Account` for
+ZIP 32 account `0`),
+only if it decrypts under one of them, and refuses the transaction with
+`IncorrectData` otherwise. The output's address follows the account: the
+unified address the user entered when the output also carries user address
+receivers, its Orchard-only unified address otherwise, and none when it pays an
+internal address of the account, where user address receivers are refused with
+`IncorrectData`. A fifth distinct
 account is refused with `NotEnoughMemorySpace`. The same applies to
 `INS_PCZT_IRONWOOD_ACTION`. See
 [PCZT_APDU.md](./PCZT_APDU.md#transfers-to-another-account-of-the-seed).
@@ -368,9 +378,13 @@ If the payload declared a change output, its account must be the one this input
 spends from; otherwise the command returns `ConditionsOfUseNotSatisfied`
 (`0x6986`) and no signature is produced. Two kinds of output count as change: a
 transparent one whose declared path the device recognises as its own, and a
-shielded one that decrypts under the account's internal viewing key. Both are
-filtered out of the review, so an output returning to another account would
-otherwise be hidden from the user while still being paid. Two change outputs
+shielded one that decrypts under the account's internal viewing key. Change is
+left out of the review, with two exceptions where it is shown by account: when
+every output is change, and transparent change when the transaction spends
+Orchard or Ironwood value (see
+[PCZT_APDU.md](./PCZT_APDU.md#refused-shielded-outputs)). A hidden output
+returning to another account would otherwise be paid without the user seeing
+it, and a shown one can still be missed. Two change outputs
 naming different accounts are refused while the payload is parsed.
 
 The same check guards every command that releases a signature over the approved

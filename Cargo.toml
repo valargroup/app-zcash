@@ -3,12 +3,12 @@ members = ["ledger_zcash_crypto"]
 default-members = ["."]
 
 [workspace.dependencies]
-ledger_device_sdk = { version = "1.47.1", features = ["sys", "io_new"] }
+ledger_device_sdk = { version = "1.48.3", features = ["sys", "io_new"] }
 zeroize = { version = "1.6.0", default-features = false }
 
 [package]
 name = "zcash"
-version = "3.11.2"
+version = "3.12.0"
 authors = ["Ledger"]
 edition = "2024"
 
@@ -48,6 +48,13 @@ spin = { path = "./vendor/spin" }
 portable-atomic = { git = "https://github.com/taiki-e/portable-atomic.git", tag = "v1.12.0" }
 # Pulled by orchard and redjubjub
 reddsa = { path = "./vendor/reddsa" }
+# The pinned releases plus the NU8 consensus branch id, which no published release carries yet.
+# zcash_transparent and zcash_encoding come from the same revision so that each resolves to a single
+# copy: zcash_primitives depends on them by path there.
+zcash_protocol = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "49295d47cd2ead2300b037aab91ea2f222d38642" }
+zcash_primitives = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "49295d47cd2ead2300b037aab91ea2f222d38642" }
+zcash_transparent = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "49295d47cd2ead2300b037aab91ea2f222d38642" }
+zcash_encoding = { git = "https://github.com/zcashlabs/librustzcash.git", rev = "49295d47cd2ead2300b037aab91ea2f222d38642" }
 # Pulled by zcash_address
 f4jumble = { path = "./vendor/f4jumble" }
 

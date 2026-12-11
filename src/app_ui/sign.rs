@@ -22,6 +22,7 @@ use crate::{
 
 use alloc::{string::String, vec::Vec};
 use ledger_device_sdk::io::Comm;
+use ledger_device_sdk::log::error;
 use ledger_device_sdk::nbgl::{Field, NbglReview, nbgl_tag_value::TagValue};
 
 use crate::app_ui::unverified_address::{
@@ -31,8 +32,8 @@ use crate::consts::{
     MAX_PCZT_SHIELDED_DISPLAYED_OUTPUTS_NUMBER, MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER,
     UNVERIFIED_ADDRESS_FIELD_VALUE,
 };
-use crate::tx::{OutputAddressKind, TransferType, TxOutput};
-use crate::utils::ensure_heap_headroom;
+use crate::tx::{OutputAddressKind, TransferType, TxOutput, TxPool};
+use crate::utils::{AccountName, ensure_heap_headroom};
 use alloc::boxed::Box;
 use core::fmt;
 use ledger_device_sdk::sys::nbgl_contentTagValue_t;
@@ -82,13 +83,52 @@ const _: () = assert!(
         == MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER + MAX_PCZT_SHIELDED_DISPLAYED_OUTPUTS_NUMBER
 );
 
-/// Warning label of the output displayed at 1-based `position`.
-fn unverified_field_label(position: usize) -> Result<&'static str, AppSW> {
+/// Labels of the field naming the value pool an output pays, one per displayed output position.
+/// Static for the same reason as the warning labels.
+const POOL_FIELD_LABELS: [&str; 14] = [
+    "Output #1 privacy",
+    "Output #2 privacy",
+    "Output #3 privacy",
+    "Output #4 privacy",
+    "Output #5 privacy",
+    "Output #6 privacy",
+    "Output #7 privacy",
+    "Output #8 privacy",
+    "Output #9 privacy",
+    "Output #10 privacy",
+    "Output #11 privacy",
+    "Output #12 privacy",
+    "Output #13 privacy",
+    "Output #14 privacy",
+];
+const _: () = assert!(POOL_FIELD_LABELS.len() == UNVERIFIED_FIELD_LABELS.len());
+
+/// Label at 1-based `position` among `labels`.
+fn position_label(labels: &[&'static str], position: usize) -> Result<&'static str, AppSW> {
     position
         .checked_sub(1)
-        .and_then(|index| UNVERIFIED_FIELD_LABELS.get(index))
+        .and_then(|index| labels.get(index))
         .copied()
         .ok_or(AppSW::TechnicalProblem)
+}
+
+/// Warning label of the output displayed at 1-based `position`.
+fn unverified_field_label(position: usize) -> Result<&'static str, AppSW> {
+    position_label(&UNVERIFIED_FIELD_LABELS, position)
+}
+
+/// Pool label of the output displayed at 1-based `position`.
+fn pool_field_label(position: usize) -> Result<&'static str, AppSW> {
+    position_label(&POOL_FIELD_LABELS, position)
+}
+
+/// The value pool an output pays, as the review states it. Taken from the output itself, never from
+/// its address: a unified address holds receivers of both pools and shows the same either way.
+fn pool_field_value(pool: TxPool) -> &'static str {
+    match pool {
+        TxPool::Transparent => "Public (transparent)",
+        TxPool::Orchard => "Private (shielded)",
+    }
 }
 
 fn format_zec_amount(amount: u64) -> Result<String, AppSW> {
@@ -173,7 +213,9 @@ pub fn ui_display_tx(
         let idx = idx + 1;
         name_strs.push((
             try_format(format_args!("Output #{idx} amount"))?,
-            try_format(format_args!("Output #{idx} address"))?,
+            (output.address_kind != OutputAddressKind::Internal)
+                .then(|| try_format(format_args!("Output #{idx} address")))
+                .transpose()?,
             output
                 .own_account
                 .map(|_| try_format(format_args!("Output #{idx} account")))
@@ -193,7 +235,7 @@ pub fn ui_display_tx(
             format_zec_amount(output.amount)?,
             output
                 .own_account
-                .map(|account| try_format(format_args!("Account index {}", u64::from(account) + 1)))
+                .map(|account| try_format(format_args!("{}", AccountName(account))))
                 .transpose()?,
         ));
     }
@@ -203,11 +245,12 @@ pub fn ui_display_tx(
         .iter()
         .filter(|output| !output.is_change && output.own_account.is_some())
         .count();
+    let addresses = name_strs.iter().filter(|names| names.1.is_some()).count();
 
-    // Two per output, its account and memo, then fees, lock time and expiry.
+    // Amount, pool and address per output, its account and memo, then fees, lock time and expiry.
     let mut my_fields = Vec::new();
     my_fields
-        .try_reserve_exact(2 * displayed + own_accounts + unverified + memos + 3)
+        .try_reserve_exact(2 * displayed + addresses + own_accounts + unverified + memos + 3)
         .map_err(|_| AppSW::NotEnoughMemorySpace)?;
 
     // Only display non-change outputs
@@ -219,6 +262,10 @@ pub fn ui_display_tx(
         my_fields.push(Field {
             name: name_strs[idx].0.as_str(),
             value: value_strs[idx].0.as_str(),
+        });
+        my_fields.push(Field {
+            name: pool_field_label(idx + 1)?,
+            value: pool_field_value(output.pool),
         });
         if let (Some(label), Some(account)) =
             (name_strs[idx].2.as_ref(), value_strs[idx].1.as_ref())
@@ -234,10 +281,22 @@ pub fn ui_display_tx(
                 value: UNVERIFIED_ADDRESS_FIELD_VALUE,
             });
         }
-        my_fields.push(Field {
-            name: name_strs[idx].1.as_str(),
-            value: output.address.as_str(),
-        });
+        if output.address_kind == OutputAddressKind::Internal {
+            // Shown by its account alone: an output without one would have no destination.
+            if output.own_account.is_none() {
+                error!("Internal output without an account");
+                return Err(AppSW::TechnicalProblem);
+            }
+        } else {
+            let Some(label) = name_strs[idx].1.as_ref() else {
+                error!("Address label missing for a displayed address");
+                return Err(AppSW::TechnicalProblem);
+            };
+            my_fields.push(Field {
+                name: label.as_str(),
+                value: output.address.as_str(),
+            });
+        }
 
         if let (Some(label), Some(memo)) = (name_strs[idx].3.as_ref(), output.memo.as_ref()) {
             my_fields.push(Field {
