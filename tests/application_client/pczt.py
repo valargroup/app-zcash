@@ -78,13 +78,40 @@ class PcztPqOutput:
     change_key: PqChangeKey | None = None
 
     def serialize(self) -> bytes:
-        """The output as v7 encodes it."""
+        """The output as v7 encodes it, which is also how a PQ input names its coin."""
         return self.value.to_bytes(8, byteorder="little") + bytes([self.output_format, self.scheme]) + self.commitment
 
     def serialize_output(self) -> bytes:
         """The output as `PCZT_PQ_OUTPUT` sends it: the v7 encoding, then the key it may name."""
         key = b"\x00" if self.change_key is None else b"\x01" + self.change_key.serialize()
         return self.serialize() + key
+
+
+@dataclass
+class PcztPqInput:  # pylint: disable=too-many-instance-attributes
+    """A ZIP 248 PQ input: the coin it spends and the device's Bonsai key that holds it, with the
+    tag the device returned when it set the key up."""
+
+    prevout_txid: bytes
+    prevout_index: int
+    sequence: int
+    coin: PcztPqOutput
+    account: int
+    index: int
+    public_key: bytes
+    tag: bytes
+
+    def serialize(self) -> bytes:
+        return (
+            self.prevout_txid
+            + self.prevout_index.to_bytes(4, byteorder="little")
+            + self.sequence.to_bytes(4, byteorder="little")
+            + self.coin.serialize()
+            + self.account.to_bytes(4, byteorder="big")
+            + self.index.to_bytes(4, byteorder="big")
+            + self.public_key
+            + self.tag
+        )
 
 
 @dataclass

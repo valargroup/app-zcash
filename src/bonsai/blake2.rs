@@ -73,11 +73,14 @@ impl Drop for Scratch {
 }
 
 /// The BLAKE2s-256 state after `scratch.block`, the first block of a longer input: unkeyed,
-/// sequential mode, 32-byte digest.
+/// sequential mode, 32-byte digest, with the 8-byte personalization `personal`.
 #[optimize(speed)]
-pub(super) fn blake2s_midstate(scratch: &mut Scratch) -> [u32; 8] {
+pub(super) fn blake2s_midstate(scratch: &mut Scratch, personal: &[u8; 8]) -> [u32; 8] {
     let mut h = IV_S;
     h[0] ^= 0x0101_0020;
+    let (low, high) = personal.split_at(4);
+    h[6] ^= u32::from_le_bytes(low.try_into().unwrap());
+    h[7] ^= u32::from_le_bytes(high.try_into().unwrap());
     compress_s(&mut h, scratch, 64, false);
     h
 }

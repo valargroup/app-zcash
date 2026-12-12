@@ -57,8 +57,16 @@ mod zip32;
 use core::mem::{self, MaybeUninit};
 
 use app_ui::menu::ui_menu_main;
-use consts::{INS_BONSAI_KEY, INS_BONSAI_KEY_SETUP, INS_BONSAI_TOP_LEAVES};
-use handlers::bonsai::{handler_bonsai_key, handler_bonsai_key_setup, handler_bonsai_top_leaves};
+use consts::{
+    INS_BONSAI_KEY, INS_BONSAI_KEY_SETUP, INS_BONSAI_TOP_LEAVES, INS_PCZT_PQ_INPUT,
+    INS_PCZT_SIGN_PQ, INS_PCZT_SIGN_PQ_NEXT, INS_PCZT_SIGN_PQ_PATH, MAX_PCZT_PQ_INPUTS_NUMBER,
+    P1_PQ_PATH_MORE,
+};
+use handlers::bonsai::{
+    handler_bonsai_key, handler_bonsai_key_setup, handler_bonsai_top_leaves,
+    handler_pczt_sign_pq_next, handler_pczt_sign_pq_path,
+};
+use handlers::pczt::{handler_pczt_pq_input, handler_pczt_sign_pq};
 use handlers::{
     get_public_key::handler_get_public_key, get_shielded_addr::handler_get_shielded_addr,
     get_version::handler_get_version, get_vk::handler_get_vk,
@@ -251,6 +259,17 @@ pub enum Instruction {
     BonsaiKeySetup,
     BonsaiTopLeaves,
     BonsaiKey,
+    PcztPqInput {
+        first: bool,
+        last: bool,
+    },
+    PcztSignPq {
+        input_index: usize,
+    },
+    PcztSignPqPath {
+        more: bool,
+    },
+    PcztSignPqNext,
     #[cfg(feature = "heap_probe")]
     HeapProbe,
 }
@@ -396,6 +415,30 @@ impl TryFrom<ApduHeader> for Instruction {
             (INS_BONSAI_KEY_SETUP | INS_BONSAI_TOP_LEAVES | INS_BONSAI_KEY, _, _) => {
                 Err(AppSW::WrongP1P2)
             }
+            // The PQ inputs always precede the PQ outputs, so they never finish the PCZT.
+            (INS_PCZT_PQ_INPUT, p1, P2_PCZT_CONTINUE)
+                if p1 == P1_FIRST || p1 == P1_NEXT || p1 == P1_LAST =>
+            {
+                Ok(Instruction::PcztPqInput {
+                    first: p1 == P1_FIRST,
+                    last: p1 == P1_LAST,
+                })
+            }
+            (INS_PCZT_SIGN_PQ, 0, p2) if usize::from(p2) < MAX_PCZT_PQ_INPUTS_NUMBER => {
+                Ok(Instruction::PcztSignPq {
+                    input_index: usize::from(p2),
+                })
+            }
+            (INS_PCZT_SIGN_PQ_PATH, p1 @ (0 | P1_PQ_PATH_MORE), 0) => {
+                Ok(Instruction::PcztSignPqPath {
+                    more: p1 == P1_PQ_PATH_MORE,
+                })
+            }
+            (INS_PCZT_SIGN_PQ_NEXT, 0, 0) => Ok(Instruction::PcztSignPqNext),
+            (INS_PCZT_PQ_INPUT | INS_PCZT_SIGN_PQ, _, _) => Ok(Instruction::PcztInvalid {
+                sw: AppSW::WrongP1P2,
+            }),
+            (INS_PCZT_SIGN_PQ_PATH | INS_PCZT_SIGN_PQ_NEXT, _, _) => Err(AppSW::WrongP1P2),
             #[cfg(feature = "heap_probe")]
             (INS_HEAP_PROBE, 0, 0) => Ok(Instruction::HeapProbe),
             // A routed instruction lands here on an unmatched P1/P2; an unrouted one never had
@@ -473,6 +516,12 @@ fn show_status_and_home_if_needed(
         )
         | (Instruction::PcztSignIronwood { .. }, AppSW::Ok)
             if tx_ctx.is_finished() =>
+        {
+            (true, StatusType::Transaction)
+        }
+        // A PQ signature that finishes the transaction ends with its last, empty part.
+        (Instruction::PcztSignPqNext, AppSW::Ok)
+            if tx_ctx.is_finished() && !tx_ctx.bonsai.is_signing() =>
         {
             (true, StatusType::Transaction)
         }
@@ -618,7 +667,12 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
         if is_error
             && matches!(
                 ins,
-                Instruction::BonsaiKeySetup | Instruction::BonsaiTopLeaves | Instruction::BonsaiKey
+                Instruction::BonsaiKeySetup
+                    | Instruction::BonsaiTopLeaves
+                    | Instruction::BonsaiKey
+                    | Instruction::PcztSignPq { .. }
+                    | Instruction::PcztSignPqPath { .. }
+                    | Instruction::PcztSignPqNext
             )
         {
             tx_ctx.bonsai.reset();
@@ -636,10 +690,12 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
                     | Instruction::PcztTransparentOutput { .. }
                     | Instruction::PcztOrchardAction { .. }
                     | Instruction::PcztIronwoodAction { .. }
+                    | Instruction::PcztPqInput { .. }
                     | Instruction::PcztPqOutput { .. }
                     | Instruction::PcztSignTransparent { .. }
                     | Instruction::PcztSignOrchard { .. }
                     | Instruction::PcztSignIronwood { .. }
+                    | Instruction::PcztSignPq { .. }
                     | Instruction::PcztInvalid { .. }
             )
         {
@@ -718,6 +774,14 @@ fn handle_apdu<'a>(
         Instruction::BonsaiKeySetup => handler_bonsai_key_setup(command, &mut ctx.bonsai),
         Instruction::BonsaiTopLeaves => handler_bonsai_top_leaves(command, &mut ctx.bonsai),
         Instruction::BonsaiKey => handler_bonsai_key(command, &ctx.bonsai),
+        Instruction::PcztPqInput { first, last } => {
+            handler_pczt_pq_input(command, ctx, *first, *last)
+        }
+        Instruction::PcztSignPq { input_index } => handler_pczt_sign_pq(command, ctx, *input_index),
+        Instruction::PcztSignPqPath { more } => {
+            handler_pczt_sign_pq_path(command, &mut ctx.bonsai, *more)
+        }
+        Instruction::PcztSignPqNext => handler_pczt_sign_pq_next(command, &mut ctx.bonsai),
         #[cfg(feature = "heap_probe")]
         Instruction::HeapProbe => handler_heap_probe(command),
     }

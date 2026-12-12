@@ -33,9 +33,9 @@ packet with `IncorrectData`, ending the PCZT session:
 - The bundle command order is fixed:
   `PCZT_HEADER`, then `PCZT_TRANSPARENT_INPUT`, then
   `PCZT_TRANSPARENT_OUTPUT`, then `PCZT_ORCHARD_ACTION`, and for V6
-  transactions `PCZT_IRONWOOD_ACTION`. A V7 transaction sends
-  `PCZT_PQ_OUTPUT` after `PCZT_TRANSPARENT_OUTPUT` instead of any shielded
-  command. See "PCZT_PQ_OUTPUT" below.
+  transactions `PCZT_IRONWOOD_ACTION`. After `PCZT_TRANSPARENT_OUTPUT`, a V7
+  transaction sends `PCZT_PQ_INPUT` if it spends PQ coins, then `PCZT_PQ_OUTPUT`.
+  It skips both shielded commands.
 - `PCZT_HEADER` is sent exactly once and contains only the `Pczt` header and
   `common::Global` fields.
 - `PCZT_TRANSPARENT_INPUT` and `PCZT_TRANSPARENT_OUTPUT` are always sent. Use
@@ -578,20 +578,47 @@ format `0` with scheme `1` (Bonsai) is accepted. Each output is shown on the rev
 app's network. The last output runs the review, or the count itself if zero.
 
 An output that names a key is accepted only if its tag shows this device set up that public key
-for that account and index, and its commitment is the key's single-key script: BLAKE2b-256
-personalized by `ZcashIP273Script` over `0x28 || public key || OP_CHECKBONSAISIG 0xba`. Otherwise
-the session ends with `SW_INVALID_TRANSACTION`. The review shows it with the key's account beside
-its `tu` address, never hidden as change: ZIP 333 lets a signer present an output as change only
-when its key origin has scope 1, and wallets pay PQ change to an external key until internal keys
-are defined.
+for that account and index, and its commitment is the key's single-key script, as for
+`PCZT_PQ_INPUT`. Otherwise the session ends with `SW_INVALID_TRANSACTION`. The review shows it with
+the key's account beside its `tu` address, never hidden as change: ZIP 333 lets a signer present
+an output as change only when its key origin has scope 1, and wallets pay PQ change to an external
+key until internal keys are defined.
 
-This version pays PQ outputs but does not spend them. V7 refuses `PCZT_ORCHARD_ACTION` with
-`SW_INVALID_TRANSACTION`. Sending `PCZT_IRONWOOD_ACTION` directly after transparent outputs
-returns `BadState` because it requires a completed Orchard bundle. The fee is the transparent
-inputs less every legacy and PQ output.
+V7 refuses `PCZT_ORCHARD_ACTION` with `SW_INVALID_TRANSACTION` after transparent outputs.
+Sending `PCZT_IRONWOOD_ACTION` at that point returns `BadState` because it requires a
+completed Orchard bundle. The fee is the legacy and PQ inputs less every legacy and PQ output.
 
 `PCZT_SIGN_TRANSPARENT` signs a V7 input with the ZIP 248 variant 0 digest: the transaction id
-(header, value pool deltas, and the transparent bundle's effects including the PQ outputs), the
-amounts and scripts of every transparent input, the digest of the PQ coins spent (S.4b, over no
-coins here), the transparent bundle id, then the input's outpoint, amount, script, sequence and
-two-byte index. Variant 0 allows `SIGHASH_ALL` only.
+(header, value pool deltas, and the transparent bundle's effects including PQ inputs and outputs), the
+amounts and scripts of every legacy transparent input, the digest of the coins the PQ inputs spend
+(S.4b, over no coins without PQ inputs), the transparent bundle id, then the input's outpoint,
+amount, script, sequence and two-byte index. Variant 0 allows `SIGHASH_ALL` only.
+
+## PCZT_PQ_INPUT
+
+Send `0x5B` for a V7 transaction that spends PQ coins, after
+`PCZT_TRANSPARENT_OUTPUT` and before `PCZT_PQ_OUTPUT`, with `P2_PCZT_CONTINUE`. A transaction
+without PQ inputs skips it. It carries every PQ input, each a coin of one of this device's Bonsai
+keys:
+
+- input count `CompactSize`, from `1` to `8`
+- per input, 162 bytes:
+  - `prevout_txid [u8; 32]`, `prevout_index u32` little-endian
+  - `sequence u32` little-endian
+  - the spent coin, 42 bytes as in `PCZT_PQ_OUTPUT`
+  - `account u32` and `index u32`, big-endian: the Bonsai key holding the coin
+  - the key's public key, 40 bytes, and its tag, 32 bytes, from `INS_BONSAI_KEY`
+
+Inputs follow the count in the same packet and in later ones, each whole within one packet. The
+device refuses an input with `IncorrectData` unless its tag shows this device set up that public key
+for that account and index, and its coin is format `0`, scheme `1`, and commits to the key's
+single-key script (BLAKE2b-256 personalized by `ZcashIP273Script` over
+`0x28 || public key || OP_CHECKBONSAISIG 0xba`). So every PQ input is
+the device's own coin. PQ inputs are refused under swap.
+
+Every V7 signature covers the legacy input amounts and scripts. S.4b adds the spent PQ coins
+to that same digest. A wrong input value changes the fee and produces signatures the network refuses.
+
+After the review, each PQ input is signed with `PCZT_SIGN_PQ`, and the signature streams out over
+`PCZT_SIGN_PQ_PATH` and `PCZT_SIGN_PQ_NEXT`. See "Signing" in [BONSAI_APDU.md](./BONSAI_APDU.md).
+The session ends once every legacy input is signed and every PQ signature has started.
