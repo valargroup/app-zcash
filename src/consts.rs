@@ -159,6 +159,10 @@ pub const INS_PCZT_SIGN_ORCHARD: u8 = 0x57;
 pub const INS_PCZT_IRONWOOD_ACTION: u8 = 0x58;
 pub const INS_PCZT_SIGN_IRONWOOD: u8 = 0x59;
 pub const INS_PCZT_PQ_OUTPUT: u8 = 0x5A;
+// Bonsai key setup. See docs/BONSAI_APDU.md.
+pub const INS_BONSAI_KEY_SETUP: u8 = 0x60;
+pub const INS_BONSAI_TOP_LEAVES: u8 = 0x61;
+pub const INS_BONSAI_KEY: u8 = 0x62;
 
 // Measurement-only instruction, outside the range the protocol assigns and absent from a released
 // application. See `crate::heap_probe` for why it must stay that way.

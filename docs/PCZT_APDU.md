@@ -568,12 +568,22 @@ is zero. It carries the post-quantum outputs of the transparent bundle (ZIP 248)
 - output count `CompactSize`, at most `14` less the transaction's transparent outputs
 - per output:
   - 42 bytes: `value u64`, `format u8`, `scheme u8`, `commitment [u8; 32]`
-  - `key u8`: `0`, naming no key. Any other value ends the session with `SW_INVALID_TRANSACTION`
+  - `key u8`: `0` for a payment, or `1` for an output that returns to one of this device's Bonsai
+    keys (the wallet's change), followed by that key: `account u32` and `index u32` big-endian, the
+    key's public key (40 bytes) and its tag (32 bytes) from `INS_BONSAI_KEY`
 
 Outputs follow the count in the same packet and in later ones, each whole within one packet. Only
 format `0` with scheme `1` (Bonsai) is accepted. Each output is shown on the review as a Revision 2
 `tu` unified address holding one PQ receiver (typecode `0x04`, data `scheme || commitment`), for the
 app's network. The last output runs the review, or the count itself if zero.
+
+An output that names a key is accepted only if its tag shows this device set up that public key
+for that account and index, and its commitment is the key's single-key script: BLAKE2b-256
+personalized by `ZcashIP273Script` over `0x28 || public key || OP_CHECKBONSAISIG 0xba`. Otherwise
+the session ends with `SW_INVALID_TRANSACTION`. The review shows it with the key's account beside
+its `tu` address, never hidden as change: ZIP 333 lets a signer present an output as change only
+when its key origin has scope 1, and wallets pay PQ change to an external key until internal keys
+are defined.
 
 This version pays PQ outputs but does not spend them. V7 refuses `PCZT_ORCHARD_ACTION` with
 `SW_INVALID_TRANSACTION`. Sending `PCZT_IRONWOOD_ACTION` directly after transparent outputs

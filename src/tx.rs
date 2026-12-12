@@ -124,8 +124,8 @@ pub enum OutputAddressKind {
     /// The Orchard receiver re-encoded alone, because the host sent no receivers. The user cannot
     /// match it to the address they entered, so the review warns before showing it.
     ShieldedReceiverOnly,
-    /// An address of one of the user's own seed accounts, proven by decryption. There is nothing
-    /// to match.
+    /// An address of one of the user's own seed accounts, proven by decryption or, for a PQ
+    /// output, by its Bonsai key's setup tag. There is nothing to match.
     Owned,
     /// An internal address of one of the user's own seed accounts: change, or a note that decrypts
     /// under an internal viewing key. Wallets never show their user an internal address, so the
@@ -140,7 +140,8 @@ pub struct TxOutput {
     pub is_change: bool,
     pub memo: Option<TxOutputMemo>,
     pub pool: TxPool,
-    /// Seed account (ZIP 32) this output pays, proven by decryption; shown instead of an address.
+    /// Seed account (ZIP 32) this output pays, proven by decryption or, for a PQ output, by its
+    /// Bonsai key's setup tag; shown beside the address.
     pub own_account: Option<u32>,
     pub address_kind: OutputAddressKind,
 }
@@ -418,6 +419,8 @@ pub struct TxContext<'a> {
     /// Deliberately outside the scope of [`TxContext::reset`]: a signature cannot be recalled, so
     /// this has to outlive the transaction state a host can reset at will.
     has_released_signature: bool,
+    /// The Bonsai key being set up. Not transaction state, so [`TxContext::reset`] keeps it.
+    pub bonsai: crate::bonsai::Provisioning,
 }
 
 impl<'s> TxContext<'s> {
@@ -449,6 +452,7 @@ impl<'s> TxContext<'s> {
             addr_of_mut!((*ptr).is_vk_display_finished).write(false);
             addr_of_mut!((*ptr).swap_params).write(swap_params);
             addr_of_mut!((*ptr).has_released_signature).write(false);
+            addr_of_mut!((*ptr).bonsai).write(crate::bonsai::Provisioning::new());
         }
     }
 
