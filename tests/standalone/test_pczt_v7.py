@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
@@ -10,15 +11,21 @@ from application_client.pczt import PcztIronwoodBundle, PcztOrchardBundle, PcztP
 from application_client.zcash_bonsai import set_up_key, sign_pq_input
 from application_client.zcash_command_sender import Errors, ZcashCommandSender
 from application_client.zcash_response_unpacker import unpack_get_public_key_response
+from application_client.zcash_utils import ripemd160
 from application_client.zcash_verify_sign import check_orchard_spendauth_signature_validity
 from application_client.zpq_verify import verify
+from ragger.backend import SpeculosBackend
 from ragger.error import ExceptionRAPDU
-from v7_withdrawals import save_signatures, withdrawal
+from v7_withdrawals import legacy_script, save_signatures, withdrawal
 
 from . import test_pczt_ironwood as fixtures
 from .test_bonsai import BONSAI_PUBLIC_KEY_0_0
 from .test_pczt import _mixed_real_and_dummy_orchard_bundle, _transparent_to_orchard_bundle
 from .test_pczt_action_capacity import _heap_probe
+
+
+def vectors():
+    return json.loads(Path(__file__).with_name("v7_digests.json").read_text())
 
 
 @dataclass
@@ -28,27 +35,23 @@ class Payment:
     legacy: PcztTransparentInput | None = None
     spend_pq: bool = False
     pay_pq: int = 0
-    snapshot: str | None = None
 
     def send(self, client, key):
-        inputs = []
-        if self.spend_pq:
-            assert key.public_key == BONSAI_PUBLIC_KEY_0_0
-            commitment = hashlib.blake2b(b"\x28" + key.public_key + b"\xba", digest_size=32, person=b"ZcashIP273Script").digest()
-            inputs.append(
-                PcztPqInput(
-                    bytes([0x77]) * 32, 1, 0xFFFF_FFFF, PcztPqOutput(1_000_000, commitment), 0, 0, key.public_key, key.tag
-                )
-            )
         return client.send_pczt(
             pczt_global=fixtures._v7_global(),
             transparent_inputs=[self.legacy] if self.legacy else [],
             transparent_outputs=[],
             orchard_bundle=self.orchard,
             ironwood_bundle=self.ironwood,
-            pq_inputs=inputs,
+            pq_inputs=[pq_input(key)] if self.spend_pq else [],
             pq_outputs=[replace(fixtures._V7_PQ_OUTPUT, value=self.pay_pq)] if self.pay_pq else [],
         )
+
+
+def pq_input(key):
+    assert key.public_key == BONSAI_PUBLIC_KEY_0_0
+    commitment = hashlib.blake2b(b"\x28" + key.public_key + b"\xba", digest_size=32, person=b"ZcashIP273Script").digest()
+    return PcztPqInput(bytes([0x77]) * 32, 1, 0xFFFF_FFFF, PcztPqOutput(1_000_000, commitment), 0, 0, key.public_key, key.tag)
 
 
 def with_valid_epk(bundle):
@@ -56,87 +59,130 @@ def with_valid_epk(bundle):
     return replace(bundle, actions=[replace(bundle.actions[0], ephemeral_key=fixtures._DUMMY_EPHEMERAL_KEY)])
 
 
-def payments():
+def payment_cases():
     orchard = withdrawal("orchard_to_pq")
-    # Ironwood permits transfers between addresses when the third flag bit is set.
-    ironwood = replace(with_valid_epk(fixtures._valid_ironwood_bundle()), flags=7)
-    private = replace(fixtures._ironwood_bundle_with_external_recipient(), flags=7)
-    memo = replace(fixtures._ironwood_memo_bundle(), flags=7)
-    multiple = replace(private, actions=[ironwood.actions[0], *reversed(private.actions)], value_balance=310_000)
+    # The spent P2PKH coin must pay the emulator key at m/44'/133'/0'/0/0.
+    legacy = replace(
+        fixtures._transparent_input_300k(),
+        script_pubkey=bytes.fromhex("76a91419650e98310b2cc27f00a9d0c4580386553da2e488ac"),
+    )
+    private = withdrawal("private")
     return {
-        "orchard_to_pq": Payment(orchard=orchard, pay_pq=285_000),
-        "orchard_change": Payment(orchard=withdrawal("orchard_change"), pay_pq=275_000),
-        "ironwood_restricted": Payment(ironwood=withdrawal("ironwood_restricted"), pay_pq=275_000),
-        "ironwood_to_pq": Payment(ironwood=ironwood, pay_pq=290_000),
-        "legacy_to_ironwood": Payment(
-            legacy=fixtures._TRANSPARENT_INPUT_100K,
-            ironwood=memo,
-            snapshot="test_pczt_ironwood_display_private_transfer_with_memo",
-        ),
-        "pq_to_ironwood": Payment(spend_pq=True, ironwood=memo, pay_pq=900_000),
-        "orchard_to_ironwood": Payment(orchard=orchard, ironwood=replace(fixtures._ironwood_shield_bundle(), flags=7)),
-        "private": Payment(ironwood=private, snapshot="test_pczt_ironwood_display_private_transfer_with_change"),
-        "padded": Payment(ironwood=multiple, pay_pq=290_000),
-        "mixed": Payment(
-            orchard=orchard, ironwood=private, legacy=fixtures._transparent_input_300k(), spend_pq=True, pay_pq=1_580_000
-        ),
+        "orchard_to_pq": Payment(orchard=orchard),
+        "orchard_change": Payment(orchard=withdrawal("orchard_change")),
+        "ironwood_restricted": Payment(ironwood=withdrawal("ironwood_restricted")),
+        "ironwood_to_pq": Payment(ironwood=withdrawal("ironwood_to_pq")),
+        "legacy_to_ironwood": Payment(legacy=legacy, ironwood=withdrawal("legacy_to_ironwood")),
+        "pq_to_ironwood": Payment(spend_pq=True, ironwood=withdrawal("pq_to_ironwood")),
+        "orchard_to_ironwood": Payment(orchard=orchard, ironwood=withdrawal("orchard_to_ironwood")),
+        "private": Payment(ironwood=private),
+        "padded": Payment(ironwood=withdrawal("padded")),
+        "mixed": Payment(orchard=orchard, ironwood=private, legacy=legacy, spend_pq=True),
     }
 
 
-def sign_shielded(client, payment, vector, name):
+def payments():
+    # Common sends the balance left after the conventional fee to the PQ receiver.
+    expected = vectors()
+    return {name: replace(case, pay_pq=expected[name]["pq_amount"]) for name, case in payment_cases().items()}
+
+
+def check_review(pages, vector):
+    # Nano splits each address across numbered pages and wraps it at word boundaries.
+    def amount(value):
+        return f"{value // 100_000_000}.{value % 100_000_000:08d} ZEC"
+
+    assert [page for page in pages if page.startswith("Fees ")] == [f"Fees {amount(vector['fee'])}"]
+    amounts = [page for page in pages if " amount " in page]
+    assert amounts == [f"Output #{i} amount {amount(o['amount'])}" for i, o in enumerate(vector["review"], 1)]
+    # The title is truncated differently on successive pages. Use the page numbers.
+    addresses = []
+    for page in pages:
+        match = re.fullmatch(r"Output.* \((\d+)/(\d+)\) (.+)", page)
+        if match:
+            if match[1] == "1":
+                addresses.append("")
+            addresses[-1] += match[3].replace(" ", "")
+    assert addresses == [output["address"] for output in vector["review"]]
+    if any(output["address"].startswith("u1") for output in vector["review"]):
+        assert "Output #1 memo Invoice" in pages
+
+
+def capture_review(backend, monkeypatch):
+    pages = []
+    compare = backend.compare_screen_with_text
+
+    def read_page(pattern):
+        events = backend.get_current_screen_content()["events"]
+        page = " ".join(" ".join(event["text"] for event in events).split())
+        if not pages or pages[-1] != page:
+            pages.append(page)
+        return compare(pattern)
+
+    monkeypatch.setattr(backend, "compare_screen_with_text", read_page)
+    return pages
+
+
+def sign_shielded(client, payment, vector, authorizations):
     for pool, bundle, sign in (
         ("ironwood", payment.ironwood, client.pczt_sign_ironwood),
         ("orchard", payment.orchard, client.pczt_sign_orchard),
     ):
         if bundle:
-            signatures = []
+            signatures = [None] * len(bundle.actions)
             for index, action in reversed(list(enumerate(bundle.actions))):
                 # A restricted change action uses the account key even for a zero-value input.
                 if action.spend_value or (action.value and not bundle.flags & 4):
                     signature = sign(action_index=index).data
                     digest = bytes.fromhex(vector[pool][index])
                     assert check_orchard_spendauth_signature_validity(action.rk, signature, digest)
-                    signatures.append(signature)
-            if name in {"orchard_to_pq", "orchard_change", "ironwood_restricted"}:
-                save_signatures(name, reversed(signatures))
+                    signatures[index] = signature.hex()
+            authorizations[pool] = signatures
 
 
-@pytest.mark.parametrize("name", [*payments(), "mixed_pq_first"])
-def test_v7_signatures(backend, scenario_navigator, name, record_property):
+@pytest.mark.parametrize("name", [*payment_cases(), "mixed_pq_first"])
+def test_v7_signatures(backend, scenario_navigator, name, record_property, monkeypatch):
     pq_first = name == "mixed_pq_first"
     name = "mixed" if pq_first else name
     payment = payments()[name]
-    vector = json.loads(Path(__file__).with_name("v7_digests.json").read_text())[name]
+    vector = vectors()[name]
     client = ZcashCommandSender(backend)
     key = set_up_key(client, 0, 0) if payment.spend_pq else None
     if payment.legacy:
         public_key, _, _ = unpack_get_public_key_response(client.get_public_key(path=payment.legacy.signing_path).data)
 
+    nano = isinstance(backend, SpeculosBackend) and not scenario_navigator.device.touchable
+    pages = capture_review(backend, monkeypatch) if nano else None
     with payment.send(client, key):
-        if payment.snapshot:
-            fixtures._review_approve(scenario_navigator, payment.snapshot)
-        else:
-            fixtures._walk_review(scenario_navigator, True)
+        fixtures._walk_review(scenario_navigator, True)
+    if pages is not None:
+        check_review(pages, vector)
 
     if name == "mixed":
         probe = _heap_probe(client)
         if probe:
             record_property("largest_free_block", probe.largest_free_block)
 
+    authorizations = {}
     if not pq_first:
-        sign_shielded(client, payment, vector, name)
+        sign_shielded(client, payment, vector, authorizations)
     if key:
         signature = sign_pq_input(client, key, 0)
+        authorizations["pq"] = signature.hex()
         assert verify(key.public_key, bytes.fromhex(vector["pq"]), signature, b"ZcashT")
     if payment.legacy:
         response = client.pczt_sign_transparent(input_index=0).data
         assert response[-1] == 1
+        compressed = bytes([2 + (public_key[-1] & 1)]) + public_key[1:33]
+        assert payment.legacy.script_pubkey == b"\x76\xa9\x14" + ripemd160(hashlib.sha256(compressed).digest()) + b"\x88\xac"
+        authorizations["legacy"] = legacy_script(response, compressed)
         assert fixtures._ecdsa_signature_is_valid(public_key, response[:-1], bytes.fromhex(vector["legacy"]))
     if pq_first:
-        sign_shielded(client, payment, vector, name)
+        sign_shielded(client, payment, vector, authorizations)
+    save_signatures(name, authorizations)
 
 
-@pytest.mark.parametrize("name", list(payments()))
+@pytest.mark.parametrize("name", list(payment_cases()))
 def test_v7_reject(backend, scenario_navigator, name):
     client = ZcashCommandSender(backend)
     payment = payments()[name]
@@ -247,6 +293,41 @@ def test_v7_orchard_deposit_refused(backend):
     assert error.value.status == Errors.SW_INVALID_TRANSACTION
 
 
+@pytest.mark.parametrize("legacy_count", [22, 23])
+def test_v7_nano_signing_capacity(backend, scenario_navigator, legacy_count, record_property):
+    """The Nano can draw both reviews, but only the smaller payment leaves room to sign."""
+    if scenario_navigator.device.touchable:
+        pytest.skip("Nano heap boundary")
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    payment = payments()["mixed"]
+    pq = pq_input(key)
+    pq_count = 8
+    # Leave 50 additional logical actions per extra PQ spend and one per legacy spend.
+    paid = payment.pay_pq + (legacy_count - 1) * (payment.legacy.value - 5_000) + (pq_count - 1) * (pq.coin.value - 250_000)
+    send = client.send_pczt(
+        fixtures._v7_global(),
+        [replace(payment.legacy, prevout_index=i) for i in range(legacy_count)],
+        [],
+        orchard_bundle=payment.orchard,
+        ironwood_bundle=payment.ironwood,
+        pq_inputs=[replace(pq, prevout_index=i) for i in range(pq_count)],
+        pq_outputs=[replace(fixtures._V7_PQ_OUTPUT, value=paid)],
+    )
+    if legacy_count == 23:
+        fixtures.assert_output_refused_at_review(scenario_navigator, send)
+        return
+    with send:
+        fixtures._walk_review(scenario_navigator, True)
+    probe = _heap_probe(client)
+    if probe:
+        record_property("largest_free_block", probe.largest_free_block)
+    assert len(client.pczt_sign_orchard().data) == 64
+    assert len(client.pczt_sign_ironwood().data) == 64
+    assert client.pczt_sign_transparent(input_index=legacy_count - 1).data[-1] == 1
+    assert len(sign_pq_input(client, key, pq_count - 1)) == 7812
+
+
 @pytest.mark.parametrize(("legacy_count", "pq_count"), [(3, 2), (10, 3), (10, 4)])
 def test_v7_shared_review_capacity(backend, scenario_navigator, legacy_count, pq_count):
     """Exercise a large review, a review over the heap budget and one over the label limit."""
@@ -279,12 +360,13 @@ if __name__ == "__main__":
         if not bundle:
             return None
         fields = asdict(bundle)
-        names = ("cv_net", "nullifier", "rk", "cmx", "ephemeral_key", "enc_ciphertext", "out_ciphertext")
+        names = ("recipient", "value", "cv_net", "nullifier", "rk", "cmx", "ephemeral_key", "enc_ciphertext", "out_ciphertext")
         fields["actions"] = [{k: action[k] for k in names} for action in fields["actions"]]
         return fields
 
     cases = {}
-    for name, payment in {**payments(), "testnet": Payment(orchard=withdrawal("testnet"), pay_pq=285_000)}.items():
+    shielded_only_outputs = {"legacy_to_ironwood", "private", "orchard_to_ironwood"}
+    for name, payment in {**payment_cases(), "testnet": Payment(orchard=withdrawal("testnet"))}.items():
         legacy = payment.legacy
         cases[name] = {
             "transparent_inputs": [
@@ -300,7 +382,7 @@ if __name__ == "__main__":
             else [],
             "transparent_outputs": [],
             "pq_key": BONSAI_PUBLIC_KEY_0_0 if payment.spend_pq else None,
-            "pq_payment": (payment.pay_pq, fixtures._V7_PQ_OUTPUT.commitment) if payment.pay_pq else None,
+            "pq_commitment": None if name in shielded_only_outputs else fixtures._V7_PQ_OUTPUT.commitment,
             "orchard": effects(payment.orchard),
             "ironwood": effects(payment.ironwood),
         }

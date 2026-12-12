@@ -163,7 +163,7 @@ def test_v7_orchard_to_pq_testnet(backend, scenario_navigator: NavigateWithScena
     digest = bytes.fromhex(json.loads(vectors.read_text())["testnet"]["orchard"][0])
     signature = client.pczt_sign_orchard(action_index=0).data
     assert check_orchard_spendauth_signature_validity(bundle.actions[0].rk, signature, digest)
-    save_signatures("testnet", [signature])
+    save_signatures("testnet", {"orchard": [signature.hex()]})
 
 
 def test_sign_orchard_testnet(backend, scenario_navigator: NavigateWithScenario):

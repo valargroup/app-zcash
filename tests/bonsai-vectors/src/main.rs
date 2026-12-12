@@ -151,7 +151,7 @@ fn transparent_bundle(fixture: &Fixture) -> Option<TransparentBundle<SpentOutput
         .map(|output| TxOut::new(Zatoshis::from_u64(output.value).unwrap(), script(&output.script)))
         .collect::<Vec<_>>();
     (!vin.is_empty() || !vout.is_empty())
-        .then(|| TransparentBundle { vin, vout, authorization: SpentOutputs(spent) })
+        .then_some(TransparentBundle { vin, vout, authorization: SpentOutputs(spent) })
 }
 
 /// Value of the PQ output the v7 vector adds to `transparent_only`, which leaves a 500 zatoshi fee.
@@ -196,7 +196,29 @@ const PQ_PREVOUT_TXID: [u8; 32] = [0x77; 32];
 const PQ_COIN_VALUE: u64 = 1_000_000;
 const LEGACY_PREVOUT_TXID: &str = "58854aa4e2e3b82aa2040c0bc3a6dc9b8ac6acb5e15bf0cfeacd09e77249c18a";
 const LEGACY_VALUE: u64 = 81_630_485;
-const PQ_SPEND_FEE: u64 = 10_000;
+
+/// Use Common's NU8 rules for both emulator variants. Mainnet has no activation height yet.
+fn conventional_fee(legacy: bool, pq: bool, legacy_output: bool, pq_output: bool, orchard: usize, ironwood: usize) -> u64 {
+    use zcash_primitives::transaction::{
+        fees::{FeeRule, transparent::InputSize, zip317},
+        pq::{pq_input_size, single_key_script_sig_len},
+    };
+    use zcash_protocol::consensus::{NetworkUpgrade, Parameters, TEST_NETWORK};
+
+    let height = TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
+    let inputs = legacy.then(|| InputSize::STANDARD_P2PKH.for_legacy_spend_at(&TEST_NETWORK, height))
+        .into_iter().chain(pq.then(|| {
+            let scheme = ParameterSet::Bonsai;
+            let len = single_key_script_sig_len(scheme, scheme.public_key_bytes() + 2);
+            InputSize::Known(pq_input_size(len))
+        }));
+    let outputs = legacy_output.then_some(zip317::P2PKH_STANDARD_OUTPUT_SIZE)
+        .into_iter().chain(pq_output.then_some(PqTxOut::SERIALIZED_SIZE));
+    zip317::FeeRule::standard()
+        .fee_required(&TEST_NETWORK, height, inputs, outputs, 0, 0, orchard, ironwood)
+        .unwrap().into_u64()
+}
+
 /// What the change vector returns to the Bonsai key it names.
 const PQ_CHANGE_VALUE: u64 = 400_000;
 
@@ -216,7 +238,7 @@ fn pq_coin(public_key: &str) -> PqTxOut {
 }
 
 /// A v7 transaction under NU8 spending a PQ coin (output 1 of `PQ_PREVOUT_TXID`) and, if `legacy`,
-/// a coin of the testnet key `m/44'/1'/0'/0/2`, paying all but `PQ_SPEND_FEE` to `42` × 20, less
+/// a coin of the testnet key `m/44'/1'/0'/0/2`, paying all but the conventional fee to `42` × 20, less
 /// `PQ_CHANGE_VALUE` returned to the Bonsai key `change`, when given. The PQ input does not name its
 /// key: only its digest does, through the spent coin.
 fn pq_spend(legacy: bool, change: Option<&str>) -> TransactionData<Unsigned> {
@@ -230,10 +252,11 @@ fn pq_spend(legacy: bool, change: Option<&str>) -> TransactionData<Unsigned> {
         .map(|_| TxIn::from_parts(OutPoint::new(bytes(LEGACY_PREVOUT_TXID), 0), (), 0))
         .collect();
     let change = change.map(|public_key| pq_output(public_key, PQ_CHANGE_VALUE));
-    let paid = legacy_value + PQ_COIN_VALUE - PQ_SPEND_FEE - change.as_ref().map_or(0, |_| PQ_CHANGE_VALUE);
+    let fee = conventional_fee(legacy, true, true, change.is_some(), 0, 0);
+    let paid = legacy_value + PQ_COIN_VALUE - fee - change.as_ref().map_or(0, |_| PQ_CHANGE_VALUE);
     let vout = vec![TxOut::new(Zatoshis::from_u64(paid).unwrap(), script(&format!("76a914{}88ac", "42".repeat(20))))];
     let mut fields = V7Fields::default();
-    let fee = i64::try_from(PQ_SPEND_FEE).unwrap();
+    let fee = i64::try_from(fee).unwrap();
     fields.value_deltas.transparent = ZatBalance::from_i64(fee).unwrap();
     fields.value_deltas.fee = ZatBalance::from_i64(-fee).unwrap();
     let pq_input = PqTxIn::from_parts(OutPoint::new(PQ_PREVOUT_TXID, 1), (), 0xffff_ffff);
@@ -294,7 +317,7 @@ fn main() {
         return withdrawal::generate();
     }
     if path == "--prove" {
-        return withdrawal::prove(&env::args().nth(2).expect("withdrawal name"));
+        return withdrawal::prove(&env::args().nth(2).expect("signature directory"));
     }
     if path == "--shielded" {
         shielded::generate();
@@ -320,6 +343,8 @@ fn main() {
         "_NU8_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex(\"{}\")",
         hex::encode(transparent_sighash(&v7_transaction(transparent_only), transparent_only))
     );
+    println!("FEE = {}", conventional_fee(false, true, true, false, 0, 0));
+    println!("MIXED_FEE = {}", conventional_fee(true, true, true, false, 0, 0));
     let spend = pq_spend(false, None);
     println!(
         "_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex(\"{}\")",

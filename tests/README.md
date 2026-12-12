@@ -30,28 +30,37 @@ fields it reads; the run command is in `sighash-vectors/src/main.rs`. `bonsai-ve
 same for v7 transactions that pay or spend PQ coins, with Zakura's Common crates, and prints the
 wallet's Bonsai keys for the Speculos seed.
 
-### Proving V7 withdrawals signed by Speculos
+### Proving V7 payments signed by Speculos
 
 Build the host tool in release mode outside the device workspace as described in
 `bonsai-vectors/src/main.rs`. Its `--withdrawals` mode regenerates
-`tests/v7_withdrawals.json` from the public Speculos seed and a one-note tree.
-After changing fixtures, also regenerate the V7 digests using `--shielded`.
+`tests/v7_withdrawals.json` from the public Speculos seed and synthetic note trees.
+Run `--shielded` on the exported cases to regenerate the transaction IDs,
+signature digests, review addresses and fees. Common applies the standard NU8
+fee rule to the encoded sizes of PQ transparent inputs, legacy inputs and
+outputs, and the number of actions in each pool. For example, a single Bonsai
+input costs 250,000 zatoshis at the standard rate. The device displays the
+actual fee and leaves fee selection to the wallet.
 
-Set `V7_SIGNATURE_DIR` to a fresh, writable directory shared by the two emulator
-runs and the host. With the matching app builds, run the standalone
-`test_pczt_v7.py` signature cases and the Testnet `test_v7_orchard_to_pq_testnet`
-case. From the repository root, run
+Set `V7_SIGNATURE_DIR` to a fresh writable directory shared by both emulator
+runs and the host. Run `test_pczt_v7.py` and `test_bonsai.py` with the Mainnet
+app, then `test_pczt_testnet.py` and `test_bonsai_signing_testnet.py` with
+the Testnet app. Use the test environment and run from the repository root.
 
 ```sh
 bash tests/bonsai-vectors/verify-withdrawals.sh "$ZAKURA_CLONE" "$VECTOR_BINARY" "$V7_SIGNATURE_DIR"
 ```
 
-The clone must contain the revision pinned in the script. The host rebuilds the
-same PCZTs, checks the signatures in action order, creates and verifies Halo 2
-proofs, and adds binding signatures. An isolated copy of Zakura runs its NU8
-block transaction verifier on the encoded transactions and checks the fee.
-The test uses synthetic anchors. It does not look up chain state, submit to
-a mempool, or access a physical wallet.
+The clone must contain the revision pinned in the script. The host rebuilds
+the PCZTs, checks action signatures, creates and verifies Halo 2 proofs and
+adds binding signatures. Common signs dummy spends with its own dummy keys.
+The final transaction ID must match the unsigned effects. An isolated copy of
+Zakura verifies the serialized transactions with the supplied previous coins,
+checks the fee and runs the mempool fee and PQ input standardness checks.
+For PQ spends it also checks that paying 10,000 zatoshis would fail fee policy.
+
+These checks use synthetic anchors and previous coins. They do not access live
+chain state, submit transactions to a mempool or access a physical wallet.
 
 `test_usb_reply.py` pauses emulator ticker events to verify immediate USB HID
 replies and sends overlapping commands during review to check that approval and

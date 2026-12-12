@@ -1,111 +1,209 @@
 {
   "ironwood_restricted": {
+    "fee": 20000,
     "ironwood": [
-      "f146a46070265bd8e43e1fde6a321d61e5e999234322436f5d15f3902ee619c8",
-      "e5d042a62cc93773678c4c055537c910499bd168005ec23fb54326e15900e139"
+      "3a879abd2599c57c0344ff6edaec729228d4ef1713f28e97896481943679f6ed",
+      "9ec878387afccd16591b77240b5353acfaaa37ecbfc819869772ffdeb49e44dc"
     ],
     "legacy": null,
     "orchard": null,
     "pq": null,
-    "txid": "c7a9665a47d63724d53c8f79c0dd11419fa8edccb561c6467214b3db870bac4e"
+    "pq_amount": 270000,
+    "review": [
+      {
+        "address": "tu1yweadkt6xp0s309relwhm44njehv35xdy64edhdmt9kwezxzyl3ecd6xnr3tapsgwqfv8u3j4dserc6h8ctuvh58",
+        "amount": 270000
+      }
+    ],
+    "txid": "38eb8618663cd0a6a66c8048e30407865c8cb15959056fce1c6b32cda3f157fa"
   },
   "ironwood_to_pq": {
+    "fee": 15000,
     "ironwood": [
-      "4322660ed01edccfb05e95a9c4eb0c8b7e122f477a4759fc7b03038c2cc61128"
+      "946ee9392a8359406b89974342fcd433a4d8fb096b3c9aaf983b6216d7b4d37f"
     ],
     "legacy": null,
     "orchard": null,
     "pq": null,
-    "txid": "944c4ae8c0eb0f629897f592f4eee87cc4f1e6ddc8dcfd3e4dca045cceb27d35"
+    "pq_amount": 285000,
+    "review": [
+      {
+        "address": "tu1yweadkt6xp0s309relwhm44njehv35xdy64edhdmt9kwezxzyl3ecd6xnr3tapsgwqfv8u3j4dserc6h8ctuvh58",
+        "amount": 285000
+      }
+    ],
+    "txid": "c831bd28de0428bf5e3ed3c1cf3b880a2322484b0cbfc5ad0f4c5019509987a9"
   },
   "legacy_to_ironwood": {
+    "fee": 10000,
     "ironwood": [
-      "301d53bc5bd60ad13208c93510555b1e3a58d0087ec8234e3a9e7dc81701c746"
+      "93d6de287cd7ec0db0126658f92635cead49f128d488d912abc74abe265963c6"
     ],
-    "legacy": "62e548825689a22a2e10cd9572d75907813751c093d1aacf478a7e31172e1399",
+    "legacy": "1959c5798c8517d912896308c465cb2c622422ded1ec08e24ead6181665e1384",
     "orchard": null,
     "pq": null,
-    "txid": "8de4a1a289cffed841a44779fa4f60d56662fda66211fb7fc3f7c14a5767ab3e"
+    "pq_amount": 0,
+    "review": [
+      {
+        "address": "u1n4d94z4l9zs0kxhhytwyktg3rsmr9u0eagt3kn78j9m3lmnuzswuwn63az5jzfwqmvrfn0g8s3rvvg0wr0pklnkejm6d69hv8u5g6w9e",
+        "amount": 290000
+      }
+    ],
+    "txid": "8f2da7248ab80a6d1d8f6470962561732ec256d2be624b68612916d1951cff44"
   },
   "mixed": {
+    "fee": 265000,
     "ironwood": [
-      "4ec32802e96c1bbadbf7fd0d40468404e83fdb2afef339131479f705e33ec36c",
-      "94bb58f45c5e872f5112979e2cfedd1e4f3016b5fd752cf2956864b31fc21d33"
+      "0d2d78fc4372b31cc34819159993fddb9e2fd18219378bfcba9f9351e5042ba8"
     ],
-    "legacy": "6fa897975c6b369ff962b29114b61c04b08a0cd3a51911f420fa8e4386dbd4ba",
+    "legacy": "db10355d1a1a766d73c5fbcb5781f8269ca5c8d3532aede50694e2c0bf692914",
     "orchard": [
-      "ae3317e346f63672641bb0fc3b7a8a08f15b9aaf29228fa06a2284a254a0b139"
+      "a3d4173516caf0a6beed6e6984da7b6787e9faf0fb6a3af5b3efbf6f634cf6fd"
     ],
-    "pq": "cf69d076169a742e80036fce1eebb06a1245a21ac059e29f2387428ad0caf156",
-    "txid": "ff81716567eb4ad341003c025be4a6b6707730f6e834402224ce50bd7155a2bf"
+    "pq": "8077dce1d6f59acb7a7750de4e953e80127081b6ff9c82d971d6192915bd0d62",
+    "pq_amount": 1345000,
+    "review": [
+      {
+        "address": "u1n4d94z4l9zs0kxhhytwyktg3rsmr9u0eagt3kn78j9m3lmnuzswuwn63az5jzfwqmvrfn0g8s3rvvg0wr0pklnkejm6d69hv8u5g6w9e",
+        "amount": 290000
+      },
+      {
+        "address": "tu1yweadkt6xp0s309relwhm44njehv35xdy64edhdmt9kwezxzyl3ecd6xnr3tapsgwqfv8u3j4dserc6h8ctuvh58",
+        "amount": 1345000
+      }
+    ],
+    "txid": "9c3e11942676cef03e222ec76af0c5dcee072edd4d80f79a5816265cf066d6e0"
   },
   "orchard_change": {
+    "fee": 20000,
     "ironwood": null,
     "legacy": null,
     "orchard": [
-      "550ed9b66b370b74e2895de030bad3c771f555ca66435db8a9de9406a675953e",
-      "eb499189dc3fa4b20c4d80237c6d03869e511929b6d1f168329e7fc847e135a2"
+      "a790e0004a7687e3fee3fa527f3f7219671b1d156319c180cc3c7ee199f70e90",
+      "b2bc0e5391f930d6d5fe96d1411a354b7bf9dc61b86e0dd1878d976506608057"
     ],
     "pq": null,
-    "txid": "ec5ca37f5a8c21c065d90fc330141566182b19c9c86773eba2b2230605b31bfd"
+    "pq_amount": 270000,
+    "review": [
+      {
+        "address": "tu1yweadkt6xp0s309relwhm44njehv35xdy64edhdmt9kwezxzyl3ecd6xnr3tapsgwqfv8u3j4dserc6h8ctuvh58",
+        "amount": 270000
+      }
+    ],
+    "txid": "e8cc9d8668eb472a6cae26d8d6c2f6343432c31c9bf5205b6af2a818f35ef113"
   },
   "orchard_to_ironwood": {
+    "fee": 10000,
     "ironwood": [
-      "585c179d390112b813785ca62933bfec525a7420268b39141fe8780df1172686"
+      "23488453ef7a33036427596a6ac60d2d2b7bd918c76e652ad6f293681ed6947f"
     ],
     "legacy": null,
     "orchard": [
-      "f9f4391386970325bbc77527c52118fed4845f79e1f43d955dbd72b3f611e018"
+      "817b3bfef76a2aa204ad99da75f6773f708d1104ec366da58c744653026d1b96"
     ],
     "pq": null,
-    "txid": "4b79759f161f0c789b9f19cf81c69954aece324946286208c665d8df75ac0a32"
+    "pq_amount": 0,
+    "review": [
+      {
+        "address": "u1n4d94z4l9zs0kxhhytwyktg3rsmr9u0eagt3kn78j9m3lmnuzswuwn63az5jzfwqmvrfn0g8s3rvvg0wr0pklnkejm6d69hv8u5g6w9e",
+        "amount": 290000
+      }
+    ],
+    "txid": "c6503d67dc88a6dbce582035708be94d19cd4325e03385a1ab69e4ddfe5768e5"
   },
   "orchard_to_pq": {
+    "fee": 15000,
     "ironwood": null,
     "legacy": null,
     "orchard": [
       "f911d9badf3cf8aa7ee3fdbb3f7c46cd34adeb9d662202a2dbcffd87c9cdd077"
     ],
     "pq": null,
+    "pq_amount": 285000,
+    "review": [
+      {
+        "address": "tu1yweadkt6xp0s309relwhm44njehv35xdy64edhdmt9kwezxzyl3ecd6xnr3tapsgwqfv8u3j4dserc6h8ctuvh58",
+        "amount": 285000
+      }
+    ],
     "txid": "7474bfef3e778855757469293ab8fb46dcb9944dcf575d8e19abbcfee66927bf"
   },
   "padded": {
+    "fee": 25000,
     "ironwood": [
-      "a4dc68115f26c996a82192d63e41bf61f74e057d5c9ebb4706590add07a8d453",
-      "00e9727de7d1ad5a26139f748e6ab649c125006fd940e52ba8bccf8d7d528d23",
-      "1a9db11630634331d4c56dbd000d5d1fef528015fbb29f4a75608848528922e3"
+      "6667d90bc1ea9b583130fe30107cbc1a0a6de8c6cdb728543d8239c51ec9c3ee",
+      "7a43d6e714262c57a7b781f26f3a535960b197eb6a907d11fd90a1b574367d0d",
+      "88cf116278b33d5fd32f2bd1839163978af79abd4f87bc8565b709693714ae96"
     ],
     "legacy": null,
     "orchard": null,
     "pq": null,
-    "txid": "bcb046332648afe25f0970fcf921eb84595eac7666dc77fdda4d9de6f52bb325"
+    "pq_amount": 485000,
+    "review": [
+      {
+        "address": "u1n4d94z4l9zs0kxhhytwyktg3rsmr9u0eagt3kn78j9m3lmnuzswuwn63az5jzfwqmvrfn0g8s3rvvg0wr0pklnkejm6d69hv8u5g6w9e",
+        "amount": 90000
+      },
+      {
+        "address": "tu1yweadkt6xp0s309relwhm44njehv35xdy64edhdmt9kwezxzyl3ecd6xnr3tapsgwqfv8u3j4dserc6h8ctuvh58",
+        "amount": 485000
+      }
+    ],
+    "txid": "7c870c501a40eca19931874a751776e84b731429b0423a41994d1a4b7f00920c"
   },
   "pq_to_ironwood": {
+    "fee": 255000,
     "ironwood": [
-      "c2bb2194fdedd1befa1ea097dc61833e3183ea096f0ac78363470708839ad856"
+      "233c2226abca3776fa022063e44739b37ea7084f4929ca0963f01acae11f6a22"
     ],
     "legacy": null,
     "orchard": null,
-    "pq": "46f3295f5ded33a1413c02160f3c9ec8ecf8d3575e917b1fc1f5267829eeb1cf",
-    "txid": "6120d23831b20634afa7236f3df2247ea17b09d08ac2253cf7600346abc85d30"
+    "pq": "22c45066cd5d4b6403205d32f421e49a72757df71abb82f55ea6f7e27f3e5083",
+    "pq_amount": 655000,
+    "review": [
+      {
+        "address": "u1n4d94z4l9zs0kxhhytwyktg3rsmr9u0eagt3kn78j9m3lmnuzswuwn63az5jzfwqmvrfn0g8s3rvvg0wr0pklnkejm6d69hv8u5g6w9e",
+        "amount": 90000
+      },
+      {
+        "address": "tu1yweadkt6xp0s309relwhm44njehv35xdy64edhdmt9kwezxzyl3ecd6xnr3tapsgwqfv8u3j4dserc6h8ctuvh58",
+        "amount": 655000
+      }
+    ],
+    "txid": "bae2faf0d56b86ac8dd0cf6ced219e50b11fbfe0c44ad69f7461d9d7c27f58fa"
   },
   "private": {
+    "fee": 10000,
     "ironwood": [
-      "f0c2d3bebe15f8a4e5699102715c40622a0f1c270629eeda565c65613f4bd74d",
-      "bb9e427b60bc0c2343648bb2911b57b5672dcaf32da3174525f67e42f86174ed"
+      "447c0d9d850a3f845f351dcde9e2947f24453745610e359b23be9466b9bfcd9d"
     ],
     "legacy": null,
     "orchard": null,
     "pq": null,
-    "txid": "49f77d96792aaf9b09efcac486297803971ee7ba0bcc806838244a723bb8ff98"
+    "pq_amount": 0,
+    "review": [
+      {
+        "address": "u1n4d94z4l9zs0kxhhytwyktg3rsmr9u0eagt3kn78j9m3lmnuzswuwn63az5jzfwqmvrfn0g8s3rvvg0wr0pklnkejm6d69hv8u5g6w9e",
+        "amount": 290000
+      }
+    ],
+    "txid": "316f6c666605ef163cbbe55eda16c824ea67651949f7cf4d96551b5c1ccafd65"
   },
   "testnet": {
+    "fee": 15000,
     "ironwood": null,
     "legacy": null,
     "orchard": [
       "74a8b9ae87a69fc0622434dafab18b2ff88fee7c88922c65842dc748480661c6"
     ],
     "pq": null,
+    "pq_amount": 285000,
+    "review": [
+      {
+        "address": "tutest1t608s4t9qzr0a06wdfgs0z98fn6d25xts7m43dw0dur6h8npwtxjgttq5kaz9rjhsmw5mm39v5x3mtvqpu703tfx",
+        "amount": 285000
+      }
+    ],
     "txid": "1df0182d2f03afce8fa55639270f296d972fd0e5cb4168f7fb5425c3c0cc0451"
   }
 }
