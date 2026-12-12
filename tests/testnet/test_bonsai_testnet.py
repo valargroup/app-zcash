@@ -11,9 +11,15 @@ from ragger.error import ExceptionRAPDU
 from ragger.navigator import NavigateWithScenario
 
 from .helpers import p2pkh_script, review_approve
-from .testnet_vectors import BONSAI_PUBLIC_KEY_0_0, BONSAI_PUBLIC_KEY_0_1, BONSAI_PUBLIC_KEY_1_0
+from .testnet_vectors import (
+    BONSAI_PUBLIC_KEY_0_0,
+    BONSAI_PUBLIC_KEY_0_1,
+    BONSAI_PUBLIC_KEY_0_2147483646,
+    BONSAI_PUBLIC_KEY_0_2147483647,
+    BONSAI_PUBLIC_KEY_1_0,
+)
 
-FIRST_REFUSED_INDEX = 0x7FFF_FFFF
+FIRST_REFUSED_INDEX = 0x8000_0000
 V7_GLOBAL = PcztGlobal(tx_version=7, version_group_id=0x8787A320, consensus_branch_id=0x42E13092, coin_type=1)
 LEGACY_VALUE = 81_630_485
 CHANGE_VALUE = 400_000
@@ -67,6 +73,14 @@ def test_bonsai_keys_match_wallet(backend):
     assert set_up_key(client, 1, 0).public_key == BONSAI_PUBLIC_KEY_1_0
 
 
+@pytest.mark.parametrize(
+    "index, expected_key",
+    [(0x7FFF_FFFE, BONSAI_PUBLIC_KEY_0_2147483646), (0x7FFF_FFFF, BONSAI_PUBLIC_KEY_0_2147483647)],
+)
+def test_bonsai_last_two_indices_match_wallet(backend, index, expected_key):
+    assert set_up_key(ZcashCommandSender(backend), 0, index).public_key == expected_key
+
+
 def test_bonsai_commands_out_of_order(backend):
     client = ZcashCommandSender(backend)
 
@@ -88,7 +102,7 @@ def test_bonsai_commands_out_of_order(backend):
     assert e.value.status == Errors.SW_BAD_STATE
 
 
-@pytest.mark.parametrize("account, index", [(0, FIRST_REFUSED_INDEX), (0x8000_0000, 0)])
+@pytest.mark.parametrize("account, index", [(0, FIRST_REFUSED_INDEX), (0, 0xFFFF_FFFF), (0x8000_0000, 0)])
 def test_bonsai_key_out_of_range(backend, account, index):
     with pytest.raises(ExceptionRAPDU) as e:
         ZcashCommandSender(backend).bonsai_key_setup(account, index)
