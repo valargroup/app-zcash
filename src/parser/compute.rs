@@ -412,17 +412,25 @@ fn empty_digest(personalization: &[u8; 16]) -> Result<[u8; 32], ParserError> {
 /// ZIP 248 bundle identifiers as they are encoded: a compactSize bundle type, then a compactSize
 /// variant. Both are below 253, so each is one byte.
 const V7_BUNDLE_TRANSPARENT: [u8; 2] = [0, 0];
+pub(crate) const V7_BUNDLE_ORCHARD: [u8; 2] = [3, 0];
+pub(crate) const V7_BUNDLE_IRONWOOD: [u8; 2] = [4, 0];
 const V7_BUNDLE_FEE: [u8; 2] = [5, 0];
 const V7_SIGHASH_VARIANT_0: u8 = 0;
 
-/// Fixes `tx_info.v7_txid`, the ZIP 248 transaction id of a v7 transaction whose only bundle is
-/// the transparent one. `pq_effects_digest` covers its PQ inputs and outputs, and the lock time is
-/// committed only when the bundle spends something, as ZIP 248 requires.
+/// A present bundle can have a zero balance. In that case only its effects are committed.
+pub struct V7Bundles {
+    pub transparent: Option<i64>,
+    pub has_inputs: bool,
+    pub orchard: Option<i64>,
+    pub ironwood: Option<i64>,
+    pub fee: u64,
+}
+
+/// ZIP 248 commits to the ordered delta map separately from the ordered effects map.
 pub fn compute_v7_txid(
     tx_info: &mut TxInfo,
     pq_effects_digest: &[u8; 32],
-    has_inputs: bool,
-    fee: u64,
+    bundles: V7Bundles,
 ) -> Result<(), ParserError> {
     let branch_id = tx_info
         .branch_id
@@ -437,17 +445,21 @@ pub fn compute_v7_txid(
     ok!(hasher.update(&tx_info.expiry_height.to_le_bytes()));
     ok!(hasher.finalize(&mut header_digest));
 
-    // With no shielded bundles, the transparent pool funds exactly the fee.
-    let fee = i64::try_from(fee).map_err(|_| ParserError::from_str("v7 fee out of range"))?;
+    let fee =
+        i64::try_from(bundles.fee).map_err(|_| ParserError::from_str("v7 fee out of range"))?;
     let mut deltas_digest = [0u8; 32];
     let mut hasher = Blake2b_256::default();
     ok!(hasher.init_with_perso(ZCASH_VALUE_POOL_DELTAS_HASH_PERSONALIZATION));
-    // Zero deltas have no entry.
-    if fee != 0 {
-        ok!(hasher.update(&V7_BUNDLE_TRANSPARENT));
-        ok!(hasher.update(&fee.to_le_bytes()));
-        ok!(hasher.update(&V7_BUNDLE_FEE));
-        ok!(hasher.update(&(-fee).to_le_bytes()));
+    for (id, delta) in [
+        (V7_BUNDLE_TRANSPARENT, bundles.transparent),
+        (V7_BUNDLE_ORCHARD, bundles.orchard),
+        (V7_BUNDLE_IRONWOOD, bundles.ironwood),
+        (V7_BUNDLE_FEE, Some(-fee)),
+    ] {
+        if let Some(value) = delta.filter(|value| *value != 0) {
+            ok!(hasher.update(&id));
+            ok!(hasher.update(&value.to_le_bytes()));
+        }
     }
     ok!(hasher.finalize(&mut deltas_digest));
 
@@ -458,7 +470,7 @@ pub fn compute_v7_txid(
     ok!(hasher.update(&tx_info.sequence_hash));
     ok!(hasher.update(&tx_info.outputs_hash));
     ok!(hasher.update(pq_effects_digest));
-    if has_inputs {
+    if bundles.has_inputs {
         ok!(hasher.update(&tx_info.locktime.to_le_bytes()));
     }
     ok!(hasher.finalize(&mut transparent_digest));
@@ -466,8 +478,18 @@ pub fn compute_v7_txid(
     let mut effects_digest = [0u8; 32];
     let mut hasher = Blake2b_256::default();
     ok!(hasher.init_with_perso(ZCASH_EFFECTS_BUNDLES_HASH_PERSONALIZATION));
-    ok!(hasher.update(&V7_BUNDLE_TRANSPARENT));
-    ok!(hasher.update(&transparent_digest));
+    if bundles.transparent.is_some() {
+        ok!(hasher.update(&V7_BUNDLE_TRANSPARENT));
+        ok!(hasher.update(&transparent_digest));
+    }
+    if bundles.orchard.is_some() {
+        ok!(hasher.update(&V7_BUNDLE_ORCHARD));
+        ok!(hasher.update(&tx_info.orchard_digest));
+    }
+    if bundles.ironwood.is_some() {
+        ok!(hasher.update(&V7_BUNDLE_IRONWOOD));
+        ok!(hasher.update(&tx_info.ironwood_digest));
+    }
     ok!(hasher.finalize(&mut effects_digest));
 
     let mut personalization = [0u8; 16];
@@ -484,12 +506,12 @@ pub fn compute_v7_txid(
     Ok(())
 }
 
-/// Starts both ZIP 248 variant 0 digests with the txid, legacy amounts and scripts,
-/// spent PQ coins (S.4b) and the transparent bundle id.
+/// Every variant 0 signature commits to all spent transparent coins and its own bundle ID.
 fn write_v7_signature_prefix(
     hasher: &mut Blake2b_256,
     tx_info: &TxInfo,
     pq_spent_outputs_digest: &[u8; 32],
+    bundle: [u8; 2],
 ) -> Result<(), ParserError> {
     ok!(hasher.init_with_perso(ZCASH_SIGHASH_V7_PERSONALIZATION));
     ok!(hasher.update(&[V7_SIGHASH_VARIANT_0]));
@@ -497,7 +519,23 @@ fn write_v7_signature_prefix(
     ok!(hasher.update(&tx_info.amounts_hash));
     ok!(hasher.update(&tx_info.scripts_hash));
     ok!(hasher.update(pq_spent_outputs_digest));
-    ok!(hasher.update(&V7_BUNDLE_TRANSPARENT));
+    ok!(hasher.update(&bundle));
+    Ok(())
+}
+
+/// ZIP 248 numbers actions within each pool, including dummy actions in the numbering.
+pub fn compute_v7_shielded_signature_digest(
+    tx_info: &mut TxInfo,
+    pq_spent_outputs_digest: &[u8; 32],
+    bundle: [u8; 2],
+    action_index: usize,
+) -> Result<(), ParserError> {
+    let index = u16::try_from(action_index)
+        .map_err(|_| ParserError::from_str("v7 action index out of range"))?;
+    let mut hasher = Blake2b_256::default();
+    write_v7_signature_prefix(&mut hasher, tx_info, pq_spent_outputs_digest, bundle)?;
+    ok!(hasher.update(&index.to_le_bytes()));
+    ok!(hasher.finalize(&mut tx_info.signature_digest));
     Ok(())
 }
 
@@ -517,7 +555,12 @@ pub fn compute_v7_transparent_signature_digest(
     tx_info.sighash_type = SIGHASH_ALL;
 
     let mut hasher = Blake2b_256::default();
-    write_v7_signature_prefix(&mut hasher, tx_info, pq_spent_outputs_digest)?;
+    write_v7_signature_prefix(
+        &mut hasher,
+        tx_info,
+        pq_spent_outputs_digest,
+        V7_BUNDLE_TRANSPARENT,
+    )?;
     ok!(hasher.update(prevout));
     ok!(hasher.update(amount));
     write_transparent_script(hasher.as_writer(), script_pubkey)?;
@@ -545,7 +588,12 @@ pub fn compute_v7_pq_signature_digest(
         .map_err(|_| ParserError::from_str("v7 PQ input index out of range"))?;
     let mut digest = [0u8; 32];
     let mut hasher = Blake2b_256::default();
-    write_v7_signature_prefix(&mut hasher, tx_info, pq_spent_outputs_digest)?;
+    write_v7_signature_prefix(
+        &mut hasher,
+        tx_info,
+        pq_spent_outputs_digest,
+        V7_BUNDLE_TRANSPARENT,
+    )?;
     ok!(hasher.update(ZCASH_PQ_SIGNATURE_CONTEXT_TAG));
     ok!(hasher.update(prevout));
     ok!(hasher.update(coin));
