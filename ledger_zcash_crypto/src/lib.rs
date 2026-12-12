@@ -62,6 +62,8 @@ const ORCHARD_PSI_DOMAIN_SEPARATOR: u8 = 0x09;
 pub(crate) const NOTE_VERSION_IRONWOOD: u8 = 0x03;
 const ORCHARD_QR_RCM_DOMAIN_SEPARATOR: u8 = 0x0B;
 const PRF_EXPAND_BYTES: usize = 64;
+// ZIP 32 registered child key derivation.
+const ZIP32_REGISTERED_CHILD_DOMAIN_SEPARATOR: u8 = 0xAC;
 
 pub fn _debug_print(str: &str) {
     debug!("{}", str);
@@ -427,6 +429,22 @@ pub fn prf_expand_orchard_rivk_internal(
         rivk,
         ORCHARD_RIVK_INTERNAL_DOMAIN_SEPARATOR,
         &[&ak[..], &nk[..]],
+    )
+}
+
+/// ZIP 32's full-width child cryptovalue of the registered key `(sk, chain_code)` at hardened
+/// child `index` (with the hardened bit set) and `tag`: `PrfExpand::REGISTERED_ZIP32_CHILD`
+/// keyed by the chain code, with lead byte 1.
+pub fn zip32_registered_cryptovalue(
+    sk: &[u8; 32],
+    chain_code: &[u8; 32],
+    index: u32,
+    tag: &[u8],
+) -> Result<Zeroizing<[u8; PRF_EXPAND_BYTES]>, Error> {
+    prf_expand_with_domain_separator_and_inputs(
+        chain_code,
+        ZIP32_REGISTERED_CHILD_DOMAIN_SEPARATOR,
+        &[&sk[..], &index.to_le_bytes(), &[1], tag],
     )
 }
 

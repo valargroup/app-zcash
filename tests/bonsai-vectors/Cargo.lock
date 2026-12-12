@@ -48,7 +48,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0271a2fe2a6f05231419e878b5f50152a5a6dbcc60c18855d924892ecc85a33a"
 dependencies = [
  "bs58",
- "hmac",
+ "hmac 0.13.0",
  "ripemd 0.2.0",
  "secp256k1",
  "sha2 0.11.3",
@@ -439,6 +439,15 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hmac"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
+dependencies = [
+ "digest 0.10.7",
+]
+
+[[package]]
+name = "hmac"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
@@ -495,13 +504,20 @@ name = "ledger-bonsai-vectors"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "pbkdf2",
+ "secrecy",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "zakura-orchard",
+ "zakura-pq-keys",
  "zakura-primitives",
- "zakura-protocol",
+ "zakura-protocol 7.0.0-alpha.5",
+ "zakura-protocol 7.0.0-alpha.8",
  "zakura-sapling-crypto",
  "zakura-transparent",
+ "zip32 0.2.1",
+ "zpq-blake2-160",
 ]
 
 [[package]]
@@ -577,6 +593,16 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "pbkdf2"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8ed6a7761f76e3b9f92dfb0a60a6a6477c61024b775147ff0973a02653abaf2"
+dependencies = [
+ "digest 0.10.7",
+ "hmac 0.12.1",
+]
 
 [[package]]
 name = "pin-project-lite"
@@ -766,6 +792,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b2992d4a3cd244539a7d5d0966aadbe5ca7fb868a5d7e38c29499b9e709bbd"
 dependencies = [
  "cc",
+]
+
+[[package]]
+name = "secrecy"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9bd1c54ea06cfd2f6b63219704de0b9b4f72dcc2b8fdef820be6cd799780e91e"
+dependencies = [
+ "zeroize",
 ]
 
 [[package]]
@@ -1035,7 +1070,7 @@ dependencies = [
  "blake2b_simd",
  "bs58",
  "corez",
- "zakura-protocol",
+ "zakura-protocol 7.0.0-alpha.8",
 ]
 
 [[package]]
@@ -1171,7 +1206,7 @@ dependencies = [
  "zakura-sensei",
  "zcash_spec",
  "zeroize",
- "zip32",
+ "zip32 0.2.1",
 ]
 
 [[package]]
@@ -1206,6 +1241,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "zakura-pq-keys"
+version = "0.0.1"
+source = "git+https://github.com/zakura-core/wallet-libraries.git?rev=4991bd169cfa0fab58c85446ba7d3916e85bfd3e#4991bd169cfa0fab58c85446ba7d3916e85bfd3e"
+dependencies = [
+ "secrecy",
+ "zakura-protocol 7.0.0-alpha.5",
+ "zeroize",
+ "zip32 0.2.1",
+ "zip32 0.3.0",
+ "zpq-blake2-160",
+]
+
+[[package]]
 name = "zakura-primitives"
 version = "7.0.0-alpha.8"
 source = "git+https://github.com/zakura-core/common.git?rev=e467f7a9bd6fbc33a8b0cd2df66174dc6d6779e9#e467f7a9bd6fbc33a8b0cd2df66174dc6d6779e9"
@@ -1222,11 +1270,21 @@ dependencies = [
  "zakura-jubjub",
  "zakura-note-encryption",
  "zakura-orchard",
- "zakura-protocol",
+ "zakura-protocol 7.0.0-alpha.8",
  "zakura-redjubjub",
  "zakura-sapling-crypto",
  "zakura-transparent",
  "zakura-zcash-script",
+]
+
+[[package]]
+name = "zakura-protocol"
+version = "7.0.0-alpha.5"
+source = "git+https://github.com/zakura-core/common.git?rev=6fb8499be01c1601ec0ee409ba34141fb7b6e01a#6fb8499be01c1601ec0ee409ba34141fb7b6e01a"
+dependencies = [
+ "corez",
+ "hex",
+ "nonempty",
 ]
 
 [[package]]
@@ -1366,10 +1424,10 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
  "zakura-address",
- "zakura-protocol",
+ "zakura-protocol 7.0.0-alpha.8",
  "zakura-zcash-script",
  "zcash_spec",
- "zip32",
+ "zip32 0.2.1",
  "zpq-blake2-160",
 ]
 
@@ -1442,6 +1500,20 @@ dependencies = [
  "memuse",
  "subtle",
  "zcash_spec",
+]
+
+[[package]]
+name = "zip32"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "601ab4bc5f8312fa39f5411e07eb66b538687064c6e936b34eaa78f1e99ebe4d"
+dependencies = [
+ "bech32",
+ "blake2b_simd",
+ "memuse",
+ "subtle",
+ "zcash_spec",
+ "zeroize",
 ]
 
 [[package]]
