@@ -252,7 +252,7 @@ action is accepted:
 
 - `rk` is recomputed from the signing key selected by `zip32_derivation` and the
   disclosed `alpha`.
-- A real spend's `alpha` must be non-zero: a zero `alpha` would publish the account's
+- Every device-signed action needs a nonzero `alpha`. Zero would publish the account's
   own `ak` as `rk`.
 - `cv_net` must match `ValueCommitment(spend_value - value, rcv)`.
 - `spend_recipient` must derive from the signing Orchard FVK's external or
@@ -263,20 +263,18 @@ action is accepted:
   the decrypted value and raw Orchard receiver must match `value` and
   `recipient`. One that does not is rejected, at the review (see "Refused
   shielded outputs").
-- A zero-valued output is settled by its commitment alone, before any
-  decryption: the app recomputes the Orchard note commitment from `recipient`,
-  `value == 0`, the action nullifier used as `rho`, and output `rseed`, accepts
-  the output as a dummy when it equals `cmx`, and rejects it otherwise, at the
-  review. A zero-valued output is never decrypted, so it is never shown, even
-  when it pays a third party with a memo, nor counted as change.
+- For a zero-valued output the app recomputes the note commitment from
+  `recipient`, zero, the action nullifier used as `rho`, and output `rseed`.
+  The commitment must match `cmx`. The app never decrypts, displays or counts
+  this output as change. The V7 receiver check below also applies to it.
 - The trailer's `value_sum` must equal the spends minus the outputs. Under a
   consensus branch at or after NU6.3, in V5, V6 and V7, it must also be
   nonnegative: ZIP 258 lets no value enter the Orchard pool.
 
 For V7, a nonzero Orchard output must decrypt as internal change and return
 to that action's spent receiver. External shielded payments go to Ironwood
-([ZIP 326](https://zips.z.cash/zip-0326)). A zero-value spend is padding.
-It occupies its position in the action list and requires no device signature.
+([ZIP 326](https://zips.z.cash/zip-0326)). A zero-value input paired with
+Orchard change needs a device signature. Pure padding uses a host signature.
 
 ### Refused shielded outputs
 
@@ -543,10 +541,9 @@ validation. Rho, randomness, nullifier and commitment checks still run per actio
 
 The normalized spend authorizing scalar is retained only during validation,
 bound to the complete cached account path. The path is checked even on a cache
-hit and each real action verifies its own randomized key. A leading dummy action
-prepares the viewing-key cache without materializing the scalar: the first action
-that spends derives it, and the real actions after that reuse it instead of
-repeating the normalization. A bundle that spends nothing never derives one.
+hit and every action the device signs verifies its own randomized key. The
+first spend that needs the scalar derives it. In V7 this can be the zero-value
+input of a restricted change action, even before the first nonzero spend.
 The retained scalar uses wipe-on-drop storage and redacted debug formatting; it
 is discarded before user review and on parser reset or error. The account FVK
 follows the same lifetime and is zeroized when dropped. Both are held across the
@@ -603,7 +600,22 @@ Every signature covers this ID, all legacy input amounts and scripts, and
 the digest of all spent PQ coins. For `PCZT_SIGN_ORCHARD` and
 `PCZT_SIGN_IRONWOOD`, append the pool's type and variant, then the action's
 zero-based index within that pool as a little-endian `u16`. Count dummy
-actions when assigning indices. Each real action signs its own digest.
+actions when assigning indices. Each signed action has its own digest.
+
+In V7, every Orchard action must have matching spend and output receivers,
+including zero-value inputs and outputs. Ironwood has the same restriction
+when bit 2 of its flags is clear. The device remembers mismatches across all
+actions until it reads the flags in the trailer. A mismatch in a restricted
+bundle leads to a refusal screen in place of approval.
+
+A wallet withdrawing funds pairs the spent note with a zero-value output at
+the same receiver and uses a random note ciphertext. To return Orchard change,
+use a separate action at an internal receiver. Its input has zero value but
+belongs to the account. Supply the account's derivation path, randomized key,
+randomizer and note details so the device can verify ownership and the nullifier.
+Request a signature for this action as well as each nonzero spend. This also
+applies to restricted Ironwood change. Host-signed padding still gets no
+device signature. See [ZIP 326](https://zips.z.cash/zip-0326#spending-from-and-rebalancing-within-the-orchard-pool).
 
 `PCZT_SIGN_TRANSPARENT` appends the transparent bundle ID, then the input's outpoint,
 amount, script, sequence and two-byte index. Variant 0 allows `SIGHASH_ALL` only.

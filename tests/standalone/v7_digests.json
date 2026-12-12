@@ -1,4 +1,14 @@
 {
+  "ironwood_restricted": {
+    "ironwood": [
+      "f146a46070265bd8e43e1fde6a321d61e5e999234322436f5d15f3902ee619c8",
+      "e5d042a62cc93773678c4c055537c910499bd168005ec23fb54326e15900e139"
+    ],
+    "legacy": null,
+    "orchard": null,
+    "pq": null,
+    "txid": "c7a9665a47d63724d53c8f79c0dd11419fa8edccb561c6467214b3db870bac4e"
+  },
   "ironwood_to_pq": {
     "ironwood": [
       "4322660ed01edccfb05e95a9c4eb0c8b7e122f477a4759fc7b03038c2cc61128"
@@ -19,45 +29,45 @@
   },
   "mixed": {
     "ironwood": [
-      "2d5564a6a13d3686799b41710ebff787d838882b882adaf4fa01ffc2dd172b0e",
-      "053e8c3c14402b6048a37d7a672e1d9e0118abbd36bbd5f0af0b554a2e912734"
+      "4ec32802e96c1bbadbf7fd0d40468404e83fdb2afef339131479f705e33ec36c",
+      "94bb58f45c5e872f5112979e2cfedd1e4f3016b5fd752cf2956864b31fc21d33"
     ],
-    "legacy": "41b8936db8143cd4e8fb2a5155dac5019ebfec3f98503f930ce1b027285abe48",
+    "legacy": "6fa897975c6b369ff962b29114b61c04b08a0cd3a51911f420fa8e4386dbd4ba",
     "orchard": [
-      "f052609436666868e719ead9b3b5deda77d02c1dd4c738cc1ff30da4f7da762c"
+      "ae3317e346f63672641bb0fc3b7a8a08f15b9aaf29228fa06a2284a254a0b139"
     ],
-    "pq": "4355648d79980fff77c4634d71a2bde2b00c7aa58cd0c2da97742644449cfef5",
-    "txid": "d5085556d2aad0bef58b9bf0dbd9751766875c9cc000fe97f1a15ea7a082c8f9"
+    "pq": "cf69d076169a742e80036fce1eebb06a1245a21ac059e29f2387428ad0caf156",
+    "txid": "ff81716567eb4ad341003c025be4a6b6707730f6e834402224ce50bd7155a2bf"
   },
   "orchard_change": {
     "ironwood": null,
     "legacy": null,
     "orchard": [
-      "f306c86b16fb87e4dc96de4dbaa76fee6ab6432d14739be72246afdaa39ffc18",
-      "f70e5258e95cce7da776e5f2a60558ecdd28341220f40f4a69d1d743fe8c15fc"
+      "550ed9b66b370b74e2895de030bad3c771f555ca66435db8a9de9406a675953e",
+      "eb499189dc3fa4b20c4d80237c6d03869e511929b6d1f168329e7fc847e135a2"
     ],
     "pq": null,
-    "txid": "0e91f90574ae6cfba54513bddb91a967e43f66d44cebd398a4f279b6a6fac4f5"
+    "txid": "ec5ca37f5a8c21c065d90fc330141566182b19c9c86773eba2b2230605b31bfd"
   },
   "orchard_to_ironwood": {
     "ironwood": [
-      "f9b7df1dd6dcc5158a674270f1ae11bb55736caeb1823655f3210e21a7811aff"
+      "585c179d390112b813785ca62933bfec525a7420268b39141fe8780df1172686"
     ],
     "legacy": null,
     "orchard": [
-      "e26ca4871a6e9e011a05051887747fa1e3e9468c4b20e297a1948c352ae3b35c"
+      "f9f4391386970325bbc77527c52118fed4845f79e1f43d955dbd72b3f611e018"
     ],
     "pq": null,
-    "txid": "f82e6973d6d944e4e9e37943c51e2f0834f3d0372db596cf3a8d55dc367ffdf4"
+    "txid": "4b79759f161f0c789b9f19cf81c69954aece324946286208c665d8df75ac0a32"
   },
   "orchard_to_pq": {
     "ironwood": null,
     "legacy": null,
     "orchard": [
-      "713a4f077b56b7af7f9dfb849d89e280e4c35bfce78ab13428d525505cb79e35"
+      "f911d9badf3cf8aa7ee3fdbb3f7c46cd34adeb9d662202a2dbcffd87c9cdd077"
     ],
     "pq": null,
-    "txid": "354801d7bf5576b6083d2fbb62ed0925667022303c989dc42080d358bada4165"
+    "txid": "7474bfef3e778855757469293ab8fb46dcb9944dcf575d8e19abbcfee66927bf"
   },
   "padded": {
     "ironwood": [
@@ -93,9 +103,9 @@
     "ironwood": null,
     "legacy": null,
     "orchard": [
-      "a0efaa32be36f47e20872b03bb8960aa7d53f16e1ebd5aec420447ece0a359d2"
+      "74a8b9ae87a69fc0622434dafab18b2ff88fee7c88922c65842dc748480661c6"
     ],
     "pq": null,
-    "txid": "bc4ef13e136e5e4c4ad7cb3c3908eca5b50a8c0de60af2e03424ef75c21a0bea"
+    "txid": "1df0182d2f03afce8fa55639270f296d972fd0e5cb4168f7fb5425c3c0cc0451"
   }
 }

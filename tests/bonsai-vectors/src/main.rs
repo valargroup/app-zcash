@@ -16,6 +16,7 @@
 //! The result is tests/standalone/v7_digests.json.
 
 mod shielded;
+mod withdrawal;
 
 use std::{env, fs};
 
@@ -289,6 +290,12 @@ fn first_input_sighash(
 
 fn main() {
     let path = env::args().nth(1).expect("path to fixtures.json");
+    if path == "--withdrawals" {
+        return withdrawal::generate();
+    }
+    if path == "--prove" {
+        return withdrawal::prove(&env::args().nth(2).expect("withdrawal name"));
+    }
     if path == "--shielded" {
         shielded::generate();
         return;

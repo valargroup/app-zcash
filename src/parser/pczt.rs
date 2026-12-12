@@ -726,17 +726,18 @@ struct PcztTransparentInputRecord {
     signed: bool,
 }
 
+#[derive(PartialEq)]
+enum ActionSigner {
+    Host,
+    Device,
+    // Ironwood flags arrive after the actions. Only a restricted output needs this signature.
+    RestrictedOutput,
+}
+
 struct PcztOrchardActionSigningRecord {
     alpha: [u8; 32],
     path: Bip32Path,
-    // Whether the action carries a real spend (spend value != 0) rather than a
-    // dummy padding spend. Dummy actions are deliberately parsed *without* the
-    // rk and nullifier checks (their rk derives from the host's throwaway key,
-    // so those checks cannot pass), which is only sound as long as the device
-    // never signs them: signing authorizes an action whose spend side it did
-    // not verify. The signing path therefore refuses a dummy index instead of
-    // trusting the host to skip it.
-    is_real_spend: bool,
+    signer: ActionSigner,
     signed: bool,
 }
 
@@ -851,14 +852,6 @@ pub struct PcztParser {
     orchard_action_parsed_count: usize,
     orchard_signing_records: Vec<PcztOrchardActionSigningRecord>,
     orchard_signed_action_count: usize,
-    // Number of Orchard actions the device must sign: real spends (spend value
-    // != 0) only. Dummy padding spends (value 0) are self-signed host-side by
-    // the PCZT IoFinalizer and are never sent to the device for signing, so the
-    // signing loop completes when the real spends are signed — not when every
-    // action is. Using the total action count here would leave a transparent→
-    // shielded transaction (0 real spends) forever "unfinished", stranding the
-    // device on the signing screen.
-    orchard_real_spend_count: usize,
     orchard_signature_digest: Option<[u8; 32]>,
     orchard_value_balance: i64,
     orchard_spend_value_sum: u64,
@@ -885,8 +878,8 @@ pub struct PcztParser {
     has_ironwood_bundle: bool,
     ironwood_action_count: usize,
     ironwood_action_parsed_count: usize,
-    // Ironwood actions carrying a real spend, i.e. the ones the device will sign.
-    ironwood_real_spend_count: usize,
+    // Accumulate mismatches until the trailer tells us whether they are allowed.
+    ironwood_requires_cross_address: bool,
     ironwood_signing_records: Vec<PcztIronwoodActionSigningRecord>,
     ironwood_signed_action_count: usize,
     ironwood_signature_digest: Option<[u8; 32]>,
@@ -928,7 +921,6 @@ impl PcztParser {
             current_output_amount: 0,
             total_output_amount: 0,
             orchard_action_count: 0,
-            orchard_real_spend_count: 0,
             orchard_action_parsed_count: 0,
             orchard_signing_records: Vec::new(),
             orchard_signed_action_count: 0,
@@ -945,7 +937,7 @@ impl PcztParser {
             has_ironwood_bundle: false,
             ironwood_action_count: 0,
             ironwood_action_parsed_count: 0,
-            ironwood_real_spend_count: 0,
+            ironwood_requires_cross_address: false,
             ironwood_signing_records: Vec::new(),
             ironwood_signed_action_count: 0,
             ironwood_signature_digest: None,

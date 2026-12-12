@@ -11,7 +11,7 @@ pub(super) struct OutputRetention {
 
 impl PcztParser {
     /// Reuses account material only after checking the complete cached path. The validation key is
-    /// derived on the first real spend and wiped before review; each real action still checks rk.
+    /// derived on the first account spend and wiped before review. Each signed action checks rk.
     pub(super) fn prepare_shielded_account_keys(
         &mut self,
         ctx: &mut PcztParserCtx<'_>,
@@ -58,6 +58,23 @@ impl PcztParser {
 
         if ctx.tx_info.orchard_decipher_keys.is_none() {
             return Err(ParserError::from_sw(AppSW::BadState));
+        }
+        Ok(())
+    }
+
+    // The spend header alone cannot distinguish padding from a ZIP 326 output action.
+    // Derive lazily if a restricted output precedes the first nonzero spend.
+    pub(super) fn prepare_output_spend_key(&mut self) -> Result<(), ParserError> {
+        if self.orchard_validation_key.is_none() {
+            let sk = self
+                .orchard_spending_key
+                .as_ref()
+                .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
+            self.orchard_validation_key = Some(
+                derive_orchard_ask_from_sk(sk)
+                    .map_err(ParserError::from_sw)?
+                    .ledger_validation_key(),
+            );
         }
         Ok(())
     }

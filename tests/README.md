@@ -30,6 +30,29 @@ fields it reads; the run command is in `sighash-vectors/src/main.rs`. `bonsai-ve
 same for v7 transactions that pay or spend PQ coins, with Zakura's Common crates, and prints the
 wallet's Bonsai keys for the Speculos seed.
 
+### Proving V7 withdrawals signed by Speculos
+
+Build the host tool in release mode outside the device workspace as described in
+`bonsai-vectors/src/main.rs`. Its `--withdrawals` mode regenerates
+`tests/v7_withdrawals.json` from the public Speculos seed and a one-note tree.
+After changing fixtures, also regenerate the V7 digests using `--shielded`.
+
+Set `V7_SIGNATURE_DIR` to a fresh, writable directory shared by the two emulator
+runs and the host. With the matching app builds, run the standalone
+`test_pczt_v7.py` signature cases and the Testnet `test_v7_orchard_to_pq_testnet`
+case. From the repository root, run
+
+```sh
+bash tests/bonsai-vectors/verify-withdrawals.sh "$ZAKURA_CLONE" "$VECTOR_BINARY" "$V7_SIGNATURE_DIR"
+```
+
+The clone must contain the revision pinned in the script. The host rebuilds the
+same PCZTs, checks the signatures in action order, creates and verifies Halo 2
+proofs, and adds binding signatures. An isolated copy of Zakura runs its NU8
+block transaction verifier on the encoded transactions and checks the fee.
+The test uses synthetic anchors. It does not look up chain state, submit to
+a mempool, or access a physical wallet.
+
 `test_usb_reply.py` pauses emulator ticker events to verify immediate USB HID
 replies and sends overlapping commands during review to check that approval and
 rejection still apply to the original transaction. The ticker test is

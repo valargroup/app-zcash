@@ -13,6 +13,7 @@ from application_client.zcash_response_unpacker import unpack_get_public_key_res
 from application_client.zcash_verify_sign import check_orchard_spendauth_signature_validity
 from application_client.zpq_verify import verify
 from ragger.error import ExceptionRAPDU
+from v7_withdrawals import save_signatures, withdrawal
 
 from . import test_pczt_ironwood as fixtures
 from .test_bonsai import BONSAI_PUBLIC_KEY_0_0
@@ -56,18 +57,16 @@ def with_valid_epk(bundle):
 
 
 def payments():
-    orchard = with_valid_epk(fixtures._valid_orchard_bundle())
-    change = _mixed_real_and_dummy_orchard_bundle().actions[1]
-    change = replace(change, spend_recipient=change.recipient)
-    with_change = replace(orchard, actions=[*orchard.actions, change], value_balance=290_000)
+    orchard = withdrawal("orchard_to_pq")
     # Ironwood permits transfers between addresses when the third flag bit is set.
     ironwood = replace(with_valid_epk(fixtures._valid_ironwood_bundle()), flags=7)
     private = replace(fixtures._ironwood_bundle_with_external_recipient(), flags=7)
     memo = replace(fixtures._ironwood_memo_bundle(), flags=7)
     multiple = replace(private, actions=[ironwood.actions[0], *reversed(private.actions)], value_balance=310_000)
     return {
-        "orchard_to_pq": Payment(orchard=orchard, pay_pq=290_000),
-        "orchard_change": Payment(orchard=with_change, pay_pq=280_000),
+        "orchard_to_pq": Payment(orchard=orchard, pay_pq=285_000),
+        "orchard_change": Payment(orchard=withdrawal("orchard_change"), pay_pq=275_000),
+        "ironwood_restricted": Payment(ironwood=withdrawal("ironwood_restricted"), pay_pq=275_000),
         "ironwood_to_pq": Payment(ironwood=ironwood, pay_pq=290_000),
         "legacy_to_ironwood": Payment(
             legacy=fixtures._TRANSPARENT_INPUT_100K,
@@ -84,17 +83,22 @@ def payments():
     }
 
 
-def sign_shielded(client, payment, vector):
+def sign_shielded(client, payment, vector, name):
     for pool, bundle, sign in (
         ("ironwood", payment.ironwood, client.pczt_sign_ironwood),
         ("orchard", payment.orchard, client.pczt_sign_orchard),
     ):
         if bundle:
+            signatures = []
             for index, action in reversed(list(enumerate(bundle.actions))):
-                if action.spend_value:
+                # A restricted change action uses the account key even for a zero-value input.
+                if action.spend_value or (action.value and not bundle.flags & 4):
                     signature = sign(action_index=index).data
                     digest = bytes.fromhex(vector[pool][index])
                     assert check_orchard_spendauth_signature_validity(action.rk, signature, digest)
+                    signatures.append(signature)
+            if name in {"orchard_to_pq", "orchard_change", "ironwood_restricted"}:
+                save_signatures(name, reversed(signatures))
 
 
 @pytest.mark.parametrize("name", [*payments(), "mixed_pq_first"])
@@ -120,7 +124,7 @@ def test_v7_signatures(backend, scenario_navigator, name, record_property):
             record_property("largest_free_block", probe.largest_free_block)
 
     if not pq_first:
-        sign_shielded(client, payment, vector)
+        sign_shielded(client, payment, vector, name)
     if key:
         signature = sign_pq_input(client, key, 0)
         assert verify(key.public_key, bytes.fromhex(vector["pq"]), signature, b"ZcashT")
@@ -129,7 +133,7 @@ def test_v7_signatures(backend, scenario_navigator, name, record_property):
         assert response[-1] == 1
         assert fixtures._ecdsa_signature_is_valid(public_key, response[:-1], bytes.fromhex(vector["legacy"]))
     if pq_first:
-        sign_shielded(client, payment, vector)
+        sign_shielded(client, payment, vector, name)
 
 
 @pytest.mark.parametrize("name", list(payments()))
@@ -154,6 +158,37 @@ def test_v7_interrupt_pq_signature(backend, scenario_navigator):
     with pytest.raises(ExceptionRAPDU) as error:
         client.pczt_sign_pq_next()
     assert error.value.status == Errors.SW_BAD_STATE
+
+
+@pytest.mark.parametrize("pool", ["orchard", "ironwood"])
+def test_v7_reject_cross_address_dummy(backend, scenario_navigator, pool):
+    # The old fixtures have valid commitments but pay their dummy output to a different receiver.
+    bundle = fixtures._valid_orchard_bundle() if pool == "orchard" else fixtures._valid_ironwood_bundle()
+    bundle = with_valid_epk(bundle)
+    action = bundle.actions[0]
+    assert not bundle.flags & 4 and action.value == 0 and action.recipient != action.spend_recipient
+    if pool == "ironwood":
+        # The trailer must also catch a mismatch before the last action.
+        change = next(a for a in withdrawal("ironwood_restricted").actions if a.value)
+        bundle = replace(bundle, actions=[action, change], value_balance=bundle.value_balance - change.value)
+    client = ZcashCommandSender(backend)
+    payment = Payment(**{pool: bundle}, pay_pq=275_000)
+    fixtures.assert_output_refused_at_review(scenario_navigator, payment.send(client, None))
+    with pytest.raises(ExceptionRAPDU) as error:
+        (client.pczt_sign_orchard if pool == "orchard" else client.pczt_sign_ironwood)(action_index=0)
+    assert error.value.status == Errors.SW_CONDITIONS_OF_USE_NOT_SATISFIED
+
+
+@pytest.mark.parametrize("name", ["orchard_change", "ironwood_restricted"])
+@pytest.mark.parametrize("field", ["spend_recipient", "alpha", "spend_rseed"])
+def test_v7_reject_wrong_change_spend(backend, scenario_navigator, name, field):
+    payment = payments()[name]
+    bundle = payment.orchard or payment.ironwood
+    change = next(a for a in bundle.actions if a.value)
+    original = getattr(change, field)
+    setattr(change, field, bytes([original[0] ^ 1]) + original[1:])
+    client = ZcashCommandSender(backend)
+    fixtures.assert_output_refused_at_review(scenario_navigator, payment.send(client, None))
 
 
 def test_v7_orchard_external_payment_refused_even_with_positive_balance(backend, scenario_navigator):
@@ -181,8 +216,8 @@ def test_v7_shared_review_capacity(backend, scenario_navigator, legacy_count, pq
         fixtures._v7_global(),
         [fixtures._transparent_input_300k()],
         [replace(fixtures._TRANSPARENT_OUTPUT_299K, value=37_000)] * legacy_count,
-        orchard_bundle=fixtures._valid_orchard_bundle(),
-        ironwood_bundle=fixtures._ironwood_memo_bundle(),
+        orchard_bundle=withdrawal("orchard_to_pq"),
+        ironwood_bundle=replace(fixtures._ironwood_memo_bundle(), flags=7),
         pq_outputs=[replace(fixtures._V7_PQ_OUTPUT, value=37_000)] * pq_count,
     )
     if pq_count == 4:
@@ -201,8 +236,6 @@ def test_v7_shared_review_capacity(backend, scenario_navigator, legacy_count, pq
 
 if __name__ == "__main__":
     # Export only the public fields that Common needs to compute the reference digests.
-    from testnet.test_pczt_testnet import _orchard_bundle
-
     def effects(bundle):
         if not bundle:
             return None
@@ -212,7 +245,7 @@ if __name__ == "__main__":
         return fields
 
     cases = {}
-    for name, payment in {**payments(), "testnet": Payment(orchard=with_valid_epk(_orchard_bundle()), pay_pq=290_000)}.items():
+    for name, payment in {**payments(), "testnet": Payment(orchard=withdrawal("testnet"), pay_pq=285_000)}.items():
         legacy = payment.legacy
         cases[name] = {
             "transparent_inputs": [

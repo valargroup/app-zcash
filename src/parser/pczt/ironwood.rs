@@ -399,6 +399,14 @@ impl PcztParser {
             "invalid Ironwood flags"
         );
         debug!("PCZT ironwood flags: {:02x}", self.current_action.flags);
+        if ctx.tx_info.is_v7 && !flags.cross_address_enabled() {
+            self.output_refused |= self.ironwood_requires_cross_address;
+            for action in &mut self.ironwood_signing_records {
+                if action.signer == ActionSigner::RestrictedOutput {
+                    action.signer = ActionSigner::Device;
+                }
+            }
+        }
 
         self.current_action.value_sum_magnitude = ok!(reader.read_u64_le());
         debug!(
@@ -505,7 +513,7 @@ impl PcztParser {
     pub(super) fn reset_ironwood_bundle_state(&mut self, action_count: usize) {
         self.ironwood_action_count = action_count;
         self.ironwood_action_parsed_count = 0;
-        self.ironwood_real_spend_count = 0;
+        self.ironwood_requires_cross_address = false;
         for record in self.ironwood_signing_records.iter_mut() {
             record.alpha = [0u8; 32];
         }
@@ -598,25 +606,24 @@ impl PcztParser {
         }
 
         self.verify_current_ironwood_cv_net()?;
-        // A dummy padding spend uses a throwaway key, so recipient membership and
-        // nullifier can only be checked on real spends. `spend_value` is not merely
-        // declared: `cv_net` above binds it and `validate_current_ironwood_output`
-        // below pins `output_value`, so a real spend cannot pose as a dummy. A dummy still has its
-        // cmx recomputed and verified.
-        let is_real_spend = self.current_action.spend_value != 0;
-        if is_real_spend {
-            let ironwood_fvk = self
-                .orchard_fvk
-                .as_ref()
-                .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
-            let keys = ctx
-                .tx_info
-                .orchard_decipher_keys
-                .as_mut()
-                .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
-            self.verify_current_ironwood_spend_nullifier(ironwood_fvk, keys)?;
-            self.ironwood_real_spend_count = self.ironwood_real_spend_count.saturating_add(1);
-        }
+        let same_receiver =
+            self.current_action.spend_recipient == self.current_action.output_recipient;
+        self.ironwood_requires_cross_address |= !same_receiver;
+        let signer = if self.current_action.spend_value != 0 {
+            self.verify_current_ironwood_spend_nullifier(ctx)?;
+            ActionSigner::Device
+        } else if ctx.tx_info.is_v7 && same_receiver && self.current_action.output_value != 0 {
+            self.prepare_output_spend_key()?;
+            if self.check_ironwood_output_spend(ctx).is_ok() {
+                ActionSigner::RestrictedOutput
+            } else {
+                // A host-signed output spend is only possible in an unrestricted bundle.
+                self.ironwood_requires_cross_address = true;
+                ActionSigner::Host
+            }
+        } else {
+            ActionSigner::Host
+        };
         // Lend the enc_ciphertext buffer out of `self` for the validation call: it already
         // lives on the heap, so borrowing it keeps 580 bytes off this frame while the
         // validation path still takes `&mut self`. It returns with its capacity intact.
@@ -655,7 +662,7 @@ impl PcztParser {
             .push(PcztIronwoodActionSigningRecord {
                 alpha,
                 path,
-                is_real_spend,
+                signer,
                 signed: false,
             });
         self.reset_current_ironwood_action();
@@ -1052,12 +1059,32 @@ impl PcztParser {
         Ok(())
     }
 
+    // ZIP 326 output actions spend a zero-value note belonging to the account.
+    // Check the key, receiver and nullifier before counting one for signing.
+    #[inline(never)]
+    fn check_ironwood_output_spend(&self, ctx: &mut PcztParserCtx<'_>) -> Result<(), ParserError> {
+        let ask = self
+            .orchard_validation_key
+            .as_ref()
+            .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
+        self.verify_current_ironwood_rk(ask)?;
+        self.verify_current_ironwood_spend_nullifier(ctx)
+    }
+
     #[inline(never)]
     fn verify_current_ironwood_spend_nullifier(
         &self,
-        fvk: &OrchardFvk,
-        keys: &mut OrchardDecipherKeys,
+        ctx: &mut PcztParserCtx<'_>,
     ) -> Result<(), ParserError> {
+        let fvk = self
+            .orchard_fvk
+            .as_ref()
+            .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
+        let keys = ctx
+            .tx_info
+            .orchard_decipher_keys
+            .as_mut()
+            .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
         let recipient = self.validated_spend_recipient(fvk, keys)?.ok_or_else(|| {
             ParserError::from_str("PCZT ironwood spend does not belong to signing key")
         })?;
@@ -1304,7 +1331,7 @@ impl PcztParser {
         // already self-signed host-side, so signing it would authorize an unverified
         // spend side and overshoot the expected signature count. Enforce the host's
         // contract to skip dummy indices rather than trust it.
-        if !action.is_real_spend {
+        if action.signer != ActionSigner::Device {
             return Err(ParserError::from_str(
                 "PCZT ironwood dummy spend must not be signed by the device",
             ));
@@ -1354,9 +1381,10 @@ impl PcztParser {
     }
 
     pub fn ironwood_signature_count(&self) -> usize {
-        // Only real spends are signed, so the quota must exclude dummy padding
-        // actions — otherwise the session would never reach "signatures done".
-        self.ironwood_real_spend_count
+        self.ironwood_signing_records
+            .iter()
+            .filter(|action| action.signer == ActionSigner::Device)
+            .count()
     }
 
     pub fn mark_ironwood_action_signed(

@@ -498,7 +498,6 @@ impl PcztParser {
         }
         self.orchard_signing_records.clear();
         self.orchard_signed_action_count = 0;
-        self.orchard_real_spend_count = 0;
         self.orchard_signature_digest = None;
         self.orchard_value_balance = 0;
         self.orchard_spend_value_sum = 0;
@@ -584,30 +583,26 @@ impl PcztParser {
         }
 
         self.verify_current_orchard_cv_net()?;
-        // Dummy spends (spend_value == 0) use a throwaway key; recipient membership
-        // and nullifier checks only apply to real spends the device will sign.
-        //
-        // `spend_value` is authenticated, not merely declared: `cv_net` binds
-        // `spend_value - output_value` to the value commitment that enters the
-        // txid digest, and `validate_current_orchard_output` below pins
-        // `output_value` (an output the device cannot decrypt must be 0-valued
-        // and match its recomputed `cmx`). A host therefore cannot disguise a
-        // real spend as a dummy to dodge the checks below.
-        let is_real_spend = self.current_action.spend_value != 0;
-        if is_real_spend {
-            let orchard_fvk = self
-                .orchard_fvk
-                .as_ref()
-                .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
-            let keys = ctx
-                .tx_info
-                .orchard_decipher_keys
-                .as_mut()
-                .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
-            self.verify_current_orchard_spend_nullifier(orchard_fvk, keys)?;
-            // Real spend: the device will be asked to sign this action.
-            self.orchard_real_spend_count = self.orchard_real_spend_count.saturating_add(1);
+        let same_receiver =
+            self.current_action.spend_recipient == self.current_action.output_recipient;
+        if ctx.tx_info.is_v7 && !same_receiver {
+            self.output_refused = true;
         }
+        let signer = if self.current_action.spend_value != 0 {
+            self.verify_current_orchard_spend_nullifier(ctx)?;
+            ActionSigner::Device
+        } else if ctx.tx_info.is_v7 && same_receiver && self.current_action.output_value != 0 {
+            self.prepare_output_spend_key()?;
+            match self.check_orchard_output_spend(ctx) {
+                Ok(()) => ActionSigner::Device,
+                Err(err) => {
+                    self.defer_output_refusal(Err(err));
+                    ActionSigner::Host
+                }
+            }
+        } else {
+            ActionSigner::Host
+        };
         // Move the enc_ciphertext buffer out of `self` for the duration of the
         // validation call: the buffer already lives on the heap, so lending it
         // out keeps the 580 bytes off this frame while still allowing the
@@ -647,7 +642,7 @@ impl PcztParser {
             .push(PcztOrchardActionSigningRecord {
                 alpha,
                 path,
-                is_real_spend,
+                signer,
                 signed: false,
             });
         self.reset_current_orchard_action();
@@ -921,12 +916,8 @@ impl PcztParser {
         is_change: bool,
         retention: &mut common::OutputRetention,
     ) -> Result<(), ParserError> {
-        // Under NU8, a valued Orchard output can only return to the spent address.
-        if ctx.tx_info.is_v7
-            && output.value != 0
-            && (!is_change
-                || self.current_action.output_recipient != self.current_action.spend_recipient)
-        {
+        // The per-action receiver check also covers dummy outputs.
+        if ctx.tx_info.is_v7 && output.value != 0 && !is_change {
             return Err(ParserError::from_str(
                 "V7 Orchard output must return to the spent address",
             ));
@@ -1044,12 +1035,32 @@ impl PcztParser {
         Ok(())
     }
 
+    // ZIP 326 output actions spend a zero-value note belonging to the account.
+    // Check the key, receiver and nullifier before counting one for signing.
+    #[inline(never)]
+    fn check_orchard_output_spend(&self, ctx: &mut PcztParserCtx<'_>) -> Result<(), ParserError> {
+        let ask = self
+            .orchard_validation_key
+            .as_ref()
+            .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
+        self.verify_current_orchard_rk(ask)?;
+        self.verify_current_orchard_spend_nullifier(ctx)
+    }
+
     #[inline(never)]
     fn verify_current_orchard_spend_nullifier(
         &self,
-        fvk: &OrchardFvk,
-        keys: &mut OrchardDecipherKeys,
+        ctx: &mut PcztParserCtx<'_>,
     ) -> Result<(), ParserError> {
+        let fvk = self
+            .orchard_fvk
+            .as_ref()
+            .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
+        let keys = ctx
+            .tx_info
+            .orchard_decipher_keys
+            .as_mut()
+            .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
         let recipient = self.validated_spend_recipient(fvk, keys)?.ok_or_else(|| {
             ParserError::from_str("PCZT orchard spend does not belong to signing key")
         })?;
@@ -1309,7 +1320,7 @@ impl PcztParser {
         // spend side was never checked, and would push the device signature
         // count past the finalizer's unsigned-action count. The host is expected
         // to skip dummy indices; this enforces it rather than assuming it.
-        if !action.is_real_spend {
+        if action.signer != ActionSigner::Device {
             return Err(ParserError::from_str(
                 "PCZT orchard dummy spend must not be signed by the device",
             ));
@@ -1358,26 +1369,11 @@ impl PcztParser {
         Ok((&action.path, action.alpha))
     }
 
-    // Number of Orchard spend-auth signatures the device produces for this
-    // transaction: one per real spend. Dummy padding spends are signed
-    // host-side and never counted here, so signing completes (and the device
-    // leaves the signing screen) as soon as every real spend is signed — which
-    // is zero for a transparent→shielded transaction.
-    //
-    // This is a quota over the same set that `orchard_signed_action_count`
-    // counts: `ensure_signature_digest_for_orchard` refuses dummy indices, so a
-    // signature can only ever be produced for a real spend and the two counters
-    // cannot drift apart.
-    //
-    // Note the host-side finalizer partitions on a different predicate — an
-    // action needs a device signature when its `spend_auth_sig` is `None` — and
-    // the two agree only because the IoFinalizer self-signs exactly the padding
-    // dummies with their `dummy_sk`. They would diverge for a real spend of a
-    // zero-valued note: the device would treat it as dummy and produce no
-    // signature while the finalizer still expects one, so finalization fails
-    // closed on its signature-count check.
     pub fn orchard_signature_count(&self) -> usize {
-        self.orchard_real_spend_count
+        self.orchard_signing_records
+            .iter()
+            .filter(|action| action.signer == ActionSigner::Device)
+            .count()
     }
 
     pub fn mark_orchard_action_signed(
