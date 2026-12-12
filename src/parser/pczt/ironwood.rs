@@ -399,6 +399,13 @@ impl PcztParser {
             "invalid Ironwood flags"
         );
         debug!("PCZT ironwood flags: {:02x}", self.current_action.flags);
+        if ctx.tx_info.is_v7 {
+            self.check_v7_flags(
+                &flags,
+                self.ironwood_spend_value_sum,
+                self.ironwood_output_value_sum,
+            )?;
+        }
         if ctx.tx_info.is_v7 && !flags.cross_address_enabled() {
             self.output_refused |= self.ironwood_requires_cross_address;
             for action in &mut self.ironwood_signing_records {

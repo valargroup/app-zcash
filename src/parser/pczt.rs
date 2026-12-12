@@ -876,6 +876,8 @@ pub struct PcztParser {
     orchard_validation_key: Option<OrchardValidationKey>,
     has_orchard_bundle: bool,
     has_ironwood_bundle: bool,
+    v7_shielded_spends_enabled: bool,
+    v7_shielded_outputs_enabled: bool,
     ironwood_action_count: usize,
     ironwood_action_parsed_count: usize,
     // Accumulate mismatches until the trailer tells us whether they are allowed.
@@ -935,6 +937,8 @@ impl PcztParser {
             orchard_validation_key: None,
             has_orchard_bundle: false,
             has_ironwood_bundle: false,
+            v7_shielded_spends_enabled: false,
+            v7_shielded_outputs_enabled: false,
             ironwood_action_count: 0,
             ironwood_action_parsed_count: 0,
             ironwood_requires_cross_address: false,

@@ -166,12 +166,18 @@ impl PcztParser {
         let inputs = ok!(Zatoshis::from_u64(ctx.tx_info.total_amount));
         let outputs = ok!(Zatoshis::from_u64(self.total_output_amount));
         let has_inputs = self.transparent_input_count > 0 || self.pq_input_count > 0;
+        let has_outputs = self.transparent_output_count > 0 || self.pq_output_count > 0;
+        // ZIP 248 counts enabled shielded sides only in nonempty bundles.
+        if !(has_inputs || self.v7_shielded_spends_enabled)
+            || !(has_outputs || self.v7_shielded_outputs_enabled)
+        {
+            return Err(ParserError::from_str("Missing V7 input or output"));
+        }
         if !has_inputs {
             // Without a public input ZIP 248 omits lock time from the signed effects.
             ctx.tx_info.locktime = 0;
         }
-        let has_transparent =
-            has_inputs || self.transparent_output_count > 0 || self.pq_output_count > 0;
+        let has_transparent = has_inputs || has_outputs;
         let transparent = i64::from(zcash_protocol::value::ZatBalance::from(inputs))
             - i64::from(zcash_protocol::value::ZatBalance::from(outputs));
         for balance in [self.orchard_value_balance, self.ironwood_value_balance] {

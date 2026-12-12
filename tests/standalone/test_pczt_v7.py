@@ -161,6 +161,45 @@ def test_v7_interrupt_pq_signature(backend, scenario_navigator):
 
 
 @pytest.mark.parametrize("pool", ["orchard", "ironwood"])
+@pytest.mark.parametrize("disabled", [1, 2])
+def test_v7_reject_disabled_value(backend, pool, disabled):
+    # A public input and output cannot make a disabled shielded spend or output valid.
+    bundle = withdrawal("orchard_change" if pool == "orchard" else "ironwood_restricted")
+    bundle = replace(bundle, flags=bundle.flags & ~disabled)
+    payment = Payment(**{pool: bundle}, legacy=fixtures._transparent_input_300k(), pay_pq=560_000)
+    with pytest.raises(ExceptionRAPDU) as error:
+        with payment.send(ZcashCommandSender(backend), None):
+            pass
+    assert error.value.status == Errors.SW_INVALID_TRANSACTION
+
+
+@pytest.mark.parametrize("pool", ["orchard", "ironwood"])
+def test_v7_spend_only_allows_dummy_output(backend, scenario_navigator, pool):
+    bundle = withdrawal("orchard_to_pq") if pool == "orchard" else with_valid_epk(fixtures._valid_ironwood_bundle())
+    bundle = replace(bundle, flags=1 if pool == "orchard" else 5)
+    payment = Payment(**{pool: bundle}, pay_pq=285_000)
+    client = ZcashCommandSender(backend)
+    with payment.send(client, None):
+        fixtures._walk_review(scenario_navigator, True)
+    sign = client.pczt_sign_orchard if pool == "orchard" else client.pczt_sign_ironwood
+    assert len(sign(action_index=0).data) == 64
+
+
+@pytest.mark.parametrize("missing", ["input", "output"])
+def test_v7_missing_side(backend, missing):
+    client = ZcashCommandSender(backend)
+    with pytest.raises(ExceptionRAPDU) as error:
+        with client.send_pczt(
+            fixtures._v7_global(),
+            [] if missing == "input" else [fixtures._transparent_input_300k()],
+            [],
+            pq_outputs=[replace(fixtures._V7_PQ_OUTPUT, value=0)] if missing == "input" else [],
+        ):
+            pass
+    assert error.value.status == Errors.SW_INVALID_TRANSACTION
+
+
+@pytest.mark.parametrize("pool", ["orchard", "ironwood"])
 def test_v7_reject_cross_address_dummy(backend, scenario_navigator, pool):
     # The old fixtures have valid commitments but pay their dummy output to a different receiver.
     bundle = fixtures._valid_orchard_bundle() if pool == "orchard" else fixtures._valid_ironwood_bundle()

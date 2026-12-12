@@ -479,6 +479,11 @@ Packet sequence:
 In V6 the last APDU packet of the bundle trailer carries `P2_PCZT_FINISHED`,
 triggering the device review screen and enabling signing commands. An empty
 bundle has no trailer, so its count packet carries the marker instead.
+In V7, a disabled spend or output side of a shielded bundle must have zero
+value in every action. Each transaction needs both an input and an output.
+Each side can be supplied by a legacy or PQ transparent entry or enabled by
+a nonempty shielded bundle. Empty bundles contribute neither side.
+
 In V7 all shielded packets use `P2_PCZT_CONTINUE`. No signing is possible
 until the user approves the transaction on the final PQ output packet.
 

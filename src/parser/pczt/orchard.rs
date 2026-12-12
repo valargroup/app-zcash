@@ -382,6 +382,13 @@ impl PcztParser {
             "invalid Orchard flags"
         );
         debug!("PCZT orchard flags: {:02x}", self.current_action.flags);
+        if ctx.tx_info.is_v7 {
+            self.check_v7_flags(
+                &flags,
+                self.orchard_spend_value_sum,
+                self.orchard_output_value_sum,
+            )?;
+        }
 
         self.current_action.value_sum_magnitude = ok!(reader.read_u64_le());
         debug!(

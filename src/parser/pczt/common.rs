@@ -10,6 +10,21 @@ pub(super) struct OutputRetention {
 }
 
 impl PcztParser {
+    // The trailer covers all actions, including earlier ones and change with a dummy spend.
+    pub(super) fn check_v7_flags(
+        &mut self,
+        flags: &::orchard::bundle::Flags,
+        spent: u64,
+        paid: u64,
+    ) -> Result<(), ParserError> {
+        if (spent != 0 && !flags.spends_enabled()) || (paid != 0 && !flags.outputs_enabled()) {
+            return Err(ParserError::from_str("Value on disabled shielded side"));
+        }
+        self.v7_shielded_spends_enabled |= flags.spends_enabled();
+        self.v7_shielded_outputs_enabled |= flags.outputs_enabled();
+        Ok(())
+    }
+
     /// Reuses account material only after checking the complete cached path. The validation key is
     /// derived on the first account spend and wiped before review. Each signed action checks rk.
     pub(super) fn prepare_shielded_account_keys(
