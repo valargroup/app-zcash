@@ -288,7 +288,8 @@ fn main() {
 
     let seed = bip39_seed(SPECULOS_DEFAULT_MNEMONIC);
     for (name, network) in [("TESTNET", NetworkType::Test), ("MAINNET", NetworkType::Main)] {
-        for (account, index) in [(0, 0), (0, 1), (1, 0)] {
+        let last = PqKeyIndex::MAX.index();
+        for (account, index) in [(0, 0), (0, 1), (1, 0), (0, last - 1), (0, last)] {
             let key = bonsai_public_key(&seed, network, account, index);
             println!("{name}_BONSAI_PUBLIC_KEY_{account}_{index} = bytes.fromhex(\"{key}\")");
         }

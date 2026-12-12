@@ -27,4 +27,6 @@ ORCHARD_ANCHOR = bytes.fromhex("699c780066f179ff12b26a5ec5b1af3d418eb0eadec3d3b1
 # The wallet's Bonsai keys, printed by `tests/bonsai-vectors`.
 BONSAI_PUBLIC_KEY_0_0 = bytes.fromhex("a780be4c0c6bad1c452fabf05f6fa729ae0733902ae7ee94d2f5bde5f7ca46ac112af12388cc6847")
 BONSAI_PUBLIC_KEY_0_1 = bytes.fromhex("6b4888e5f0d814a178a0b4995efa4044071fd1f451dc458e133f6ab8d0ccf03114c5af29366de5ec")
+BONSAI_PUBLIC_KEY_0_2147483646 = bytes.fromhex("89834fe4e63fde151fa07bfffe27de3098a7ef30d7c347f3d518b5f9056b7232db7afd8ba6b76193")
+BONSAI_PUBLIC_KEY_0_2147483647 = bytes.fromhex("b0b67c2e12c379a175d98432712cabde4586a09bf23b42c17041fd2307948b0b37fe2077d3ecd1ea")
 BONSAI_PUBLIC_KEY_1_0 = bytes.fromhex("aaa9bc3ca76b356069088dc2b00cd15c99cc4351e78d97078cd1636e3c5ff40799942c9a67521108")

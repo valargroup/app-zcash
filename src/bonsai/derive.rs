@@ -26,8 +26,8 @@ const KEY_TAG: &[u8] = &[1, 0];
 /// Path tag of the account's tag key. Only this app uses it, at child 0' of the scope key, and the
 /// different path tag keeps it apart from key 0.
 const TAG_KEY_TAG: &[u8] = b"Ledger Bonsai key tag";
-/// Keys the software wallet refuses, so the device does too.
-const MAX_INDEX: u32 = HARDENED - 2;
+/// ZIP 333 uses the full 31-bit key index before hardening.
+const MAX_INDEX: u32 = HARDENED - 1;
 const TAG_LABEL: &[u8] = b"Zakura Ledger Bonsai key tag v2";
 pub const TAG_BYTES: usize = 32;
 
