@@ -53,6 +53,24 @@ class PcztTransparentOutput:
 
 
 @dataclass
+class PcztPqOutput:
+    """A ZIP 248 post-quantum output: value, format 0, scheme and the 32-byte script commitment."""
+
+    value: int
+    commitment: bytes
+    scheme: int = 0x01  # Bonsai
+    output_format: int = 0x00
+
+    def serialize(self) -> bytes:
+        """The output as v7 encodes it."""
+        return self.value.to_bytes(8, byteorder="little") + bytes([self.output_format, self.scheme]) + self.commitment
+
+    def serialize_output(self) -> bytes:
+        """The output as `PCZT_PQ_OUTPUT` sends it: the v7 encoding, then a key flag naming no key."""
+        return self.serialize() + b"\x00"
+
+
+@dataclass
 class PcztOrchardAction:  # pylint: disable=too-many-instance-attributes
     cv_net: bytes
     nullifier: bytes

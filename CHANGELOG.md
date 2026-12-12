@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.13.0
+
+- Sign ZIP 248 v7 transactions that pay post-quantum (PQ) outputs, each shown as a Revision 2 `tu`
+  address
+
 ## 3.12.0
 
 - Accept the NU8 consensus branch id (`0x42e13092`). V5 and V6 transactions sign under it as under

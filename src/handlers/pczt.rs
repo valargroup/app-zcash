@@ -252,6 +252,48 @@ pub fn handler_pczt_ironwood_action<'a>(
     Ok(comm.begin_response())
 }
 
+/// Parses the PQ outputs of a v7 transaction, the stage after its transparent outputs, which
+/// ends with the review.
+pub fn handler_pczt_pq_output<'a>(
+    command: Command<'a>,
+    ctx: &mut TxContext,
+    first: bool,
+    last: bool,
+    finished: bool,
+) -> Result<CommandResponse<'a>, AppSW> {
+    if first {
+        debug!("Start PCZT PQ output parsing");
+    }
+
+    // Copied: UI callbacks may reuse the SDK buffer during review.
+    let data = arrayvec::ArrayVec::<u8, 255>::try_from(command.get_data())
+        .map_err(|_| reset_pczt_parser_with_sw(ctx, AppSW::WrongApduLength))?;
+    let comm = command.into_comm();
+
+    if let Err(e) = ctx.pczt_parser.parse_pq_outputs(
+        &mut PcztParserCtx {
+            comm,
+            tx_state: &mut ctx.tx_signing_state,
+            tx_info: &mut ctx.tx_info,
+            hashers: &mut ctx.hashers,
+            swap_params: ctx.swap_params,
+        },
+        &data,
+    ) {
+        error!("Error parsing PCZT PQ output data: {:#?}", e);
+        return Err(map_pczt_parser_error(ctx, e));
+    }
+
+    if last && !ctx.pczt_parser.is_pq_outputs_finished() {
+        error!("PCZT PQ output data ended before all outputs were parsed");
+        return Err(reset_pczt_parser_with_sw(ctx, AppSW::WrongApduLength));
+    }
+
+    finish_pczt_if_requested(ctx, finished)?;
+
+    Ok(comm.begin_response())
+}
+
 pub fn handler_pczt_sign_transparent<'a>(
     command: Command<'a>,
     ctx: &mut TxContext,
