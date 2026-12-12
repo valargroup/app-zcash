@@ -9,7 +9,11 @@ publish = false
 [workspace]
 
 [dependencies]
+rand = "0.10"
+incrementalmerkletree = "0.8"
+nonempty = "0.11"
 zcash_primitives = { package = "zakura-primitives", git = "https://github.com/zakura-core/common.git", rev = "e467f7a9bd6fbc33a8b0cd2df66174dc6d6779e9", default-features = false, features = ["std"] }
+zcash_address = { package = "zakura-address", git = "https://github.com/zakura-core/common.git", rev = "e467f7a9bd6fbc33a8b0cd2df66174dc6d6779e9" }
 zcash_protocol = { package = "zakura-protocol", git = "https://github.com/zakura-core/common.git", rev = "e467f7a9bd6fbc33a8b0cd2df66174dc6d6779e9" }
 transparent = { package = "zakura-transparent", git = "https://github.com/zakura-core/common.git", rev = "e467f7a9bd6fbc33a8b0cd2df66174dc6d6779e9" }
 sapling = { package = "zakura-sapling-crypto", git = "https://github.com/zakura-core/common.git", rev = "e467f7a9bd6fbc33a8b0cd2df66174dc6d6779e9", default-features = false }

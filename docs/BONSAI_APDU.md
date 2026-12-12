@@ -34,11 +34,13 @@ The commands run in this order:
 3. `INS_BONSAI_KEY` any number of times.
 
 A command out of this order returns `BadState` (`0xB007`).
-Setup and signing share one slot. Starting either replaces the previous state,
-including a completed key reply.
-The device clears the slot if any of the three setup or three signing commands
-fails during handling or reply delivery. Unrelated commands and headers
-rejected before the Bonsai handler runs leave the slot intact.
+Setup and signing share one slot. A new setup or signature replaces any
+previous setup, including a completed key reply. While reading a signature,
+finish the path and drain all chunks through the empty reply before starting
+another operation. A new PCZT header abandons the old transaction. A version
+query leaves the stream intact. Other interleaved operations return
+`BadState` and discard the interrupted transaction.
+A failed signing path or chunk also ends that approval.
 
 ### INS_BONSAI_KEY_SETUP
 

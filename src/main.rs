@@ -64,9 +64,9 @@ use consts::{
 };
 use handlers::bonsai::{
     handler_bonsai_key, handler_bonsai_key_setup, handler_bonsai_top_leaves,
-    handler_pczt_sign_pq_next, handler_pczt_sign_pq_path,
+    handler_pczt_sign_pq_path,
 };
-use handlers::pczt::{handler_pczt_pq_input, handler_pczt_sign_pq};
+use handlers::pczt::{handler_pczt_pq_input, handler_pczt_sign_pq, handler_pczt_sign_pq_next};
 use handlers::{
     get_public_key::handler_get_public_key, get_shielded_addr::handler_get_shielded_addr,
     get_version::handler_get_version, get_vk::handler_get_vk,
@@ -696,6 +696,8 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
                     | Instruction::PcztSignOrchard { .. }
                     | Instruction::PcztSignIronwood { .. }
                     | Instruction::PcztSignPq { .. }
+                    | Instruction::PcztSignPqPath { .. }
+                    | Instruction::PcztSignPqNext
                     | Instruction::PcztInvalid { .. }
             )
         {
@@ -715,6 +717,21 @@ fn handle_apdu<'a>(
     ins: &Instruction,
     ctx: &mut TxContext,
 ) -> Result<CommandResponse<'a>, AppSW> {
+    // A new header can replace an interrupted transaction. Other signatures must wait
+    // for the host to drain the current PQ signature, including the empty terminator.
+    if ctx.bonsai.is_signing() {
+        match ins {
+            Instruction::PcztHeader => ctx.bonsai.reset(),
+            Instruction::PcztSignPqPath { .. }
+            | Instruction::PcztSignPqNext
+            | Instruction::GetVersion => (),
+            _ => {
+                ctx.bonsai.reset();
+                ctx.reset(Default::default());
+                return Err(AppSW::BadState);
+            }
+        }
+    }
     match ins {
         Instruction::GetVersion => handler_get_version(command),
         Instruction::GetPubkey { display } => handler_get_public_key(command, *display),
@@ -781,7 +798,7 @@ fn handle_apdu<'a>(
         Instruction::PcztSignPqPath { more } => {
             handler_pczt_sign_pq_path(command, &mut ctx.bonsai, *more)
         }
-        Instruction::PcztSignPqNext => handler_pczt_sign_pq_next(command, &mut ctx.bonsai),
+        Instruction::PcztSignPqNext => handler_pczt_sign_pq_next(command, ctx),
         #[cfg(feature = "heap_probe")]
         Instruction::HeapProbe => handler_heap_probe(command),
     }

@@ -2,6 +2,9 @@
 
 ## 3.13.0
 
+- Review and sign V7 Orchard and Ironwood actions alongside legacy and PQ transparent inputs.
+  Reject nonzero spends or outputs disabled by their bundle and transactions missing an enabled side.
+
 - Sign ZIP 248 v7 transactions that pay post-quantum (PQ) outputs, each shown as a Revision 2 `tu`
   address
 - Set up Bonsai keys from the device seed on the ZIP 333 path (`INS_BONSAI_KEY_SETUP`,

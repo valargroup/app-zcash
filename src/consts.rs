@@ -46,8 +46,7 @@ pub const MAX_PCZT_TRANSPARENT_INPUTS_NUMBER: usize = 32;
 pub const MAX_PCZT_TRANSPARENT_INPUTS_NUMBER: usize = MAX_PCZT_ADDRESSABLE_ACTIONS_NUMBER;
 // Limit the number of PCZT transparent outputs due to device memory constraints.
 pub const MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER: usize = 10;
-// Transparent and post-quantum outputs of a v7 transaction together. Each takes a review position,
-// and a v7 transaction has no shielded outputs, so they may use the shielded positions too.
+// Legacy transparent, PQ transparent and shielded outputs share the V7 review capacity.
 pub const MAX_PCZT_V7_OUTPUTS_NUMBER: usize =
     MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER + MAX_PCZT_SHIELDED_DISPLAYED_OUTPUTS_NUMBER;
 /// The batch a wallet sends a Ledger at once: each PQ signature takes the device tens of seconds.

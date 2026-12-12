@@ -726,17 +726,18 @@ struct PcztTransparentInputRecord {
     signed: bool,
 }
 
+#[derive(PartialEq)]
+enum ActionSigner {
+    Host,
+    Device,
+    // Ironwood flags arrive after the actions. Only a restricted output needs this signature.
+    RestrictedOutput,
+}
+
 struct PcztOrchardActionSigningRecord {
     alpha: [u8; 32],
     path: Bip32Path,
-    // Whether the action carries a real spend (spend value != 0) rather than a
-    // dummy padding spend. Dummy actions are deliberately parsed *without* the
-    // rk and nullifier checks (their rk derives from the host's throwaway key,
-    // so those checks cannot pass), which is only sound as long as the device
-    // never signs them: signing authorizes an action whose spend side it did
-    // not verify. The signing path therefore refuses a dummy index instead of
-    // trusting the host to skip it.
-    is_real_spend: bool,
+    signer: ActionSigner,
     signed: bool,
 }
 
@@ -851,14 +852,6 @@ pub struct PcztParser {
     orchard_action_parsed_count: usize,
     orchard_signing_records: Vec<PcztOrchardActionSigningRecord>,
     orchard_signed_action_count: usize,
-    // Number of Orchard actions the device must sign: real spends (spend value
-    // != 0) only. Dummy padding spends (value 0) are self-signed host-side by
-    // the PCZT IoFinalizer and are never sent to the device for signing, so the
-    // signing loop completes when the real spends are signed — not when every
-    // action is. Using the total action count here would leave a transparent→
-    // shielded transaction (0 real spends) forever "unfinished", stranding the
-    // device on the signing screen.
-    orchard_real_spend_count: usize,
     orchard_signature_digest: Option<[u8; 32]>,
     orchard_value_balance: i64,
     orchard_spend_value_sum: u64,
@@ -881,13 +874,14 @@ pub struct PcztParser {
     orchard_fvk: Option<RetainedOrchardFvk>,
     // Normalized scalar for the same path; wiped before review or on reset.
     orchard_validation_key: Option<OrchardValidationKey>,
-    is_v6_tx: bool,
     has_orchard_bundle: bool,
     has_ironwood_bundle: bool,
+    v7_shielded_spends_enabled: bool,
+    v7_shielded_outputs_enabled: bool,
     ironwood_action_count: usize,
     ironwood_action_parsed_count: usize,
-    // Ironwood actions carrying a real spend, i.e. the ones the device will sign.
-    ironwood_real_spend_count: usize,
+    // Accumulate mismatches until the trailer tells us whether they are allowed.
+    ironwood_requires_cross_address: bool,
     ironwood_signing_records: Vec<PcztIronwoodActionSigningRecord>,
     ironwood_signed_action_count: usize,
     ironwood_signature_digest: Option<[u8; 32]>,
@@ -929,7 +923,6 @@ impl PcztParser {
             current_output_amount: 0,
             total_output_amount: 0,
             orchard_action_count: 0,
-            orchard_real_spend_count: 0,
             orchard_action_parsed_count: 0,
             orchard_signing_records: Vec::new(),
             orchard_signed_action_count: 0,
@@ -942,12 +935,13 @@ impl PcztParser {
             orchard_spending_key_path: None,
             orchard_fvk: None,
             orchard_validation_key: None,
-            is_v6_tx: false,
             has_orchard_bundle: false,
             has_ironwood_bundle: false,
+            v7_shielded_spends_enabled: false,
+            v7_shielded_outputs_enabled: false,
             ironwood_action_count: 0,
             ironwood_action_parsed_count: 0,
-            ironwood_real_spend_count: 0,
+            ironwood_requires_cross_address: false,
             ironwood_signing_records: Vec::new(),
             ironwood_signed_action_count: 0,
             ironwood_signature_digest: None,
@@ -1056,16 +1050,19 @@ impl PcztParser {
         matches!(self.state, PcztParserState::IronwoodActionsDone)
     }
 
-    /// Whether every PQ output of a v7 transaction is parsed, which means it was reviewed.
+    /// Whether every PQ output of a v7 transaction is parsed.
     pub fn is_pq_outputs_finished(&self) -> bool {
         matches!(self.state, PcztParserState::PqOutputsDone)
     }
 
     pub fn is_ready_to_sign(&self) -> bool {
-        let orchard_done = !self.has_orchard_bundle || self.is_orchard_actions_finished();
-        let ironwood_done =
-            !self.is_v6_tx || !self.has_ironwood_bundle || self.is_ironwood_actions_finished();
-        orchard_done && ironwood_done && self.outputs_reviewed
+        self.outputs_reviewed
+            && match self.pczt_version {
+                PCZT_VERSION_1 => self.is_orchard_actions_finished(),
+                PCZT_VERSION_2 => self.is_ironwood_actions_finished(),
+                PCZT_VERSION_3 => self.is_pq_outputs_finished(),
+                _ => false,
+            }
     }
 
     pub fn is_finished(&self) -> bool {
@@ -1222,6 +1219,7 @@ impl PcztParser {
         &mut self,
         ctx: &mut PcztParserCtx<'_>,
         data: &[u8],
+        finished: bool,
     ) -> Result<(), ParserError> {
         let result = (|| {
             let mut reader = ByteReader::new(data);
@@ -1230,7 +1228,9 @@ impl PcztParser {
                 let prev_state = self.state;
 
                 match self.state {
-                    PcztParserState::TransparentOutputsDone | PcztParserState::PqInputsDone => {
+                    PcztParserState::TransparentOutputsDone
+                    | PcztParserState::IronwoodActionsDone
+                    | PcztParserState::PqInputsDone => {
                         self.parse_pq_outputs_start(ctx, &mut reader)?
                     }
                     PcztParserState::WaitPqOutput => self.parse_pq_output(ctx, &mut reader)?,
@@ -1247,6 +1247,12 @@ impl PcztParser {
                 }
             }
 
+            if data.is_empty() || finished != self.is_pq_outputs_finished() {
+                return Err(ParserError::from_sw(AppSW::WrongApduLength));
+            }
+            if finished {
+                self.finalize_pq_outputs(ctx)?;
+            }
             Ok(())
         })();
 
@@ -1259,6 +1265,9 @@ impl PcztParser {
         data: &[u8],
     ) -> Result<(), ParserError> {
         let result = (|| {
+            if ctx.tx_info.is_v7 && data.is_empty() {
+                return Err(ParserError::from_sw(AppSW::WrongApduLength));
+            }
             let mut reader = ByteReader::new(data);
 
             while reader.remaining_len() > 0 {
@@ -1323,6 +1332,9 @@ impl PcztParser {
         data: &[u8],
     ) -> Result<(), ParserError> {
         let result = (|| {
+            if ctx.tx_info.is_v7 && data.is_empty() {
+                return Err(ParserError::from_sw(AppSW::WrongApduLength));
+            }
             let mut reader = ByteReader::new(data);
 
             while reader.remaining_len() > 0 {

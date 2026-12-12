@@ -10,8 +10,23 @@ pub(super) struct OutputRetention {
 }
 
 impl PcztParser {
+    // The trailer covers all actions, including earlier ones and change with a dummy spend.
+    pub(super) fn check_v7_flags(
+        &mut self,
+        flags: &::orchard::bundle::Flags,
+        spent: u64,
+        paid: u64,
+    ) -> Result<(), ParserError> {
+        if (spent != 0 && !flags.spends_enabled()) || (paid != 0 && !flags.outputs_enabled()) {
+            return Err(ParserError::from_str("Value on disabled shielded side"));
+        }
+        self.v7_shielded_spends_enabled |= flags.spends_enabled();
+        self.v7_shielded_outputs_enabled |= flags.outputs_enabled();
+        Ok(())
+    }
+
     /// Reuses account material only after checking the complete cached path. The validation key is
-    /// derived on the first real spend and wiped before review; each real action still checks rk.
+    /// derived on the first account spend and wiped before review. Each signed action checks rk.
     pub(super) fn prepare_shielded_account_keys(
         &mut self,
         ctx: &mut PcztParserCtx<'_>,
@@ -58,6 +73,23 @@ impl PcztParser {
 
         if ctx.tx_info.orchard_decipher_keys.is_none() {
             return Err(ParserError::from_sw(AppSW::BadState));
+        }
+        Ok(())
+    }
+
+    // The spend header alone cannot distinguish padding from a ZIP 326 output action.
+    // Derive lazily if a restricted output precedes the first nonzero spend.
+    pub(super) fn prepare_output_spend_key(&mut self) -> Result<(), ParserError> {
+        if self.orchard_validation_key.is_none() {
+            let sk = self
+                .orchard_spending_key
+                .as_ref()
+                .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
+            self.orchard_validation_key = Some(
+                derive_orchard_ask_from_sk(sk)
+                    .map_err(ParserError::from_sw)?
+                    .ledger_validation_key(),
+            );
         }
         Ok(())
     }
@@ -293,6 +325,19 @@ impl PcztParser {
         });
     }
 
+    pub(super) fn transaction_fee(&self, tx: &TxInfo) -> Result<u64, ParserError> {
+        let net = i128::from(tx.total_amount) - i128::from(self.total_output_amount)
+            + i128::from(self.orchard_value_balance)
+            + i128::from(self.ironwood_value_balance);
+        let fee =
+            u64::try_from(net).map_err(|_| ParserError::from_str("PCZT fee value out of range"))?;
+        if tx.is_v7 {
+            // ZIP 2002 limits the explicit fee to MAX_MONEY.
+            ok!(Zatoshis::from_u64(fee));
+        }
+        Ok(fee)
+    }
+
     pub(super) fn review_outputs(
         &mut self,
         ctx: &mut PcztParserCtx<'_>,
@@ -305,26 +350,14 @@ impl PcztParser {
             ));
         }
 
-        let ironwood_vb: i64 = self.ironwood_value_balance;
-        let fees_i128 = i128::from(ctx.tx_info.total_amount)
-            + i128::from(self.orchard_value_balance)
-            + i128::from(ironwood_vb)
-            - i128::from(self.total_output_amount);
-
-        if fees_i128 < 0 {
-            return Err(ParserError::from_str("Failed to calculate PCZT fees"));
-        }
-
-        let fees = u64::try_from(fees_i128)
-            .map_err(|_| ParserError::from_str("PCZT fee value out of range"))?;
-
+        let fees = self.transaction_fee(ctx.tx_info)?;
         debug!(
             "PCZT fees: {}, transparent_input_total={}, transparent_output_total={}, orchard_value_balance={}, ironwood_value_balance={}",
             fees,
             ctx.tx_info.total_amount,
             self.total_output_amount,
             self.orchard_value_balance,
-            ironwood_vb
+            self.ironwood_value_balance
         );
 
         if self.output_refused {
@@ -359,7 +392,7 @@ impl PcztParser {
             reveal_self_transfer_outputs(ctx.tx_info).map_err(ParserError::from_sw)?;
         }
 
-        let spent_from_public = self.transparent_input_count > 0;
+        let spent_from_public = self.transparent_input_count > 0 || self.pq_input_count > 0;
         let transfer_type =
             TransferType::classify(spent_from_public, spent_from_private, &ctx.tx_info.outputs);
         // No validation remains: wipe every IVK and the OVK before the review wait.
@@ -367,6 +400,11 @@ impl PcztParser {
         self.orchard_validation_key = None;
         ctx.tx_info.orchard_decipher_keys = None;
         discard_own_account_keys(ctx.tx_info);
+        // Review allocations are temporary, but the inputs and outputs stay live for signing.
+        // Refuse here if even a single PQ signature cannot be started after approval.
+        if self.pq_input_count > 0 && !crate::bonsai::signing_fits() {
+            return self.refuse_reviewed_outputs(ctx);
+        }
         // Swap mode substitutes validation for review, exactly as the legacy path does: the user
         // already approved the operation in the Exchange app, which drives this flow without
         // interaction, so prompting here would both stall it and ask about something the user has

@@ -8,15 +8,16 @@ from application_client.zcash_command_sender import ZcashCommandSender
 from application_client.zpq_verify import verify
 from ragger.navigator import NavigateWithScenario
 from ragger.navigator.navigation_scenario import NavigationScenarioData, UseCase
+from v7_withdrawals import save_signatures
 
 # The Speculos seed's mainnet Bonsai keys, from the wallet's derivation (`tests/bonsai-vectors`).
 BONSAI_PUBLIC_KEY_0_0 = bytes.fromhex("a18af14606efec5d15950c5cf9f02a46cbddfdb6c2a9ddc132d000c5701b0c709f498076147efe56")
 BONSAI_PUBLIC_KEY_1_0 = bytes.fromhex("e44d82e5cd36e82b2eb448c37f405e02abdb092f942b35b4ec825133ccfdea20f7bacea98205ad78")
-# From tests/bonsai-vectors: spends a 1,000,000 coin of key (0, 0), paying all but 10,000 to `42` x 20.
-_NU8_V7_MAINNET_PQ_SPEND_SIGHASH = bytes.fromhex("2bac6a62b701105d73376ad0c03e755145d5f35150441ae4cdc7567c7d54eedd")
+# From tests/bonsai-vectors: spends a 1,000,000 coin of key (0, 0), paying all but the conventional fee to `42` x 20.
+_NU8_V7_MAINNET_PQ_SPEND_SIGHASH = bytes.fromhex("6c46a9dd3bfa94296f1392c65f38337086b07f76ec8fe9d4d18dec501710fbb5")
 V7_GLOBAL = PcztGlobal(tx_version=7, version_group_id=0x8787A320, consensus_branch_id=0x42E13092)
 PQ_COIN_VALUE = 1_000_000
-FEE = 10_000
+FEE = 250_000
 
 
 def test_bonsai_mainnet_keys_match_wallet(backend):
@@ -63,3 +64,4 @@ def test_pq_spend_signs_on_mainnet(backend, scenario_navigator: NavigateWithScen
     signature = sign_pq_input(client, key, 0)
     digest = _NU8_V7_MAINNET_PQ_SPEND_SIGHASH
     assert verify(key.public_key, digest, signature, b"ZcashT")
+    save_signatures("mainnet_pq", {"pq": signature.hex()})

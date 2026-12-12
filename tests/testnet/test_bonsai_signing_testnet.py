@@ -22,6 +22,7 @@ from ecdsa.keys import BadSignatureError
 from ecdsa.util import sigdecode_der
 from ragger.error import ExceptionRAPDU
 from ragger.navigator import NavigateWithScenario
+from v7_withdrawals import legacy_script, save_signatures
 
 from .helpers import p2pkh_script, review_approve
 
@@ -29,18 +30,19 @@ V7_GLOBAL = PcztGlobal(tx_version=7, version_group_id=0x8787A320, consensus_bran
 PQ_SIGNING_CONTEXT = b"ZcashT"
 
 # Computed by tests/bonsai-vectors: a v7 transaction spending a coin of Bonsai key (0, 0) and, in
-# the mixed one, a coin of the legacy key `LEGACY_PATH`, paying all but the 10,000 fee to `42` x 20.
-_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex("7c81501784fd6ef6f704740411064038f16e9724df589fcc7466e959a454d4fa")
+# the mixed one, a coin of the legacy key `LEGACY_PATH`, paying all but the conventional fee to `42` x 20.
+_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex("145b05a0605b41e0099e47bcfcbcc12671cb76b97a46776688a75e20c791e6b8")
 # The PQ spend again, returning `PQ_CHANGE_VALUE` of the payment to Bonsai key (0, 1).
-_NU8_V7_PQ_CHANGE_SIGHASH = bytes.fromhex("6fbe5df2d38d55e4ffeb6c476415fe796447874fda606ef4fcc7e5e1d6ccf6ba")
-_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex("c3f655b4665bbe249e544426c63d46e835fb672e7391266f5aafbfcfae502f62")
-_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex("32b2cdc172ab1690b07336b0418b01b279c1e0f9574c333d6cc373a9e286a276")
+_NU8_V7_PQ_CHANGE_SIGHASH = bytes.fromhex("778738b475bfd12318708f05f1380a1cff07ed6525bf5645514f4c2f5507aeba")
+_NU8_V7_MIXED_PQ_SIGHASH = bytes.fromhex("c945e57349395987ba1f60a72eff8f651e58291a9f5ef32344aec6b758f4d4e6")
+_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex("b227bef566ab60924647505d308239fa5552c76efc70a922816dfb9cf1740c29")
 LEGACY_PATH = "m/44'/1'/0'/0/2"
 LEGACY_KEY_HASH = bytes.fromhex("26c680ec6ac9c0ed760177f92096f1c5571b72ef")
 LEGACY_VALUE = 81_630_485
 PQ_COIN_VALUE = 1_000_000
 PQ_CHANGE_VALUE = 400_000
-FEE = 10_000
+FEE = 250_000
+MIXED_FEE = 255_000
 
 
 def _commitment(key: BonsaiKey) -> bytes:
@@ -87,7 +89,8 @@ def _legacy_input() -> PcztTransparentInput:
 
 def _payment(legacy: bool) -> PcztTransparentOutput:
     return PcztTransparentOutput(
-        value=(LEGACY_VALUE if legacy else 0) + PQ_COIN_VALUE - FEE, script_pubkey=p2pkh_script(bytes([0x42] * 20))
+        value=(LEGACY_VALUE if legacy else 0) + PQ_COIN_VALUE - (MIXED_FEE if legacy else FEE),
+        script_pubkey=p2pkh_script(bytes([0x42] * 20))
     )
 
 
@@ -108,6 +111,7 @@ def test_pq_spend_signs(backend, scenario_navigator: NavigateWithScenario):
 
     signature = sign_pq_input(client, key, 0)
     assert verify(key.public_key, _NU8_V7_PQ_SPEND_SIGHASH, signature, PQ_SIGNING_CONTEXT)
+    save_signatures("pq_spend", {"pq": signature.hex()})
 
 
 def test_mixed_spend_signs_both_inputs(backend, scenario_navigator: NavigateWithScenario):
@@ -125,6 +129,7 @@ def test_mixed_spend_signs_both_inputs(backend, scenario_navigator: NavigateWith
     assert _ecdsa_signature_is_valid(public_key, legacy[:-1], _NU8_V7_MIXED_LEGACY_SIGHASH)
     signature = sign_pq_input(client, key, 0)
     assert verify(key.public_key, _NU8_V7_MIXED_PQ_SIGHASH, signature, PQ_SIGNING_CONTEXT)
+    save_signatures("legacy_pq", {"pq": signature.hex(), "legacy": legacy_script(legacy, compressed)})
 
 
 @pytest.mark.parametrize(
@@ -226,6 +231,7 @@ def test_pq_change_signs(backend, scenario_navigator: NavigateWithScenario):
 
     signature = sign_pq_input(client, key, 0)
     assert verify(key.public_key, _NU8_V7_PQ_CHANGE_SIGHASH, signature, PQ_SIGNING_CONTEXT)
+    save_signatures("pq_change", {"pq": signature.hex()})
 
 
 def test_pq_change_output_to_another_account_signs(backend, scenario_navigator: NavigateWithScenario):

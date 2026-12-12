@@ -4,7 +4,7 @@
 //! it set the key up. A good tag shows this device made that public key, so the device trusts its
 //! root without repeating the setup. The spent coin must commit to that key's script, so every PQ
 //! input the device accepts is one of its own coins. The coin's value enters the fee, and every v7
-//! signature, legacy or PQ, commits to every spent coin through S.4b, so a host that lies about one
+//! signature, including a shielded one, commits to every spent coin through S.4b, so a host that lies about one
 //! only gets signatures the network refuses.
 
 use super::pq::{PQ_FORMAT_0, PQ_OUTPUT_SIZE, PQ_SCHEME_BONSAI, PUBLIC_KEY_SIZE, read_pq_key};
@@ -43,10 +43,14 @@ impl PcztParser {
         data: &[u8],
     ) -> Result<(), ParserError> {
         let result = (|| {
+            if data.is_empty() {
+                return Err(ParserError::from_sw(AppSW::WrongApduLength));
+            }
             let mut reader = ByteReader::new(data);
             while reader.remaining_len() > 0 {
                 match self.state {
-                    PcztParserState::TransparentOutputsDone => {
+                    PcztParserState::TransparentOutputsDone
+                    | PcztParserState::IronwoodActionsDone => {
                         self.parse_pq_inputs_start(ctx, &mut reader)?
                     }
                     PcztParserState::WaitPqInput => self.parse_pq_input(ctx, &mut reader)?,
@@ -179,6 +183,9 @@ impl PcztParser {
             return Err(AppSW::BadState);
         }
         let input = self.pq_inputs.get(index).ok_or(AppSW::IncorrectData)?;
+        if self.pq_signed_inputs & (1 << index) != 0 {
+            return Err(AppSW::BadState);
+        }
         let pq_spent_outputs_digest = self
             .pq_spent_outputs_digest()
             .map_err(|_| AppSW::TechnicalProblem)?;

@@ -1,9 +1,11 @@
-//! Ironwood (NU6.3 / V6) PCZT action parser.
+//! Ironwood PCZT action parser for V6 and V7.
 //!
 //! Structural mirror of `orchard.rs` for the second Orchard-shaped pool introduced
 //! by Ironwood/NU6.3.
 
 use super::*;
+use crate::parser::compute::{V7_BUNDLE_IRONWOOD, compute_v7_shielded_signature_digest};
+use crate::parser::personalization::ZCASH_IRONWOOD_HASH_PERSONALIZATION_V7;
 use crate::parser::personalization::{
     ZCASH_IRONWOOD_ACTIONS_COMPACT_HASH_PERSONALIZATION,
     ZCASH_IRONWOOD_ACTIONS_MEMOS_HASH_PERSONALIZATION,
@@ -21,12 +23,8 @@ impl PcztParser {
     ) -> Result<(), ParserError> {
         debug!("PCZT ironwood actions start");
 
-        // The Ironwood pool exists only in V6 (docs/PCZT_APDU.md); on a V5 header the digest tree
-        // would match no consensus rule.
-        if !ctx.tx_info.is_v6 {
-            return Err(ParserError::from_str(
-                "Ironwood bundle on a non-V6 transaction",
-            ));
+        if !ctx.tx_info.is_v6 && !ctx.tx_info.is_v7 {
+            return Err(ParserError::from_str("Ironwood bundle on a V5 transaction"));
         }
 
         let action_count: usize = ok!(CompactSize::read_t(&mut *reader));
@@ -71,7 +69,6 @@ impl PcztParser {
         }
 
         self.has_ironwood_bundle = true;
-        self.is_v6_tx = true;
         ctx.tx_info.has_ironwood_bundle = true;
 
         {
@@ -88,11 +85,12 @@ impl PcztParser {
                 .tx_non_compact_hasher
                 .init_with_perso(ZCASH_IRONWOOD_ACTIONS_NONCOMPACT_HASH_PERSONALIZATION));
 
-            // Ironwood is always V6; re-initialize the bundle-level hasher unconditionally.
-            ok!(ctx
-                .hashers
-                .ironwood_hasher
-                .init_with_perso(ZCASH_IRONWOOD_HASH_PERSONALIZATION));
+            let personalization = if ctx.tx_info.is_v7 {
+                ZCASH_IRONWOOD_HASH_PERSONALIZATION_V7
+            } else {
+                ZCASH_IRONWOOD_HASH_PERSONALIZATION
+            };
+            ok!(ctx.hashers.ironwood_hasher.init_with_perso(personalization));
 
             self.state = PcztParserState::WaitIronwoodAction;
         }
@@ -401,6 +399,21 @@ impl PcztParser {
             "invalid Ironwood flags"
         );
         debug!("PCZT ironwood flags: {:02x}", self.current_action.flags);
+        if ctx.tx_info.is_v7 {
+            self.check_v7_flags(
+                &flags,
+                self.ironwood_spend_value_sum,
+                self.ironwood_output_value_sum,
+            )?;
+        }
+        if ctx.tx_info.is_v7 && !flags.cross_address_enabled() {
+            self.output_refused |= self.ironwood_requires_cross_address;
+            for action in &mut self.ironwood_signing_records {
+                if action.signer == ActionSigner::RestrictedOutput {
+                    action.signer = ActionSigner::Device;
+                }
+            }
+        }
 
         self.current_action.value_sum_magnitude = ok!(reader.read_u64_le());
         debug!(
@@ -507,7 +520,7 @@ impl PcztParser {
     pub(super) fn reset_ironwood_bundle_state(&mut self, action_count: usize) {
         self.ironwood_action_count = action_count;
         self.ironwood_action_parsed_count = 0;
-        self.ironwood_real_spend_count = 0;
+        self.ironwood_requires_cross_address = false;
         for record in self.ironwood_signing_records.iter_mut() {
             record.alpha = [0u8; 32];
         }
@@ -600,25 +613,24 @@ impl PcztParser {
         }
 
         self.verify_current_ironwood_cv_net()?;
-        // A dummy padding spend uses a throwaway key, so recipient membership and
-        // nullifier can only be checked on real spends. `spend_value` is not merely
-        // declared: `cv_net` above binds it and `validate_current_ironwood_output`
-        // below pins `output_value`, so a real spend cannot pose as a dummy. A dummy still has its
-        // cmx recomputed and verified.
-        let is_real_spend = self.current_action.spend_value != 0;
-        if is_real_spend {
-            let ironwood_fvk = self
-                .orchard_fvk
-                .as_ref()
-                .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
-            let keys = ctx
-                .tx_info
-                .orchard_decipher_keys
-                .as_mut()
-                .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
-            self.verify_current_ironwood_spend_nullifier(ironwood_fvk, keys)?;
-            self.ironwood_real_spend_count = self.ironwood_real_spend_count.saturating_add(1);
-        }
+        let same_receiver =
+            self.current_action.spend_recipient == self.current_action.output_recipient;
+        self.ironwood_requires_cross_address |= !same_receiver;
+        let signer = if self.current_action.spend_value != 0 {
+            self.verify_current_ironwood_spend_nullifier(ctx)?;
+            ActionSigner::Device
+        } else if ctx.tx_info.is_v7 && same_receiver && self.current_action.output_value != 0 {
+            self.prepare_output_spend_key()?;
+            if self.check_ironwood_output_spend(ctx).is_ok() {
+                ActionSigner::RestrictedOutput
+            } else {
+                // A host-signed output spend is only possible in an unrestricted bundle.
+                self.ironwood_requires_cross_address = true;
+                ActionSigner::Host
+            }
+        } else {
+            ActionSigner::Host
+        };
         // Lend the enc_ciphertext buffer out of `self` for the validation call: it already
         // lives on the heap, so borrowing it keeps 580 bytes off this frame while the
         // validation path still takes `&mut self`. It returns with its capacity intact.
@@ -657,7 +669,7 @@ impl PcztParser {
             .push(PcztIronwoodActionSigningRecord {
                 alpha,
                 path,
-                is_real_spend,
+                signer,
                 signed: false,
             });
         self.reset_current_ironwood_action();
@@ -1054,12 +1066,32 @@ impl PcztParser {
         Ok(())
     }
 
+    // ZIP 326 output actions spend a zero-value note belonging to the account.
+    // Check the key, receiver and nullifier before counting one for signing.
+    #[inline(never)]
+    fn check_ironwood_output_spend(&self, ctx: &mut PcztParserCtx<'_>) -> Result<(), ParserError> {
+        let ask = self
+            .orchard_validation_key
+            .as_ref()
+            .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
+        self.verify_current_ironwood_rk(ask)?;
+        self.verify_current_ironwood_spend_nullifier(ctx)
+    }
+
     #[inline(never)]
     fn verify_current_ironwood_spend_nullifier(
         &self,
-        fvk: &OrchardFvk,
-        keys: &mut OrchardDecipherKeys,
+        ctx: &mut PcztParserCtx<'_>,
     ) -> Result<(), ParserError> {
+        let fvk = self
+            .orchard_fvk
+            .as_ref()
+            .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
+        let keys = ctx
+            .tx_info
+            .orchard_decipher_keys
+            .as_mut()
+            .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
         let recipient = self.validated_spend_recipient(fvk, keys)?.ok_or_else(|| {
             ParserError::from_str("PCZT ironwood spend does not belong to signing key")
         })?;
@@ -1189,10 +1221,13 @@ impl PcztParser {
             .hashers
             .ironwood_hasher
             .update(&[self.current_action.flags]));
-        ok!(ctx
-            .hashers
-            .ironwood_hasher
-            .update(&self.ironwood_value_balance.to_le_bytes()));
+        // ZIP 248 commits to the balance in the delta map alone.
+        if !ctx.tx_info.is_v7 {
+            ok!(ctx
+                .hashers
+                .ironwood_hasher
+                .update(&self.ironwood_value_balance.to_le_bytes()));
+        }
         // Anchor goes to the authorizing-data digest only — never included in the sighash.
         ok!(ctx
             .hashers
@@ -1303,13 +1338,20 @@ impl PcztParser {
         // already self-signed host-side, so signing it would authorize an unverified
         // spend side and overshoot the expected signature count. Enforce the host's
         // contract to skip dummy indices rather than trust it.
-        if !action.is_real_spend {
+        if action.signer != ActionSigner::Device {
             return Err(ParserError::from_str(
                 "PCZT ironwood dummy spend must not be signed by the device",
             ));
         }
 
-        if let Some(signature_digest) = self.ironwood_signature_digest {
+        if tx_info.is_v7 {
+            compute_v7_shielded_signature_digest(
+                tx_info,
+                &self.pq_spent_outputs_digest()?,
+                V7_BUNDLE_IRONWOOD,
+                action_index,
+            )?;
+        } else if let Some(signature_digest) = self.ironwood_signature_digest {
             tx_info.signature_digest = signature_digest;
         } else {
             compute_shielded_signature_digest(
@@ -1346,9 +1388,10 @@ impl PcztParser {
     }
 
     pub fn ironwood_signature_count(&self) -> usize {
-        // Only real spends are signed, so the quota must exclude dummy padding
-        // actions — otherwise the session would never reach "signatures done".
-        self.ironwood_real_spend_count
+        self.ironwood_signing_records
+            .iter()
+            .filter(|action| action.signer == ActionSigner::Device)
+            .count()
     }
 
     pub fn mark_ironwood_action_signed(
@@ -1390,7 +1433,9 @@ impl PcztParser {
         debug!("PCZT ironwood actions hashing done");
 
         self.state = PcztParserState::IronwoodActionsDone;
-        self.review_outputs(ctx)?;
+        if !ctx.tx_info.is_v7 {
+            self.review_outputs(ctx)?;
+        }
 
         // V6 defers the Orchard review here, so this is the last parse step: both
         // real-spend counts are final. When no signature will follow (every spend
