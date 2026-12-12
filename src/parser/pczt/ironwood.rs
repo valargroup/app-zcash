@@ -1,9 +1,11 @@
-//! Ironwood (NU6.3 / V6) PCZT action parser.
+//! Ironwood PCZT action parser for V6 and V7.
 //!
 //! Structural mirror of `orchard.rs` for the second Orchard-shaped pool introduced
 //! by Ironwood/NU6.3.
 
 use super::*;
+use crate::parser::compute::{V7_BUNDLE_IRONWOOD, compute_v7_shielded_signature_digest};
+use crate::parser::personalization::ZCASH_IRONWOOD_HASH_PERSONALIZATION_V7;
 use crate::parser::personalization::{
     ZCASH_IRONWOOD_ACTIONS_COMPACT_HASH_PERSONALIZATION,
     ZCASH_IRONWOOD_ACTIONS_MEMOS_HASH_PERSONALIZATION,
@@ -21,12 +23,8 @@ impl PcztParser {
     ) -> Result<(), ParserError> {
         debug!("PCZT ironwood actions start");
 
-        // The Ironwood pool exists only in V6 (docs/PCZT_APDU.md); on a V5 header the digest tree
-        // would match no consensus rule.
-        if !ctx.tx_info.is_v6 {
-            return Err(ParserError::from_str(
-                "Ironwood bundle on a non-V6 transaction",
-            ));
+        if !ctx.tx_info.is_v6 && !ctx.tx_info.is_v7 {
+            return Err(ParserError::from_str("Ironwood bundle on a V5 transaction"));
         }
 
         let action_count: usize = ok!(CompactSize::read_t(&mut *reader));
@@ -71,7 +69,6 @@ impl PcztParser {
         }
 
         self.has_ironwood_bundle = true;
-        self.is_v6_tx = true;
         ctx.tx_info.has_ironwood_bundle = true;
 
         {
@@ -88,11 +85,12 @@ impl PcztParser {
                 .tx_non_compact_hasher
                 .init_with_perso(ZCASH_IRONWOOD_ACTIONS_NONCOMPACT_HASH_PERSONALIZATION));
 
-            // Ironwood is always V6; re-initialize the bundle-level hasher unconditionally.
-            ok!(ctx
-                .hashers
-                .ironwood_hasher
-                .init_with_perso(ZCASH_IRONWOOD_HASH_PERSONALIZATION));
+            let personalization = if ctx.tx_info.is_v7 {
+                ZCASH_IRONWOOD_HASH_PERSONALIZATION_V7
+            } else {
+                ZCASH_IRONWOOD_HASH_PERSONALIZATION
+            };
+            ok!(ctx.hashers.ironwood_hasher.init_with_perso(personalization));
 
             self.state = PcztParserState::WaitIronwoodAction;
         }
@@ -1189,10 +1187,13 @@ impl PcztParser {
             .hashers
             .ironwood_hasher
             .update(&[self.current_action.flags]));
-        ok!(ctx
-            .hashers
-            .ironwood_hasher
-            .update(&self.ironwood_value_balance.to_le_bytes()));
+        // ZIP 248 commits to the balance in the delta map alone.
+        if !ctx.tx_info.is_v7 {
+            ok!(ctx
+                .hashers
+                .ironwood_hasher
+                .update(&self.ironwood_value_balance.to_le_bytes()));
+        }
         // Anchor goes to the authorizing-data digest only — never included in the sighash.
         ok!(ctx
             .hashers
@@ -1309,7 +1310,14 @@ impl PcztParser {
             ));
         }
 
-        if let Some(signature_digest) = self.ironwood_signature_digest {
+        if tx_info.is_v7 {
+            compute_v7_shielded_signature_digest(
+                tx_info,
+                &self.pq_spent_outputs_digest()?,
+                V7_BUNDLE_IRONWOOD,
+                action_index,
+            )?;
+        } else if let Some(signature_digest) = self.ironwood_signature_digest {
             tx_info.signature_digest = signature_digest;
         } else {
             compute_shielded_signature_digest(
@@ -1390,7 +1398,9 @@ impl PcztParser {
         debug!("PCZT ironwood actions hashing done");
 
         self.state = PcztParserState::IronwoodActionsDone;
-        self.review_outputs(ctx)?;
+        if !ctx.tx_info.is_v7 {
+            self.review_outputs(ctx)?;
+        }
 
         // V6 defers the Orchard review here, so this is the last parse step: both
         // real-spend counts are final. When no signature will follow (every spend

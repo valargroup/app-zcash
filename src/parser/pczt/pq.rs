@@ -1,8 +1,8 @@
 //! Post-quantum outputs of a ZIP 248 v7 transaction.
 //!
 //! A PQ output is not a script: it is a value, a format byte, a scheme byte and a 32-byte
-//! commitment to the script that spends it. A v7 PCZT here is legacy inputs and outputs, the PQ
-//! inputs (see `pq_input`), then the PQ outputs. Shielded bundles are refused in v7.
+//! commitment to the script that spends it. The PQ outputs end the v7 PCZT after the optional shielded
+//! section and any PQ inputs.
 //!
 //! An output may name one of this device's Bonsai keys, with the tag the device returned when it
 //! set the key up. If the tag is good and the output pays that key's script, the output goes back
@@ -13,7 +13,7 @@
 use super::*;
 use crate::bonsai::{self, TAG_BYTES};
 use crate::consts::MAX_PCZT_V7_OUTPUTS_NUMBER;
-use crate::parser::compute::compute_v7_txid;
+use crate::parser::compute::{V7Bundles, compute_v7_txid};
 use crate::parser::personalization::{
     ZCASH_PQ_COMMITMENT_PERSONALIZATION, ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION,
 };
@@ -55,7 +55,7 @@ impl PcztParser {
         }
 
         let output_count: usize = ok!(CompactSize::read_t(&mut *reader));
-        // The transparent outputs are already on the review.
+        // Legacy transparent and retained shielded outputs already occupy review positions.
         if output_count > MAX_PCZT_V7_OUTPUTS_NUMBER.saturating_sub(ctx.tx_info.outputs.len()) {
             return Err(ParserError::from_str("Too many PCZT PQ outputs"));
         }
@@ -76,12 +76,12 @@ impl PcztParser {
         }
         ok!(CompactSize::write(hasher.as_writer(), output_count));
 
-        if output_count == 0 {
-            self.finalize_pq_outputs(ctx)
+        self.state = if output_count == 0 {
+            PcztParserState::PqOutputsDone
         } else {
-            self.state = PcztParserState::WaitPqOutput;
-            Ok(())
-        }
+            PcztParserState::WaitPqOutput
+        };
+        Ok(())
     }
 
     /// Reads one 42-byte PQ output and the key it may name, hashes the output and adds it to the
@@ -146,31 +146,50 @@ impl PcztParser {
 
         self.pq_output_parsed_count = self.pq_output_parsed_count.saturating_add(1);
         if self.pq_output_parsed_count == self.pq_output_count {
-            self.finalize_pq_outputs(ctx)?;
+            self.state = PcztParserState::PqOutputsDone;
         }
 
         Ok(())
     }
 
-    /// Reviews the transaction, then fixes its txid, which every v7 signature digest starts from.
-    fn finalize_pq_outputs(&mut self, ctx: &mut PcztParserCtx<'_>) -> Result<(), ParserError> {
-        self.state = PcztParserState::PqOutputsDone;
+    /// The review and txid use the same balances, once all bundle data has arrived.
+    pub(super) fn finalize_pq_outputs(
+        &mut self,
+        ctx: &mut PcztParserCtx<'_>,
+    ) -> Result<(), ParserError> {
         let mut pq_effects_digest = [0u8; 32];
         ok!(ctx
             .hashers
             .pq_effects_hasher
             .finalize(&mut pq_effects_digest));
 
-        self.review_outputs(ctx)?;
-
-        // `review_outputs` refused a negative fee, and v7 has no shielded value here.
-        let fee = ctx.tx_info.total_amount - self.total_output_amount;
-        compute_v7_txid(
-            ctx.tx_info,
-            &pq_effects_digest,
-            self.transparent_input_count > 0 || self.pq_input_count > 0,
-            fee,
-        )
+        let inputs = ok!(Zatoshis::from_u64(ctx.tx_info.total_amount));
+        let outputs = ok!(Zatoshis::from_u64(self.total_output_amount));
+        let has_inputs = self.transparent_input_count > 0 || self.pq_input_count > 0;
+        if !has_inputs {
+            // Without a public input ZIP 248 omits lock time from the signed effects.
+            ctx.tx_info.locktime = 0;
+        }
+        let has_transparent =
+            has_inputs || self.transparent_output_count > 0 || self.pq_output_count > 0;
+        let transparent = i64::from(zcash_protocol::value::ZatBalance::from(inputs))
+            - i64::from(zcash_protocol::value::ZatBalance::from(outputs));
+        for balance in [self.orchard_value_balance, self.ironwood_value_balance] {
+            ok!(Zatoshis::from_u64(balance.unsigned_abs()));
+        }
+        let bundles = V7Bundles {
+            transparent: has_transparent.then_some(transparent),
+            has_inputs,
+            orchard: self
+                .has_orchard_bundle
+                .then_some(self.orchard_value_balance),
+            ironwood: self
+                .has_ironwood_bundle
+                .then_some(self.ironwood_value_balance),
+            fee: self.transaction_fee(ctx.tx_info)?,
+        };
+        compute_v7_txid(ctx.tx_info, &pq_effects_digest, bundles)?;
+        self.review_outputs(ctx)
     }
 }
 

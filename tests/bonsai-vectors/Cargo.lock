@@ -504,6 +504,7 @@ name = "ledger-bonsai-vectors"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "nonempty",
  "pbkdf2",
  "secrecy",
  "serde",

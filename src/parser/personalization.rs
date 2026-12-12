@@ -68,6 +68,8 @@ pub const ZCASH_ORCHARD_AUTH_HASH_PERSONALIZATION_V6: &[u8; 16] = b"ZTxAuthOrcha
 // Byte-identical to Common's `zcash_primitives::transaction::{v7, sighash_v7}`, which the v7 vectors
 // in `tests/bonsai-vectors` come from. The amounts and scripts digests keep their ZIP 244 strings.
 
+pub const ZCASH_ORCHARD_HASH_PERSONALIZATION_V7: &[u8; 16] = b"ZTxIdOrchardH_v7";
+pub const ZCASH_IRONWOOD_HASH_PERSONALIZATION_V7: &[u8; 16] = b"ZTxIdIronwd_Hash";
 pub const ZCASH_HEADERS_HASH_PERSONALIZATION_V7: &[u8; 16] = b"ZTxIdHeadersH_v7";
 pub const ZCASH_TRANSPARENT_HASH_PERSONALIZATION_V7: &[u8; 16] = b"ZTxIdTranspaH_v7";
 pub const ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION: &[u8; 16] = b"ZTxIdPqTrnspHash";

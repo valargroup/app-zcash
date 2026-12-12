@@ -280,7 +280,7 @@ class ZcashCommandSender:
         response: RAPDU,
         mode: GetVkMode,
         continue_response: bool = False,
-    ) -> RAPDU:
+    ) -> ApduResponse | RAPDU:
         if continue_response or mode != GetVkMode.UFVK or len(response.data) < 2:
             return response
 
@@ -1138,8 +1138,7 @@ class ZcashCommandSender:
         pq_outputs: list[PcztPqOutput] | None = None,
         pq_inputs: list[PcztPqInput] | None = None,
     ) -> Generator[None, None, None]:
-        """Sends a PCZT. A v7 one (`pq_outputs` given) ends with its PQ inputs, if any, then its PQ
-        outputs, which run the review."""
+        """Send both shielded sections together. V7 always reviews on the final PQ output packet."""
         self.trusted_inputs = []
         self.pczt_transparent_inputs = transparent_inputs
         self.pczt_transparent_outputs = transparent_outputs
@@ -1150,10 +1149,15 @@ class ZcashCommandSender:
             self.pczt_transparent_outputs,
         )
 
+        if pczt_global.tx_version == 7 and (orchard_bundle is not None or ironwood_bundle is not None):
+            self._send_pczt_orchard_actions_sync(orchard_bundle or PcztOrchardBundle([], 0, 0, bytes(32)))
+            with self._send_pczt_ironwood_actions(ironwood_bundle or PcztIronwoodBundle([], 0, 0, bytes(32))):
+                pass
+
         if pq_inputs:
             self._send_pczt_pq_inputs(pq_inputs)
-        if pq_outputs is not None:
-            with self._send_pczt_pq_outputs(pq_outputs) as response:
+        if pczt_global.tx_version == 7 or pq_outputs is not None:
+            with self._send_pczt_pq_outputs(pq_outputs or []) as response:
                 yield response
         elif ironwood_bundle is None:
             if orchard_bundle is None:

@@ -881,7 +881,6 @@ pub struct PcztParser {
     orchard_fvk: Option<RetainedOrchardFvk>,
     // Normalized scalar for the same path; wiped before review or on reset.
     orchard_validation_key: Option<OrchardValidationKey>,
-    is_v6_tx: bool,
     has_orchard_bundle: bool,
     has_ironwood_bundle: bool,
     ironwood_action_count: usize,
@@ -942,7 +941,6 @@ impl PcztParser {
             orchard_spending_key_path: None,
             orchard_fvk: None,
             orchard_validation_key: None,
-            is_v6_tx: false,
             has_orchard_bundle: false,
             has_ironwood_bundle: false,
             ironwood_action_count: 0,
@@ -1056,16 +1054,19 @@ impl PcztParser {
         matches!(self.state, PcztParserState::IronwoodActionsDone)
     }
 
-    /// Whether every PQ output of a v7 transaction is parsed, which means it was reviewed.
+    /// Whether every PQ output of a v7 transaction is parsed.
     pub fn is_pq_outputs_finished(&self) -> bool {
         matches!(self.state, PcztParserState::PqOutputsDone)
     }
 
     pub fn is_ready_to_sign(&self) -> bool {
-        let orchard_done = !self.has_orchard_bundle || self.is_orchard_actions_finished();
-        let ironwood_done =
-            !self.is_v6_tx || !self.has_ironwood_bundle || self.is_ironwood_actions_finished();
-        orchard_done && ironwood_done && self.outputs_reviewed
+        self.outputs_reviewed
+            && match self.pczt_version {
+                PCZT_VERSION_1 => self.is_orchard_actions_finished(),
+                PCZT_VERSION_2 => self.is_ironwood_actions_finished(),
+                PCZT_VERSION_3 => self.is_pq_outputs_finished(),
+                _ => false,
+            }
     }
 
     pub fn is_finished(&self) -> bool {
@@ -1222,6 +1223,7 @@ impl PcztParser {
         &mut self,
         ctx: &mut PcztParserCtx<'_>,
         data: &[u8],
+        finished: bool,
     ) -> Result<(), ParserError> {
         let result = (|| {
             let mut reader = ByteReader::new(data);
@@ -1230,7 +1232,9 @@ impl PcztParser {
                 let prev_state = self.state;
 
                 match self.state {
-                    PcztParserState::TransparentOutputsDone | PcztParserState::PqInputsDone => {
+                    PcztParserState::TransparentOutputsDone
+                    | PcztParserState::IronwoodActionsDone
+                    | PcztParserState::PqInputsDone => {
                         self.parse_pq_outputs_start(ctx, &mut reader)?
                     }
                     PcztParserState::WaitPqOutput => self.parse_pq_output(ctx, &mut reader)?,
@@ -1247,6 +1251,12 @@ impl PcztParser {
                 }
             }
 
+            if data.is_empty() || finished != self.is_pq_outputs_finished() {
+                return Err(ParserError::from_sw(AppSW::WrongApduLength));
+            }
+            if finished {
+                self.finalize_pq_outputs(ctx)?;
+            }
             Ok(())
         })();
 
@@ -1259,6 +1269,9 @@ impl PcztParser {
         data: &[u8],
     ) -> Result<(), ParserError> {
         let result = (|| {
+            if ctx.tx_info.is_v7 && data.is_empty() {
+                return Err(ParserError::from_sw(AppSW::WrongApduLength));
+            }
             let mut reader = ByteReader::new(data);
 
             while reader.remaining_len() > 0 {
@@ -1323,6 +1336,9 @@ impl PcztParser {
         data: &[u8],
     ) -> Result<(), ParserError> {
         let result = (|| {
+            if ctx.tx_info.is_v7 && data.is_empty() {
+                return Err(ParserError::from_sw(AppSW::WrongApduLength));
+            }
             let mut reader = ByteReader::new(data);
 
             while reader.remaining_len() > 0 {

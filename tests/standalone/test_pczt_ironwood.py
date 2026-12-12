@@ -1089,20 +1089,51 @@ def test_pczt_v7_pq_output_rejected(backend, transparent_count: int, packet: byt
     assert client.get_version().status == 0x9000
 
 
-def test_pczt_v7_orchard_bundle_rejected(backend):
-    """A v7 PCZT ends with its PQ outputs; its txid has no room for a shielded bundle yet."""
+@pytest.mark.parametrize(
+    "commands",
+    [
+        [InsType.PCZT_IRONWOOD_ACTION],
+        [InsType.PCZT_ORCHARD_ACTION, InsType.PCZT_ORCHARD_ACTION],
+        [InsType.PCZT_ORCHARD_ACTION, InsType.PCZT_PQ_OUTPUT],
+        [InsType.PCZT_ORCHARD_ACTION, InsType.PCZT_PQ_INPUT],
+        [InsType.PCZT_ORCHARD_ACTION, InsType.PCZT_IRONWOOD_ACTION, InsType.PCZT_IRONWOOD_ACTION],
+    ],
+)
+def test_pczt_v7_bundle_order(backend, commands):
     client = ZcashCommandSender(backend)
+    client._send_pczt_header(_v7_global())
+    client._send_pczt_transparent_inputs([])
+    client._send_pczt_transparent_outputs_sync([])
+    for command in commands[:-1]:
+        backend.exchange(cla=CLA, ins=command, p1=P1.P1_FIRST, p2=P2.P2_NONE, data=b"\0")
+    with pytest.raises(ExceptionRAPDU) as error:
+        backend.exchange(cla=CLA, ins=commands[-1], p1=P1.P1_FIRST, p2=P2.P2_NONE, data=b"\0")
+    assert error.value.status == Errors.SW_BAD_STATE
 
-    with pytest.raises(ExceptionRAPDU) as e:
-        with client.send_pczt(
-            pczt_global=_v7_global(),
-            transparent_inputs=[_transparent_input_300k()],
-            transparent_outputs=[_TRANSPARENT_OUTPUT_299K],
-        ):
+
+@pytest.mark.parametrize("end", ["orchard", "ironwood", "sign", "unfinished", "truncated"])
+def test_pczt_v7_requires_final_pq_output(backend, end):
+    client = ZcashCommandSender(backend)
+    client._send_pczt_header(_v7_global())
+    client._send_pczt_transparent_inputs([])
+    client._send_pczt_transparent_outputs_sync([_TRANSPARENT_OUTPUT_299K])
+    errors = {
+        "sign": Errors.SW_CONDITIONS_OF_USE_NOT_SATISFIED,
+        "unfinished": Errors.SW_APP_WRONG_APDU_LENGTH,
+        "truncated": Errors.SW_APP_WRONG_APDU_LENGTH,
+    }
+    with pytest.raises(ExceptionRAPDU) as error:
+        with client._send_pczt_orchard_actions(_valid_orchard_bundle(), pczt_finished=end == "orchard"):
             pass
-
-    assert e.value.status == Errors.SW_INVALID_TRANSACTION
-    assert client.get_version().status == 0x9000
+        with client._send_pczt_ironwood_actions(PcztIronwoodBundle([], 0, 0, bytes(32)), pczt_finished=end == "ironwood"):
+            pass
+        if end == "sign":
+            client.pczt_sign_orchard()
+        elif end == "unfinished":
+            backend.exchange(cla=CLA, ins=InsType.PCZT_PQ_OUTPUT, p1=P1.P1_FIRST, p2=P2.P2_NONE, data=b"\0")
+        elif end == "truncated":
+            backend.exchange(cla=CLA, ins=InsType.PCZT_PQ_OUTPUT, p1=P1.P1_FIRST, p2=P2.P2_PCZT_FINISHED, data=b"\1")
+    assert error.value.status == errors.get(end, Errors.SW_BAD_STATE)
 
 
 def test_pczt_pq_outputs_on_v6_rejected(backend):

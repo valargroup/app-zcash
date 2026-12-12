@@ -10,6 +10,12 @@
 //! cd /tmp && cargo run --manifest-path <repo>/tests/bonsai-vectors/Cargo.toml \
 //!   --target "$HOST" --target-dir /tmp/bonsai-host -- <repo>/tests/sighash-vectors/fixtures.json
 //! ```
+//!
+//! For mixed V7 vectors run `python -m standalone.test_pczt_v7` from tests/.
+//! Pipe its output into the same binary with `--shielded` in place of the fixture path.
+//! The result is tests/standalone/v7_digests.json.
+
+mod shielded;
 
 use std::{env, fs};
 
@@ -283,6 +289,10 @@ fn first_input_sighash(
 
 fn main() {
     let path = env::args().nth(1).expect("path to fixtures.json");
+    if path == "--shielded" {
+        shielded::generate();
+        return;
+    }
     let fixtures: std::collections::BTreeMap<String, Fixture> =
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
 

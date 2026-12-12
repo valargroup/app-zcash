@@ -12,6 +12,8 @@
 //! they are used strictly one after another.
 
 use super::*;
+use crate::parser::compute::{V7_BUNDLE_ORCHARD, compute_v7_shielded_signature_digest};
+use crate::parser::personalization::ZCASH_ORCHARD_HASH_PERSONALIZATION_V7;
 use crate::tx::TxOutputMemo;
 use ::orchard::bundle::BundleVersion;
 
@@ -23,11 +25,6 @@ impl PcztParser {
         reader: &mut ByteReader<'_>,
     ) -> Result<(), ParserError> {
         debug!("PCZT orchard actions start");
-
-        // A v7 PCZT carries no shielded bundle yet; its txid here covers the transparent one only.
-        if ctx.tx_info.is_v7 {
-            return Err(ParserError::from_str("Orchard bundle on a V7 transaction"));
-        }
 
         let action_count: usize = ok!(CompactSize::read_t(&mut *reader));
         if action_count > MAX_PCZT_ORCHARD_ACTIONS_NUMBER {
@@ -81,8 +78,12 @@ impl PcztParser {
                 .tx_non_compact_hasher
                 .init_with_perso(ZCASH_ORCHARD_ACTIONS_NONCOMPACT_HASH_PERSONALIZATION));
 
-            // V6: switch bundle-level personalization; action-level strings are unchanged.
-            if ctx.tx_info.is_v6 {
+            if ctx.tx_info.is_v7 {
+                ok!(ctx
+                    .hashers
+                    .orchard_hasher
+                    .init_with_perso(ZCASH_ORCHARD_HASH_PERSONALIZATION_V7));
+            } else if ctx.tx_info.is_v6 {
                 ok!(ctx
                     .hashers
                     .orchard_hasher
@@ -370,7 +371,7 @@ impl PcztParser {
     ) -> Result<(), ParserError> {
         // V5 Orchard uses orchard_insecure_v1 (current mainnet, pre-NU6.2).
         // V6 Orchard uses orchard_v3 (NU6.3, enables cross-address flag bit 2).
-        let bundle_version = if ctx.tx_info.is_v6 {
+        let bundle_version = if ctx.tx_info.is_v6 || ctx.tx_info.is_v7 {
             BundleVersion::orchard_v3()
         } else {
             BundleVersion::orchard_insecure_v1()
@@ -920,6 +921,16 @@ impl PcztParser {
         is_change: bool,
         retention: &mut common::OutputRetention,
     ) -> Result<(), ParserError> {
+        // Under NU8, a valued Orchard output can only return to the spent address.
+        if ctx.tx_info.is_v7
+            && output.value != 0
+            && (!is_change
+                || self.current_action.output_recipient != self.current_action.spend_recipient)
+        {
+            return Err(ParserError::from_str(
+                "V7 Orchard output must return to the spent address",
+            ));
+        }
         let user_address = self.current_action.output_user_address.as_ref();
         // Change is hidden from the review, so an address declared for it would never be shown.
         if is_change && user_address.is_some() {
@@ -1175,12 +1186,15 @@ impl PcztParser {
             .hashers
             .orchard_hasher
             .update(&[self.current_action.flags]));
-        ok!(ctx
-            .hashers
-            .orchard_hasher
-            .update(&self.orchard_value_balance.to_le_bytes()));
-        // V6: anchor goes to the authorizing-data digest, not the sighash.
-        if !ctx.tx_info.is_v6 {
+        // ZIP 248 commits to the balance in the delta map alone.
+        if !ctx.tx_info.is_v7 {
+            ok!(ctx
+                .hashers
+                .orchard_hasher
+                .update(&self.orchard_value_balance.to_le_bytes()));
+        }
+        // From V6 the anchor is authorizing data.
+        if !ctx.tx_info.is_v6 && !ctx.tx_info.is_v7 {
             ok!(ctx.hashers.orchard_hasher.update(anchor));
         }
         ok!(ctx
@@ -1301,7 +1315,14 @@ impl PcztParser {
             ));
         }
 
-        if let Some(signature_digest) = self.orchard_signature_digest {
+        if tx_info.is_v7 {
+            compute_v7_shielded_signature_digest(
+                tx_info,
+                &self.pq_spent_outputs_digest()?,
+                V7_BUNDLE_ORCHARD,
+                action_index,
+            )?;
+        } else if let Some(signature_digest) = self.orchard_signature_digest {
             tx_info.signature_digest = signature_digest;
         } else {
             compute_shielded_signature_digest(
@@ -1394,14 +1415,8 @@ impl PcztParser {
         debug!("PCZT orchard actions hashing done");
 
         self.state = PcztParserState::OrchardActionsDone;
-        // For V6, defer the user review to Ironwood finalization so that the fee display
-        // includes both the Orchard and Ironwood value balances (review_outputs sums them).
-        // Invariant: every V6 (NU6.3) transaction sends an Ironwood bundle — empty when it holds no
-        // action, which is still finalized — so finalize_ironwood_actions always runs after this
-        // point and invokes review_outputs. A V6 PCZT that omits the bundle command altogether
-        // leaves outputs_reviewed = false, permanently blocking signing: the correct fail-closed
-        // behavior for an out-of-spec transaction.
-        if ctx.tx_info.is_v6 {
+        // V6 reviews at Ironwood finalization, V7 at the last PQ output packet.
+        if ctx.tx_info.is_v6 || ctx.tx_info.is_v7 {
             return Ok(());
         }
         self.review_outputs(ctx)?;

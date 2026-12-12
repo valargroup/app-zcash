@@ -293,6 +293,19 @@ impl PcztParser {
         });
     }
 
+    pub(super) fn transaction_fee(&self, tx: &TxInfo) -> Result<u64, ParserError> {
+        let net = i128::from(tx.total_amount) - i128::from(self.total_output_amount)
+            + i128::from(self.orchard_value_balance)
+            + i128::from(self.ironwood_value_balance);
+        let fee =
+            u64::try_from(net).map_err(|_| ParserError::from_str("PCZT fee value out of range"))?;
+        if tx.is_v7 {
+            // ZIP 2002 limits the explicit fee to MAX_MONEY.
+            ok!(Zatoshis::from_u64(fee));
+        }
+        Ok(fee)
+    }
+
     pub(super) fn review_outputs(
         &mut self,
         ctx: &mut PcztParserCtx<'_>,
@@ -305,26 +318,14 @@ impl PcztParser {
             ));
         }
 
-        let ironwood_vb: i64 = self.ironwood_value_balance;
-        let fees_i128 = i128::from(ctx.tx_info.total_amount)
-            + i128::from(self.orchard_value_balance)
-            + i128::from(ironwood_vb)
-            - i128::from(self.total_output_amount);
-
-        if fees_i128 < 0 {
-            return Err(ParserError::from_str("Failed to calculate PCZT fees"));
-        }
-
-        let fees = u64::try_from(fees_i128)
-            .map_err(|_| ParserError::from_str("PCZT fee value out of range"))?;
-
+        let fees = self.transaction_fee(ctx.tx_info)?;
         debug!(
             "PCZT fees: {}, transparent_input_total={}, transparent_output_total={}, orchard_value_balance={}, ironwood_value_balance={}",
             fees,
             ctx.tx_info.total_amount,
             self.total_output_amount,
             self.orchard_value_balance,
-            ironwood_vb
+            self.ironwood_value_balance
         );
 
         if self.output_refused {
@@ -359,7 +360,7 @@ impl PcztParser {
             reveal_self_transfer_outputs(ctx.tx_info).map_err(ParserError::from_sw)?;
         }
 
-        let spent_from_public = self.transparent_input_count > 0;
+        let spent_from_public = self.transparent_input_count > 0 || self.pq_input_count > 0;
         let transfer_type =
             TransferType::classify(spent_from_public, spent_from_private, &ctx.tx_info.outputs);
         // No validation remains: wipe every IVK and the OVK before the review wait.
