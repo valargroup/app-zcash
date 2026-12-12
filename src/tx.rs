@@ -348,6 +348,19 @@ pub fn check_change_returns_to_signing_account(
     Ok(())
 }
 
+/// [`check_change_returns_to_signing_account`] for a PQ input, whose Bonsai key belongs to
+/// `account`.
+pub fn check_change_returns_to_pq_account(tx_info: &TxInfo, account: u32) -> Result<(), AppSW> {
+    match tx_info.change_account {
+        // The recorded account keeps its hardening bit.
+        Some(change_account) if change_account != account | 0x8000_0000 => {
+            error!("Change account differs from the signing account");
+            Err(AppSW::ConditionsOfUseNotSatisfied)
+        }
+        _ => Ok(()),
+    }
+}
+
 pub enum SupportedTxVersion {
     V4,
     V5,

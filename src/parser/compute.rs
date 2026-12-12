@@ -4,8 +4,8 @@ use crate::consts::{
 use crate::parser::personalization::{
     ZCASH_EFFECTS_BUNDLES_HASH_PERSONALIZATION, ZCASH_HEADERS_HASH_PERSONALIZATION_V7,
     ZCASH_IRONWOOD_HASH_PERSONALIZATION, ZCASH_ORCHARD_HASH_PERSONALIZATION_V6,
-    ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION, ZCASH_SIGHASH_V7_PERSONALIZATION,
-    ZCASH_TRANSPARENT_HASH_PERSONALIZATION_V7, ZCASH_VALUE_POOL_DELTAS_HASH_PERSONALIZATION,
+    ZCASH_SIGHASH_V7_PERSONALIZATION, ZCASH_TRANSPARENT_HASH_PERSONALIZATION_V7,
+    ZCASH_VALUE_POOL_DELTAS_HASH_PERSONALIZATION,
 };
 use crate::parser::personalization::{
     ZCASH_HEADERS_HASH_PERSONALIZATION, ZCASH_SAPLING_HASH_PERSONALIZATION,
@@ -484,12 +484,28 @@ pub fn compute_v7_txid(
     Ok(())
 }
 
-/// Sets `tx_info.signature_digest` to the ZIP 248 variant 0 digest that the legacy transparent
-/// input at `index` signs: the txid, the amounts and scripts of every legacy input,
-/// `pq_spent_outputs_digest` (S.4b), the transparent bundle id, then the input's own outpoint,
-/// amount, script, sequence and two-byte position. Variant 0 allows `SIGHASH_ALL` only.
+/// Starts both ZIP 248 variant 0 digests with the txid, legacy amounts and scripts,
+/// spent PQ coins (S.4b) and the transparent bundle id.
+fn write_v7_signature_prefix(
+    hasher: &mut Blake2b_256,
+    tx_info: &TxInfo,
+    pq_spent_outputs_digest: &[u8; 32],
+) -> Result<(), ParserError> {
+    ok!(hasher.init_with_perso(ZCASH_SIGHASH_V7_PERSONALIZATION));
+    ok!(hasher.update(&[V7_SIGHASH_VARIANT_0]));
+    ok!(hasher.update(&tx_info.v7_txid));
+    ok!(hasher.update(&tx_info.amounts_hash));
+    ok!(hasher.update(&tx_info.scripts_hash));
+    ok!(hasher.update(pq_spent_outputs_digest));
+    ok!(hasher.update(&V7_BUNDLE_TRANSPARENT));
+    Ok(())
+}
+
+/// Appends the legacy input's outpoint, amount, script, sequence and position to the
+/// shared prefix and sets `tx_info.signature_digest`. Variant 0 allows `SIGHASH_ALL` only.
 pub fn compute_v7_transparent_signature_digest(
     tx_info: &mut TxInfo,
+    pq_spent_outputs_digest: &[u8; 32],
     prevout: &[u8],
     amount: &[u8; 8],
     script_pubkey: &[u8],
@@ -500,16 +516,8 @@ pub fn compute_v7_transparent_signature_digest(
         .map_err(|_| ParserError::from_str("v7 transparent input index out of range"))?;
     tx_info.sighash_type = SIGHASH_ALL;
 
-    // This version spends no PQ coins, so S.4b hashes none.
-    let pq_spent_outputs_digest = empty_digest(ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION)?;
     let mut hasher = Blake2b_256::default();
-    ok!(hasher.init_with_perso(ZCASH_SIGHASH_V7_PERSONALIZATION));
-    ok!(hasher.update(&[V7_SIGHASH_VARIANT_0]));
-    ok!(hasher.update(&tx_info.v7_txid));
-    ok!(hasher.update(&tx_info.amounts_hash));
-    ok!(hasher.update(&tx_info.scripts_hash));
-    ok!(hasher.update(&pq_spent_outputs_digest));
-    ok!(hasher.update(&V7_BUNDLE_TRANSPARENT));
+    write_v7_signature_prefix(&mut hasher, tx_info, pq_spent_outputs_digest)?;
     ok!(hasher.update(prevout));
     ok!(hasher.update(amount));
     write_transparent_script(hasher.as_writer(), script_pubkey)?;
@@ -519,4 +527,31 @@ pub fn compute_v7_transparent_signature_digest(
     debug!("v7 signature hash: {}", HexSlice(&tx_info.signature_digest));
 
     Ok(())
+}
+
+/// Appends the PQ context tag and the input's outpoint, spent coin, sequence and
+/// position to the shared prefix and returns the digest to sign.
+pub fn compute_v7_pq_signature_digest(
+    tx_info: &TxInfo,
+    pq_spent_outputs_digest: &[u8; 32],
+    prevout: &[u8],
+    coin: &[u8],
+    sequence: u32,
+    index: usize,
+) -> Result<[u8; 32], ParserError> {
+    use crate::parser::personalization::ZCASH_PQ_SIGNATURE_CONTEXT_TAG;
+
+    let index = u16::try_from(index)
+        .map_err(|_| ParserError::from_str("v7 PQ input index out of range"))?;
+    let mut digest = [0u8; 32];
+    let mut hasher = Blake2b_256::default();
+    write_v7_signature_prefix(&mut hasher, tx_info, pq_spent_outputs_digest)?;
+    ok!(hasher.update(ZCASH_PQ_SIGNATURE_CONTEXT_TAG));
+    ok!(hasher.update(prevout));
+    ok!(hasher.update(coin));
+    ok!(hasher.update(&sequence.to_le_bytes()));
+    ok!(hasher.update(&index.to_le_bytes()));
+    ok!(hasher.finalize(&mut digest));
+    debug!("v7 PQ signature hash: {}", HexSlice(&digest));
+    Ok(digest)
 }
