@@ -24,6 +24,11 @@ impl PcztParser {
     ) -> Result<(), ParserError> {
         debug!("PCZT orchard actions start");
 
+        // A v7 PCZT carries no shielded bundle yet; its txid here covers the transparent one only.
+        if ctx.tx_info.is_v7 {
+            return Err(ParserError::from_str("Orchard bundle on a V7 transaction"));
+        }
+
         let action_count: usize = ok!(CompactSize::read_t(&mut *reader));
         if action_count > MAX_PCZT_ORCHARD_ACTIONS_NUMBER {
             return Err(ParserError::from_str("Too many PCZT orchard actions"));

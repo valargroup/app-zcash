@@ -78,11 +78,14 @@ use crate::consts::{
     P2_PCZT_CONTINUE, P2_PCZT_FINISHED, P2ShieldedAddrMode, P2VkMode,
 };
 use crate::consts::{
-    INS_PCZT_IRONWOOD_ACTION, INS_PCZT_SIGN_IRONWOOD, MAX_PCZT_IRONWOOD_ACTIONS_NUMBER,
+    INS_PCZT_IRONWOOD_ACTION, INS_PCZT_PQ_OUTPUT, INS_PCZT_SIGN_IRONWOOD,
+    MAX_PCZT_IRONWOOD_ACTIONS_NUMBER,
 };
 #[cfg(feature = "heap_probe")]
 use crate::handlers::heap_probe::handler_heap_probe;
-use crate::handlers::pczt::{handler_pczt_ironwood_action, handler_pczt_sign_ironwood};
+use crate::handlers::pczt::{
+    handler_pczt_ironwood_action, handler_pczt_pq_output, handler_pczt_sign_ironwood,
+};
 use crate::swap::panic_handler::get_swap_panic_handler;
 use crate::{
     consts::{
@@ -231,6 +234,11 @@ pub enum Instruction {
     PcztSignIronwood {
         action_index: usize,
     },
+    PcztPqOutput {
+        first: bool,
+        last: bool,
+        finished: bool,
+    },
     PcztInvalid {
         sw: AppSW,
     },
@@ -333,6 +341,15 @@ impl TryFrom<ApduHeader> for Instruction {
                     action_index: p2 as usize,
                 })
             }
+            (INS_PCZT_PQ_OUTPUT, p1, P2_PCZT_CONTINUE | P2_PCZT_FINISHED)
+                if p1 == P1_FIRST || p1 == P1_NEXT || p1 == P1_LAST =>
+            {
+                Ok(Instruction::PcztPqOutput {
+                    first: value.p1 == P1_FIRST,
+                    last: value.p1 == P1_LAST,
+                    finished: value.p2 == P2_PCZT_FINISHED,
+                })
+            }
             (INS_PCZT_IRONWOOD_ACTION, p1, P2_PCZT_CONTINUE | P2_PCZT_FINISHED)
                 if p1 == P1_FIRST || p1 == P1_NEXT || p1 == P1_LAST =>
             {
@@ -359,7 +376,7 @@ impl TryFrom<ApduHeader> for Instruction {
             ) => Ok(Instruction::PcztInvalid {
                 sw: AppSW::WrongP1P2,
             }),
-            (INS_PCZT_IRONWOOD_ACTION | INS_PCZT_SIGN_IRONWOOD, _, _) => {
+            (INS_PCZT_IRONWOOD_ACTION | INS_PCZT_SIGN_IRONWOOD | INS_PCZT_PQ_OUTPUT, _, _) => {
                 Ok(Instruction::PcztInvalid {
                     sw: AppSW::WrongP1P2,
                 })
@@ -435,7 +452,10 @@ fn show_status_and_home_if_needed(
             Instruction::PcztSignTransparent { .. } | Instruction::PcztSignOrchard { .. },
             AppSW::Ok,
         ) if tx_ctx.is_finished() => (true, StatusType::Transaction),
-        (Instruction::PcztIronwoodAction { .. }, AppSW::Deny)
+        (
+            Instruction::PcztIronwoodAction { .. } | Instruction::PcztPqOutput { .. },
+            AppSW::Deny,
+        )
         | (Instruction::PcztSignIronwood { .. }, AppSW::Ok)
             if tx_ctx.is_finished() =>
         {
@@ -458,7 +478,9 @@ fn show_status_and_home_if_needed(
         tx_ctx.home.show_and_return();
     } else if matches!(
         ins,
-        Instruction::PcztOrchardAction { .. } | Instruction::PcztIronwoodAction { .. }
+        Instruction::PcztOrchardAction { .. }
+            | Instruction::PcztIronwoodAction { .. }
+            | Instruction::PcztPqOutput { .. }
     ) && *status != AppSW::Ok
     {
         // A consent answered earlier in the session would otherwise stay on screen.
@@ -578,28 +600,24 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
         let is_error = status != AppSW::Ok;
         let is_finished = tx_ctx.is_finished();
 
-        // Reset transaction context in case of error during transaction signing
-        if let (
-            Instruction::GetTrustedInput { .. }
-            | Instruction::HashInputStart { .. }
-            | Instruction::HashFinalizeFull { .. }
-            | Instruction::HashSign
-            | Instruction::PcztHeader
-            | Instruction::PcztTransparentInput { .. }
-            | Instruction::PcztTransparentOutput { .. }
-            | Instruction::PcztOrchardAction { .. }
-            | Instruction::PcztSignTransparent { .. }
-            | Instruction::PcztSignOrchard { .. }
-            | Instruction::PcztInvalid { .. },
-            true,
-        ) = (&ins, is_error)
-        {
-            tx_ctx.reset(Default::default());
-        }
-        if let (
-            Instruction::PcztIronwoodAction { .. } | Instruction::PcztSignIronwood { .. },
-            true,
-        ) = (ins, is_error)
+        if is_error
+            && matches!(
+                ins,
+                Instruction::GetTrustedInput { .. }
+                    | Instruction::HashInputStart { .. }
+                    | Instruction::HashFinalizeFull { .. }
+                    | Instruction::HashSign
+                    | Instruction::PcztHeader
+                    | Instruction::PcztTransparentInput { .. }
+                    | Instruction::PcztTransparentOutput { .. }
+                    | Instruction::PcztOrchardAction { .. }
+                    | Instruction::PcztIronwoodAction { .. }
+                    | Instruction::PcztPqOutput { .. }
+                    | Instruction::PcztSignTransparent { .. }
+                    | Instruction::PcztSignOrchard { .. }
+                    | Instruction::PcztSignIronwood { .. }
+                    | Instruction::PcztInvalid { .. }
+            )
         {
             tx_ctx.reset(Default::default());
         }
@@ -664,6 +682,11 @@ fn handle_apdu<'a>(
         Instruction::PcztSignIronwood { action_index } => {
             handler_pczt_sign_ironwood(command, ctx, *action_index)
         }
+        Instruction::PcztPqOutput {
+            first,
+            last,
+            finished,
+        } => handler_pczt_pq_output(command, ctx, *first, *last, *finished),
         Instruction::PcztInvalid { sw } => {
             ctx.pczt_parser.reset();
             Err(*sw)

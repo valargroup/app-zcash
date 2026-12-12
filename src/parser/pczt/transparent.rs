@@ -1,4 +1,5 @@
 use super::*;
+use crate::parser::compute::compute_v7_transparent_signature_digest;
 use crate::utils::base58_address::{OutputScriptHash, output_script_hash};
 
 #[derive(Debug, Clone, Copy)]
@@ -532,6 +533,18 @@ impl PcztParser {
             .transparent_inputs
             .get(input_index)
             .ok_or_else(|| ParserError::from_str("Bad PCZT transparent input index"))?;
+
+        if tx_info.is_v7 {
+            compute_v7_transparent_signature_digest(
+                tx_info,
+                &input.prevout,
+                &input.amount,
+                &input.script_pubkey,
+                input.sequence,
+                input_index,
+            )?;
+            return Ok(SIGHASH_ALL);
+        }
 
         let txin_sig_digest = transparent_input_txin_signature_digest(
             &input.prevout,

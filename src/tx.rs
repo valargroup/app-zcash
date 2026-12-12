@@ -46,6 +46,9 @@ pub struct Hashers {
     pub v4_tx_hasher: Sha2_256,
 
     pub ironwood_hasher: Blake2b_256,
+
+    // ZIP 248 PQ effects digest of a v7 transaction, fed while its PQ outputs are parsed.
+    pub pq_effects_hasher: Blake2b_256,
 }
 
 impl Hashers {
@@ -238,6 +241,12 @@ pub struct TxInfo {
     pub is_v6: bool,
     pub has_ironwood_bundle: bool,
     pub branch_id_raw: u32,
+    /// A ZIP 248 v7 transaction, signed with `compute_v7_transparent_signature_digest` instead of
+    /// the v5/v6 digest tree.
+    pub is_v7: bool,
+    /// ZIP 248 transaction id of a v7 transaction, fixed once its outputs are reviewed. Every v7
+    /// signature digest starts from it.
+    pub v7_txid: [u8; 32],
 
     pub orchard_decipher_keys: Option<OrchardDecipherKeys>,
     /// IVKs of the other seed accounts paid, derived once each; wiped with the source keys.
