@@ -1,7 +1,9 @@
 """Bonsai signatures of PQ inputs, checked against Common's ZIP 248 digests and the reference verifier."""
 
 import hashlib
+import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from application_client.pczt import (
@@ -90,7 +92,7 @@ def _legacy_input() -> PcztTransparentInput:
 def _payment(legacy: bool) -> PcztTransparentOutput:
     return PcztTransparentOutput(
         value=(LEGACY_VALUE if legacy else 0) + PQ_COIN_VALUE - (MIXED_FEE if legacy else FEE),
-        script_pubkey=p2pkh_script(bytes([0x42] * 20))
+        script_pubkey=p2pkh_script(bytes([0x42] * 20)),
     )
 
 
@@ -252,15 +254,23 @@ def test_pq_signs_32_inputs_with_change(backend, scenario_navigator: NavigateWit
     client = ZcashCommandSender(backend)
     key = set_up_key(client, 0, 0)
     inputs = [replace(_pq_input(key), prevout_index=i) for i in range(32)]
-    payment = PcztPqOutput(value=len(inputs) * PQ_COIN_VALUE - PQ_CHANGE_VALUE - FEE, commitment=bytes([42]) * 32)
+    vector = json.loads(Path(__file__).with_name("pq_32.json").read_text())
+    digests = vector["digests"]
+    assert len(digests) == len(inputs)
+    paid = len(inputs) * PQ_COIN_VALUE - PQ_CHANGE_VALUE - vector["fee"]
+    payment = PcztPqOutput(value=paid, commitment=bytes([42]) * 32)
 
     with client.send_pczt(V7_GLOBAL, [], [], pq_inputs=inputs, pq_outputs=[payment, _pq_change(key, 0, 0)]):
         review_approve(scenario_navigator, None, compare=False)
 
+    signatures = [""] * len(inputs)
     for position, index in enumerate(reversed(range(len(inputs))), start=1):
         if position in (1, 7, 32):
             backend.wait_for_text_on_screen(f"Signing {position}/32")
-        assert len(sign_pq_input(client, key, index)) == 7812
+        signature = sign_pq_input(client, key, index)
+        assert verify(key.public_key, bytes.fromhex(digests[index]), signature, PQ_SIGNING_CONTEXT), index
+        signatures[index] = signature.hex()
+    save_signatures("pq_32", {"pq": signatures})
 
     # The last distinct input ends the approval.
     backend.wait_for_home_screen()
@@ -288,9 +298,7 @@ def test_pq_change_signs(backend, scenario_navigator: NavigateWithScenario):
     change_key = set_up_key(client, 0, 1)
     payment = replace(_payment(False), value=PQ_COIN_VALUE - FEE - PQ_CHANGE_VALUE)
 
-    with client.send_pczt(
-        V7_GLOBAL, [], [payment], pq_inputs=[_pq_input(key)], pq_outputs=[_pq_change(change_key, 0, 1)]
-    ):
+    with client.send_pczt(V7_GLOBAL, [], [payment], pq_inputs=[_pq_input(key)], pq_outputs=[_pq_change(change_key, 0, 1)]):
         review_approve(scenario_navigator, "test_pq_change_signs")
 
     signature = sign_pq_input(client, key, 0)
@@ -304,9 +312,7 @@ def test_pq_change_output_to_another_account_signs(backend, scenario_navigator: 
     key = set_up_key(client, 0, 0)
     other_account_key = set_up_key(client, 1, 0)
     payment = replace(_payment(False), value=PQ_COIN_VALUE - FEE - PQ_CHANGE_VALUE)
-    with client.send_pczt(
-        V7_GLOBAL, [], [payment], pq_inputs=[_pq_input(key)], pq_outputs=[_pq_change(other_account_key, 1, 0)]
-    ):
+    with client.send_pczt(V7_GLOBAL, [], [payment], pq_inputs=[_pq_input(key)], pq_outputs=[_pq_change(other_account_key, 1, 0)]):
         review_approve(scenario_navigator, "test_pq_change_output_to_another_account_signs")
 
     assert len(sign_pq_input(client, key, 0)) == 7812

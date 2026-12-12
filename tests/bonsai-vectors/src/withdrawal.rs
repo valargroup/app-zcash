@@ -254,6 +254,71 @@ fn pq_script(key: &str, sig: &str) -> Script {
     script
 }
 
+/// Mirror the two PQ outputs and indexed outpoints of the maximum-input Testnet review.
+fn full_payment(key: &str) -> (TransactionData<Unsigned>, Vec<PqTxOut>, u64) {
+    use zcash_primitives::transaction::{
+        fees::{FeeRule, transparent::InputSize, zip317},
+        pq::{pq_input_size, single_key_script_sig_len},
+    };
+    use zcash_protocol::consensus::{NetworkUpgrade, Parameters, TEST_NETWORK};
+
+    let scheme = ParameterSet::Bonsai;
+    let size = pq_input_size(single_key_script_sig_len(
+        scheme,
+        scheme.public_key_bytes() + 2,
+    ));
+    let height = TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
+    let fee = zip317::FeeRule::standard()
+        .fee_required(
+            &TEST_NETWORK,
+            height,
+            (0..32).map(|_| InputSize::Known(size)),
+            [PqTxOut::SERIALIZED_SIZE; 2],
+            0,
+            0,
+            0,
+            0,
+        )
+        .unwrap()
+        .into_u64();
+    let inputs = (0..32)
+        .map(|i| PqTxIn::from_parts(OutPoint::new(PQ_PREVOUT_TXID, i), (), u32::MAX))
+        .collect();
+    let payment = Zatoshis::from_u64(32 * PQ_COIN_VALUE - PQ_CHANGE_VALUE - fee).unwrap();
+    let outputs = vec![
+        PqTxOut::new(payment, scheme, [42; 32]),
+        pq_output(key, PQ_CHANGE_VALUE),
+    ];
+    let mut fields = V7Fields::default();
+    let delta = i64::try_from(fee).unwrap();
+    fields.value_deltas.transparent = ZatBalance::from_i64(delta).unwrap();
+    fields.value_deltas.fee = ZatBalance::from_i64(-delta).unwrap();
+    let tx = TransactionData::from_parts_v7_with_pq(
+        BranchId::Nu8,
+        0,
+        BlockHeight::from_u32(0),
+        None,
+        None,
+        None,
+        None,
+        fields,
+        Some(PqParts::from_parts(inputs, outputs)),
+    )
+    .unwrap();
+    (tx, (0..32).map(|_| pq_coin(key)).collect(), fee)
+}
+
+pub(super) fn print_full_payment() {
+    let seed = bip39_seed(SPECULOS_DEFAULT_MNEMONIC);
+    let key = bonsai_public_key(&seed, NetworkType::Test, 0, 0);
+    let (tx, coins, fee) = full_payment(&key);
+    let hashes = V7SignatureHashes::new(&tx, &coins).unwrap();
+    let digests: Vec<_> = (0..coins.len())
+        .map(|i| hex::encode(hashes.pq_signature_hash(i).unwrap().as_ref()))
+        .collect();
+    println!("{:#}", json!({"fee": fee, "digests": digests}));
+}
+
 pub(super) fn prove(directory: &str) {
     let cases: std::collections::BTreeMap<String, shielded::Case> =
         serde_json::from_reader(std::io::stdin()).unwrap();
@@ -278,6 +343,9 @@ pub(super) fn prove(directory: &str) {
     // The transparent-only emulator cases use the same conventional fees and relay checks.
     let seed = bip39_seed(SPECULOS_DEFAULT_MNEMONIC);
     let change_key = bonsai_public_key(&seed, NetworkType::Test, 0, 1);
+    let key = bonsai_public_key(&seed, NetworkType::Test, 0, 0);
+    let (tx, coins, fee) = full_payment(&key);
+    finalize("pq_32", directory, tx, coins, Some(&key), fee, &pk);
     for name in ["pq_spend", "pq_change", "legacy_pq", "mainnet_pq"] {
         let network = if name == "mainnet_pq" {
             NetworkType::Main
@@ -299,6 +367,31 @@ pub(super) fn prove(directory: &str) {
             &pk,
         );
     }
+}
+
+fn pq_signatures<'a>(signatures: &'a Value, inputs: usize, name: &str) -> &'a [Value] {
+    let ordered = match &signatures["pq"] {
+        Value::Null => &[][..],
+        Value::Array(values) => values.as_slice(),
+        signature => std::slice::from_ref(signature),
+    };
+    assert_eq!(ordered.len(), inputs, "{name}");
+    ordered
+}
+
+#[test]
+fn pq_signatures_follow_input_count_and_order() {
+    assert!(pq_signatures(&json!({}), 0, "output only").is_empty());
+    assert!(pq_signatures(&json!({"pq": null}), 0, "output only").is_empty());
+    assert_eq!(pq_signatures(&json!({"pq": "a"}), 1, "single"), &["a"]);
+    let multiple = json!({"pq": ["b", "a"]});
+    assert_eq!(pq_signatures(&multiple, 2, "multiple"), &["b", "a"]);
+}
+
+#[test]
+#[should_panic(expected = "missing signature")]
+fn pq_spend_requires_a_signature() {
+    pq_signatures(&json!({}), 1, "missing signature");
 }
 
 fn finalize(
@@ -366,8 +459,9 @@ fn finalize(
             },
             |pq| {
                 pq.map(|p| {
+                    let mut iter = pq_signatures(&signatures, coins.len(), name).iter();
                     p.map_script_sigs(|()| {
-                        pq_script(pq_key.unwrap(), signatures["pq"].as_str().unwrap())
+                        pq_script(pq_key.unwrap(), iter.next().unwrap().as_str().unwrap())
                     })
                 })
             },
