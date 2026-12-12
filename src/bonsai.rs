@@ -208,12 +208,22 @@ impl Provisioning {
     }
 }
 
-/// Moves `value` to the heap, or refuses with `NotEnoughMemorySpace` when the heap cannot hold it,
-/// instead of the allocator's panic.
-fn on_heap<T>(value: T) -> Result<Box<[T; 1]>, AppSW> {
+/// Probe the same contiguous allocation as signing, then release it for the review screens.
+pub fn signing_fits() -> bool {
+    heap_slot::<Signing>().is_ok()
+}
+
+fn heap_slot<T>() -> Result<Vec<T>, AppSW> {
     let mut slot = Vec::new();
     slot.try_reserve_exact(1)
         .map_err(|_| AppSW::NotEnoughMemorySpace)?;
+    Ok(slot)
+}
+
+/// Moves `value` to the heap, or refuses with `NotEnoughMemorySpace` when the heap cannot hold it,
+/// instead of the allocator's panic.
+fn on_heap<T>(value: T) -> Result<Box<[T; 1]>, AppSW> {
+    let mut slot = heap_slot()?;
     slot.push(value);
     // At its exact capacity, the conversion keeps the allocation.
     slot.into_boxed_slice()

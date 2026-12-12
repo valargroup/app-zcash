@@ -400,6 +400,11 @@ impl PcztParser {
         self.orchard_validation_key = None;
         ctx.tx_info.orchard_decipher_keys = None;
         discard_own_account_keys(ctx.tx_info);
+        // Review allocations are temporary, but the inputs and outputs stay live for signing.
+        // Refuse here if even a single PQ signature cannot be started after approval.
+        if self.pq_input_count > 0 && !crate::bonsai::signing_fits() {
+            return self.refuse_reviewed_outputs(ctx);
+        }
         // Swap mode substitutes validation for review, exactly as the legacy path does: the user
         // already approved the operation in the Exchange app, which drives this flow without
         // interaction, so prompting here would both stall it and ask about something the user has

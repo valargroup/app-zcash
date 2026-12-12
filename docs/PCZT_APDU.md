@@ -85,9 +85,11 @@ packet with `IncorrectData`, ending the PCZT session:
   shielding into four notes, for instance, fits beside a couple of dozen
   transparent inputs but not beside 32, and one recipient whose address cannot be
   checked, beside five change notes, fits beside 31 transparent inputs. A
-  payload combining them past what the heap can hold is refused with
-  `NotEnoughMemorySpace` — at a shielded action count packet when the remaining
-  actions would not fit, or before the review when its screens would not. Before
+  shielded action count that cannot fit returns `NotEnoughMemorySpace`.
+  Before offering approval, the device checks that a PQ spend can allocate its
+  signing state with all inputs and outputs retained. If that allocation or the
+  review screens cannot fit, it shows the refused-output screen and returns
+  `Deny` when dismissed. Signing reuses the space freed by review. Before
   the review is built, the heap must hold every block it allocates as one free
   block, which the first-fit allocator then serves in any order. A
   few allocations made while parsing an action, such as encoding a shielded
