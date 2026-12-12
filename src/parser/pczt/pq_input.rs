@@ -63,6 +63,19 @@ impl PcztParser {
         self.reset_on_error(result)
     }
 
+    /// Count completed signatures, regardless of the order in which the host requests them.
+    pub fn pq_progress(&self, streaming: bool) -> Option<(u8, u8)> {
+        if !self.outputs_reviewed || self.pq_input_count == 0 {
+            return None;
+        }
+        // The bitmap records starts. The current input completes only at its empty terminator.
+        let started = self.pq_signed_inputs.count_ones() as u8;
+        Some((
+            started.saturating_sub(u8::from(streaming)),
+            self.pq_input_count as u8,
+        ))
+    }
+
     /// Whether every PQ input of a v7 transaction is parsed.
     pub fn is_pq_inputs_finished(&self) -> bool {
         matches!(self.state, PcztParserState::PqInputsDone)

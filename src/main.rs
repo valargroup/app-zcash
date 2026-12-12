@@ -638,6 +638,7 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
         tx_ctx.home.show_and_return();
     }
 
+    let mut progress = None;
     loop {
         // A locked device never gets here: the SDK answers DeviceLocked to every frame first.
         let command = comm.next_command();
@@ -702,6 +703,21 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
             )
         {
             tx_ctx.reset(Default::default());
+        }
+
+        // Replace the interactive review as soon as consent is given. Only redraw
+        // at input boundaries, never for each chunk of a long signature.
+        if tx_ctx.swap_params.is_none() {
+            let next = tx_ctx.pczt_parser.pq_progress(tx_ctx.bonsai.is_signing());
+            if next != progress {
+                if let Some((completed, total)) = next {
+                    app_ui::show_signing_progress(completed, total);
+                } else if !is_finished || is_error {
+                    // A failed or replaced transaction has no success screen to restore home.
+                    tx_ctx.home.show_and_return();
+                }
+                progress = next;
+            }
         }
 
         // In swap mode, exit after transaction is finished (signed or rejected) or on any error status,
