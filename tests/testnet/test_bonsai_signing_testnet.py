@@ -217,6 +217,38 @@ def test_pq_signs_in_a_large_transaction(backend, scenario_navigator: NavigateWi
         assert len(sign_pq_input(client, key, index)) == 7812
 
 
+def test_pq_signs_32_inputs_with_change(backend, scenario_navigator: NavigateWithScenario):
+    """One approval covers every input, even when the highest index signs first."""
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    inputs = [replace(_pq_input(key), prevout_index=i) for i in range(32)]
+    payment = PcztPqOutput(value=len(inputs) * PQ_COIN_VALUE - PQ_CHANGE_VALUE - FEE, commitment=bytes([42]) * 32)
+
+    with client.send_pczt(V7_GLOBAL, [], [], pq_inputs=inputs, pq_outputs=[payment, _pq_change(key, 0, 0)]):
+        review_approve(scenario_navigator, None, compare=False)
+
+    for index in reversed(range(len(inputs))):
+        assert len(sign_pq_input(client, key, index)) == 7812
+
+    # The last distinct input ends the approval.
+    backend.wait_for_home_screen()
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.pczt_sign_pq(0)
+    assert e.value.status == Errors.SW_BAD_STATE
+
+
+def test_pq_refuses_33_inputs_before_review(backend):
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    inputs = [replace(_pq_input(key), prevout_index=i) for i in range(33)]
+    payment = PcztPqOutput(value=len(inputs) * PQ_COIN_VALUE - FEE, commitment=bytes([42]) * 32)
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.send_pczt(V7_GLOBAL, [], [], pq_inputs=inputs, pq_outputs=[payment]):
+            pytest.fail("An oversized input list reached review")
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+
+
 def test_pq_change_signs(backend, scenario_navigator: NavigateWithScenario):
     """The change to key (0, 1) is shown with its account, beside the payment and the fee."""
     client = ZcashCommandSender(backend)

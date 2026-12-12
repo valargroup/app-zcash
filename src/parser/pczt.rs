@@ -896,7 +896,7 @@ pub struct PcztParser {
     pq_input_count: usize,
     pq_inputs: Vec<pq_input::PcztPqInput>,
     /// A bit per PQ input whose signature has started.
-    pq_signed_inputs: u8,
+    pq_signed_inputs: u32,
     pq_output_count: usize,
     pq_output_parsed_count: usize,
 }

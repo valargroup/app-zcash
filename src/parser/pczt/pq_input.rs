@@ -163,7 +163,7 @@ impl PcztParser {
 
     /// Records that PQ input `index`'s signature has started.
     pub fn note_pq_signed(&mut self, index: usize) {
-        // `index` is below the input count, at most 8.
+        // The signing request checked this index against the bounded input list.
         self.pq_signed_inputs |= 1 << index;
     }
 
