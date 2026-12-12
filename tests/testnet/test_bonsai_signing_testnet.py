@@ -114,6 +114,35 @@ def test_pq_spend_signs(backend, scenario_navigator: NavigateWithScenario):
     save_signatures("pq_spend", {"pq": signature.hex()})
 
 
+def test_pq_buttons_during_signing(device, backend, scenario_navigator: NavigateWithScenario):
+    """Navigation during signature delivery leaves the approved payment intact."""
+    if not device.is_nano:
+        pytest.skip("Only Nano devices have navigation buttons")
+
+    class ButtonPressingClient(ZcashCommandSender):
+        def pczt_sign_pq_next(self):
+            chunk = super().pczt_sign_pq_next()
+            if chunk.data and not self.pressed:
+                self.pressed = True
+                for _ in range(3):
+                    backend.right_click()
+                    backend.left_click()
+                backend.wait_for_text_on_screen("Signing 1/1")
+            return chunk
+
+    client = ButtonPressingClient(backend)
+    client.pressed = False
+    key = set_up_key(client, 0, 0)
+    with client.send_pczt(V7_GLOBAL, [], [_payment(False)], pq_inputs=[_pq_input(key)], pq_outputs=[]):
+        review_approve(scenario_navigator, None, compare=False)
+
+    backend.wait_for_text_on_screen("Signing 1/1")
+    signature = sign_pq_input(client, key, 0)
+    assert client.pressed
+    assert verify(key.public_key, _NU8_V7_PQ_SPEND_SIGHASH, signature, PQ_SIGNING_CONTEXT)
+    backend.wait_for_home_screen()
+
+
 def test_mixed_spend_signs_both_inputs(backend, scenario_navigator: NavigateWithScenario):
     """The legacy signature comes first: finishing it must not drop the PQ input still to sign."""
     client = ZcashCommandSender(backend)
@@ -180,6 +209,7 @@ def test_pq_bad_top_path_refused(backend, scenario_navigator: NavigateWithScenar
     with pytest.raises(ExceptionRAPDU) as e:
         client.pczt_sign_pq_next()
     assert e.value.status == Errors.SW_BAD_STATE
+    backend.wait_for_home_screen()
 
 
 def test_pq_change_to_another_account_refused(backend, scenario_navigator: NavigateWithScenario):
@@ -215,6 +245,40 @@ def test_pq_signs_in_a_large_transaction(backend, scenario_navigator: NavigateWi
 
     for index in (0, 7):
         assert len(sign_pq_input(client, key, index)) == 7812
+
+
+def test_pq_signs_32_inputs_with_change(backend, scenario_navigator: NavigateWithScenario):
+    """One approval covers every input, even when the highest index signs first."""
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    inputs = [replace(_pq_input(key), prevout_index=i) for i in range(32)]
+    payment = PcztPqOutput(value=len(inputs) * PQ_COIN_VALUE - PQ_CHANGE_VALUE - FEE, commitment=bytes([42]) * 32)
+
+    with client.send_pczt(V7_GLOBAL, [], [], pq_inputs=inputs, pq_outputs=[payment, _pq_change(key, 0, 0)]):
+        review_approve(scenario_navigator, None, compare=False)
+
+    for position, index in enumerate(reversed(range(len(inputs))), start=1):
+        if position in (1, 7, 32):
+            backend.wait_for_text_on_screen(f"Signing {position}/32")
+        assert len(sign_pq_input(client, key, index)) == 7812
+
+    # The last distinct input ends the approval.
+    backend.wait_for_home_screen()
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.pczt_sign_pq(0)
+    assert e.value.status == Errors.SW_BAD_STATE
+
+
+def test_pq_refuses_33_inputs_before_review(backend):
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    inputs = [replace(_pq_input(key), prevout_index=i) for i in range(33)]
+    payment = PcztPqOutput(value=len(inputs) * PQ_COIN_VALUE - FEE, commitment=bytes([42]) * 32)
+
+    with pytest.raises(ExceptionRAPDU) as e:
+        with client.send_pczt(V7_GLOBAL, [], [], pq_inputs=inputs, pq_outputs=[payment]):
+            pytest.fail("An oversized input list reached review")
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
 
 
 def test_pq_change_signs(backend, scenario_navigator: NavigateWithScenario):

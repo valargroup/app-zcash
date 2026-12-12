@@ -634,7 +634,7 @@ the optional shielded section and before `PCZT_PQ_OUTPUT`, with `P2_PCZT_CONTINU
 without PQ inputs skips it. It carries every PQ input, each a coin of one of this device's Bonsai
 keys:
 
-- input count `CompactSize`, from `1` to `8`
+- input count `CompactSize`, from `1` to `32`
 - per input, 162 bytes:
   - `prevout_txid [u8; 32]`, `prevout_index u32` little-endian
   - `sequence u32` little-endian

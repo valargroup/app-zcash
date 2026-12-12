@@ -49,8 +49,8 @@ pub const MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER: usize = 10;
 // Legacy transparent, PQ transparent and shielded outputs share the V7 review capacity.
 pub const MAX_PCZT_V7_OUTPUTS_NUMBER: usize =
     MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER + MAX_PCZT_SHIELDED_DISPLAYED_OUTPUTS_NUMBER;
-/// The batch a wallet sends a Ledger at once: each PQ signature takes the device tens of seconds.
-pub const MAX_PCZT_PQ_INPUTS_NUMBER: usize = 8;
+/// One bit per PQ input in the signing progress bitmap.
+pub const MAX_PCZT_PQ_INPUTS_NUMBER: usize = u32::BITS as usize;
 // Notes one shielded bundle may spend. Measured on the smallest device rather than chosen: a
 // transaction of this many actions parses, reviews and signs on Nano X in both shapes a wallet
 // builds — notes gathered to one transparent recipient, and a shielded send with its change note —
