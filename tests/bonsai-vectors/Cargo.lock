@@ -504,11 +504,15 @@ name = "ledger-bonsai-vectors"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "incrementalmerkletree",
+ "nonempty",
  "pbkdf2",
+ "rand 0.10.5",
  "secrecy",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "zakura-address",
  "zakura-orchard",
  "zakura-pq-keys",
  "zakura-primitives",
@@ -699,6 +703,7 @@ version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
+ "chacha20",
  "getrandom 0.4.4",
  "rand_core 0.10.1",
 ]

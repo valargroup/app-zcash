@@ -254,8 +254,7 @@ pub fn handler_pczt_ironwood_action<'a>(
     Ok(comm.begin_response())
 }
 
-/// Parses the PQ outputs of a v7 transaction, the stage after its transparent outputs, which
-/// ends with the review.
+/// The last PQ output packet triggers review, even when the count is zero.
 pub fn handler_pczt_pq_output<'a>(
     command: Command<'a>,
     ctx: &mut TxContext,
@@ -281,6 +280,7 @@ pub fn handler_pczt_pq_output<'a>(
             swap_params: ctx.swap_params,
         },
         &data,
+        finished,
     ) {
         error!("Error parsing PCZT PQ output data: {:#?}", e);
         return Err(map_pczt_parser_error(ctx, e));
