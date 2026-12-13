@@ -12,6 +12,8 @@ This is a Zcash application written in Rust which can be forked to start a new p
 
 ### Links
 
+* [NU8 integration guide for Ledger reviewers and wallet developers](docs/NU8_INTEGRATION.md)
+
 * 📚 [Developer's documentation](https://developers.ledger.com/)<br/>
 * 🗣️ [Ledger's Discord server](https://discord.gg/Ledger)
 

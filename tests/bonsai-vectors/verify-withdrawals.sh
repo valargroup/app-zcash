@@ -11,6 +11,8 @@ cd "$(dirname "$0")/.."
 python3 -m standalone.test_pczt_v7 > "$scratch/cases.json"
 "$vectors" --shielded < "$scratch/cases.json" > "$scratch/digests.json"
 diff -u standalone/v7_digests.json "$scratch/digests.json"
+"$vectors" --pq-32 > "$scratch/pq_32.json"
+diff -u testnet/pq_32.json "$scratch/pq_32.json"
 
 # The real node checkout and chain state are never modified.
 git -C "$node" archive "$pin" | tar -xf - -C "$scratch"
@@ -26,7 +28,7 @@ async fn ledger_v7_payments() {
     let directory = std::path::PathBuf::from(std::env::var_os("LEDGER_V7_DIR").unwrap());
     for name in ["orchard_to_pq", "orchard_change", "ironwood_restricted", "testnet",
                  "ironwood_to_pq", "legacy_to_ironwood", "pq_to_ironwood", "orchard_to_ironwood",
-                 "private", "padded", "mixed", "pq_spend", "pq_change", "legacy_pq", "mainnet_pq"] {
+                 "private", "padded", "mixed", "pq_spend", "pq_change", "legacy_pq", "mainnet_pq", "pq_32"] {
         let read = |suffix| std::fs::read(directory.join(format!("{name}.{suffix}"))).unwrap();
         let bytes = read("tx");
         let mut reader = bytes.as_slice();

@@ -42,6 +42,12 @@ outputs, and the number of actions in each pool. For example, a single Bonsai
 input costs 250,000 zatoshis at the standard rate. The device displays the
 actual fee and leaves fee selection to the wallet.
 
+Regenerate [the 32-input fixture](testnet/pq_32.json) with the host tool's
+`--pq-32` option. The Testnet test requests signatures in reverse order,
+checks each against its input digest and saves them in transaction order.
+The offline checker compares the regenerated fixture before using those
+signatures to finalize the payment with PQ change.
+
 Set `V7_SIGNATURE_DIR` to a fresh writable directory shared by both emulator
 runs and the host. Run `test_pczt_v7.py` and `test_bonsai.py` with the Mainnet
 app, then `test_pczt_testnet.py` and `test_bonsai_signing_testnet.py` with

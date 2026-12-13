@@ -311,6 +311,9 @@ fn main() {
     if path == "--withdrawals" {
         return withdrawal::generate();
     }
+    if path == "--pq-32" {
+        return withdrawal::print_full_payment();
+    }
     if path == "--prove" {
         return withdrawal::prove(&env::args().nth(2).expect("signature directory"));
     }
