@@ -76,6 +76,13 @@ cargo ledger build nanox
 ```
 This command will build the app for the Nano X, but you can use any supported device (`nanox`, `nanosplus`, `stax`, `flex`)
 
+The default Mainnet build requests `44'/133'`, `32'/133'` and `333'/133'`.
+The last prefix lets the app derive [Bonsai keys for PQ transparent addresses](docs/BONSAI_APDU.md#key-derivation)
+under ZIP 333. Ledger's release check compares these paths with the `zcash` entry in
+[Ledger's app database](https://github.com/LedgerHQ/ledger-app-database/blob/main/app-load-params-db.json).
+All three paths must appear in that entry. Removing `333'/133'` from the app would
+prevent the device from deriving those keys.
+
 #### Testnet build
 
 ```bash
@@ -83,7 +90,7 @@ cargo ledger build nanox -- --features variant_testnet
 ```
 The `variant_testnet` feature builds the testnet app, named `Zcash Test`. It uses coin type `1'`
 (transparent prefixes `tm…`/`t2…`, testnet unified encodings) and its install parameters declare
-only the `44'/1'` and `32'/1'` derivation paths, so it can neither derive nor sign under the
+only the `44'/1'`, `32'/1'` and `333'/1'` derivation paths, so it can neither derive nor sign under the
 mainnet coin type. Its name, icons and home screen differ from the mainnet app. It is the only way
 to build the testnet logic; the default build is unchanged. A variant build writes to the same
 output path as the default one, so rebuild before switching between them.

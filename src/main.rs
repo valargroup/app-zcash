@@ -17,6 +17,8 @@
 
 #![no_std]
 #![no_main]
+// Builds the Bonsai hashes for speed in an app otherwise built for size.
+#![feature(optimize_attribute)]
 #![cfg_attr(test, feature(custom_test_frameworks))]
 // Under `test` the harness replaces `sample_main`, so nothing reaches the app's own entry points
 // — the swap library path in particular. Their dead-code warnings would bury the test output.
@@ -26,8 +28,10 @@
 #![cfg_attr(test, reexport_test_harness_main = "test_main")]
 
 mod app_ui;
+mod bonsai;
 
 mod handlers {
+    pub mod bonsai;
     pub mod get_public_key;
     pub mod get_shielded_addr;
     pub mod get_trusted_input;
@@ -53,6 +57,8 @@ mod zip32;
 use core::mem::{self, MaybeUninit};
 
 use app_ui::menu::ui_menu_main;
+use consts::{INS_BONSAI_KEY, INS_BONSAI_KEY_SETUP, INS_BONSAI_TOP_LEAVES};
+use handlers::bonsai::{handler_bonsai_key, handler_bonsai_key_setup, handler_bonsai_top_leaves};
 use handlers::{
     get_public_key::handler_get_public_key, get_shielded_addr::handler_get_shielded_addr,
     get_version::handler_get_version, get_vk::handler_get_vk,
@@ -242,6 +248,9 @@ pub enum Instruction {
     PcztInvalid {
         sw: AppSW,
     },
+    BonsaiKeySetup,
+    BonsaiTopLeaves,
+    BonsaiKey,
     #[cfg(feature = "heap_probe")]
     HeapProbe,
 }
@@ -380,6 +389,12 @@ impl TryFrom<ApduHeader> for Instruction {
                 Ok(Instruction::PcztInvalid {
                     sw: AppSW::WrongP1P2,
                 })
+            }
+            (INS_BONSAI_KEY_SETUP, 0, 0) => Ok(Instruction::BonsaiKeySetup),
+            (INS_BONSAI_TOP_LEAVES, 0, 0) => Ok(Instruction::BonsaiTopLeaves),
+            (INS_BONSAI_KEY, 0, 0) => Ok(Instruction::BonsaiKey),
+            (INS_BONSAI_KEY_SETUP | INS_BONSAI_TOP_LEAVES | INS_BONSAI_KEY, _, _) => {
+                Err(AppSW::WrongP1P2)
             }
             #[cfg(feature = "heap_probe")]
             (INS_HEAP_PROBE, 0, 0) => Ok(Instruction::HeapProbe),
@@ -603,6 +618,15 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
         if is_error
             && matches!(
                 ins,
+                Instruction::BonsaiKeySetup | Instruction::BonsaiTopLeaves | Instruction::BonsaiKey
+            )
+        {
+            tx_ctx.bonsai.reset();
+        }
+
+        if is_error
+            && matches!(
+                ins,
                 Instruction::GetTrustedInput { .. }
                     | Instruction::HashInputStart { .. }
                     | Instruction::HashFinalizeFull { .. }
@@ -691,6 +715,9 @@ fn handle_apdu<'a>(
             ctx.pczt_parser.reset();
             Err(*sw)
         }
+        Instruction::BonsaiKeySetup => handler_bonsai_key_setup(command, &mut ctx.bonsai),
+        Instruction::BonsaiTopLeaves => handler_bonsai_top_leaves(command, &mut ctx.bonsai),
+        Instruction::BonsaiKey => handler_bonsai_key(command, &ctx.bonsai),
         #[cfg(feature = "heap_probe")]
         Instruction::HeapProbe => handler_heap_probe(command),
     }
