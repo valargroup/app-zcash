@@ -563,7 +563,8 @@ decoding or change the key comparison.
 ## PCZT_PQ_OUTPUT
 
 Send `0x5A` as the last bundle command of every V7 transaction, even when the PQ output count
-is zero. It carries the post-quantum outputs of the transparent bundle (ZIP 248):
+is zero. Send a single zero count byte in that case. Empty packets return `WrongApduLength`
+and end the session. The command carries the post-quantum outputs of the transparent bundle (ZIP 248):
 
 - output count `CompactSize`, at most `14` less the transaction's transparent outputs
 - per output:

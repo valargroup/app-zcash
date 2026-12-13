@@ -1206,13 +1206,17 @@ impl PcztParser {
     }
 
     /// Parses the PQ outputs of a v7 transaction: a compactSize count, then one 42-byte output
-    /// per entry, each whole within one APDU. The last one runs the review.
+    /// and its key flag per entry, each whole within one APDU. Empty packets are rejected.
     pub fn parse_pq_outputs(
         &mut self,
         ctx: &mut PcztParserCtx<'_>,
         data: &[u8],
     ) -> Result<(), ParserError> {
         let result = (|| {
+            if data.is_empty() {
+                return Err(ParserError::from_sw(AppSW::WrongApduLength));
+            }
+
             let mut reader = ByteReader::new(data);
 
             while reader.remaining_len() > 0 {

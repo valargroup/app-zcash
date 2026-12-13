@@ -1089,6 +1089,31 @@ def test_pczt_v7_pq_output_rejected(backend, transparent_count: int, packet: byt
     assert client.get_version().status == 0x9000
 
 
+@pytest.mark.parametrize(
+    ("packet", "p1"),
+    [
+        pytest.param(b"", P1.P1_FIRST, id="missing_count"),
+        pytest.param(write_varint(2) + _V7_PQ_OUTPUT.serialize_output(), P1.P1_LAST, id="missing_second_output"),
+    ],
+)
+def test_pczt_v7_incomplete_pq_outputs_refuse_signing(backend, packet: bytes, p1: P1):
+    client = ZcashCommandSender(backend)
+    client._send_pczt_header(_v7_global())
+    client._send_pczt_transparent_inputs([_transparent_input_300k()])
+    client._send_pczt_transparent_outputs_sync([_TRANSPARENT_OUTPUT_299K])
+    with pytest.raises(ExceptionRAPDU) as error:
+        backend.exchange(cla=CLA, ins=InsType.PCZT_PQ_OUTPUT, p1=p1, p2=P2.P2_NONE, data=packet)
+    assert error.value.status == Errors.SW_APP_WRONG_APDU_LENGTH
+    _assert_v7_signing_refused(client)
+
+
+def _assert_v7_signing_refused(client: ZcashCommandSender) -> None:
+    with pytest.raises(ExceptionRAPDU) as error:
+        client.pczt_sign_transparent(input_index=0)
+    assert error.value.status == Errors.SW_CONDITIONS_OF_USE_NOT_SATISFIED
+    assert not error.value.data
+
+
 def test_pczt_v7_orchard_bundle_rejected(backend):
     """A v7 PCZT ends with its PQ outputs; its txid has no room for a shielded bundle yet."""
     client = ZcashCommandSender(backend)
