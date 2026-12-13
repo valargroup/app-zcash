@@ -279,6 +279,7 @@ pub fn handler_hash_sign<'a>(
                 transfer_type,
                 locktime,
                 expiry_height,
+                false,
             )? {
                 info!("Transaction refused at review");
                 ctx.set_finished();

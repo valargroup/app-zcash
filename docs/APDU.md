@@ -326,8 +326,9 @@ form, including OP_RETURN, is refused with `IncorrectData`.
   actions.
 - Response: empty.
 
-This command is still sent when a transaction has no Orchard actions. In that
-case its payload is only the CompactSize action count `0`.
+Send this command for V5 and V6 only. When there are no Orchard actions, its
+payload is only the CompactSize action count `0`. V7 ends with
+[`INS_PCZT_PQ_OUTPUT` (`0x5A`)](./PCZT_APDU.md#pczt_pq_output) instead.
 
 A shielded output's memo is shown as text only when every one of its bytes is
 printable ASCII (`0x20`–`0x7E`) and it fits the review's retention budget.
