@@ -87,11 +87,38 @@ def payments():
     return {name: replace(case, pay_pq=expected[name]["pq_amount"]) for name, case in payment_cases().items()}
 
 
-def check_review(pages, vector):
-    # Nano splits each address across numbered pages and wraps it at word boundaries.
-    def amount(value):
-        return f"{value // 100_000_000}.{value % 100_000_000:08d} ZEC"
+def amount(value):
+    return f"{value // 100_000_000}.{value % 100_000_000:08d} ZEC"
 
+
+def check_touch_review(pages, vector):
+    # The same fields wrap at different widths on Stax, Flex and Apex P.
+    # Keep the order and every character, dropping only navigation and line breaks.
+    fields = []
+    for index, page in enumerate(pages, 1):
+        assert f"{index} of {len(pages)}" in page
+        if 1 < index < len(pages):
+            fields.extend(page[: page.index("Reject")])
+    assert "Hold to sign" in pages[-1]
+
+    expected = []
+    for index, output in enumerate(vector["review"], 1):
+        label = f"Output #{index}"
+        # These vectors contain only single-receiver Ironwood and PQ transparent addresses.
+        private = output["address"].startswith("u1")
+        expected.extend([f"{label} amount", amount(output["amount"]), f"{label} privacy"])
+        expected.append("Private (shielded)" if private else "Public (transparent)")
+        if private:
+            expected.extend([f"{label} warning", "This address cannot be checked against the one you entered"])
+        expected.extend([f"{label} address", output["address"]])
+        if private:
+            expected.extend([f"{label} memo", "Invoice"])
+    expected.extend(["Fees", amount(vector["fee"]), "Expiry height", "Never expires"])
+    assert "".join(fields) == "".join(expected)
+
+
+def check_nano_review(pages, vector):
+    # Nano splits each address across numbered pages and wraps it at word boundaries.
     assert [page for page in pages if page.startswith("Fees ")] == [f"Fees {amount(vector['fee'])}"]
     amounts = [page for page in pages if " amount " in page]
     assert amounts == [f"Output #{i} amount {amount(o['amount'])}" for i, o in enumerate(vector["review"], 1)]
@@ -108,15 +135,24 @@ def check_review(pages, vector):
         assert "Output #1 memo Invoice" in pages
 
 
-def capture_review(backend, monkeypatch):
+def capture_review(backend, monkeypatch, touch, vector):
     pages = []
     compare = backend.compare_screen_with_text
 
     def read_page(pattern):
         events = backend.get_current_screen_content()["events"]
-        page = " ".join(" ".join(event["text"] for event in events).split())
+        text = [event["text"] for event in events]
+        if touch:
+            # Ignore the pre-review warning and the home screen while waiting for review.
+            if not any(re.fullmatch(r"\d+ of \d+", item) for item in text):
+                return compare(pattern)
+            page = text
+        else:
+            page = " ".join(" ".join(text).split())
         if not pages or pages[-1] != page:
             pages.append(page)
+            if touch and "Hold to sign" in page:
+                check_touch_review(pages, vector)
         return compare(pattern)
 
     monkeypatch.setattr(backend, "compare_screen_with_text", read_page)
@@ -151,12 +187,19 @@ def test_v7_signatures(backend, scenario_navigator, name, record_property, monke
     if payment.legacy:
         public_key, _, _ = unpack_get_public_key_response(client.get_public_key(path=payment.legacy.signing_path).data)
 
-    nano = isinstance(backend, SpeculosBackend) and not scenario_navigator.device.touchable
-    pages = capture_review(backend, monkeypatch) if nano else None
+    touch = scenario_navigator.device.touchable
+    pages = capture_review(backend, monkeypatch, touch, vector) if isinstance(backend, SpeculosBackend) else None
+    snapshot_cases = {"mixed", "pq_to_ironwood", "orchard_to_ironwood", "orchard_to_pq", "orchard_change"}
     with payment.send(client, key):
-        fixtures._walk_review(scenario_navigator, True)
+        if touch and not pq_first and name in snapshot_cases:
+            fixtures._review_approve(scenario_navigator, f"test_v7_{name}")
+        else:
+            fixtures._walk_review(scenario_navigator, True)
     if pages is not None:
-        check_review(pages, vector)
+        if touch:
+            assert pages and "Hold to sign" in pages[-1]
+        else:
+            check_nano_review(pages, vector)
 
     if name == "mixed":
         probe = _heap_probe(client)

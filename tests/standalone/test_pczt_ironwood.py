@@ -1229,7 +1229,10 @@ def test_pczt_v7_output_capacity_signs(
         transparent_outputs=[legacy] * legacy_count,
         pq_outputs=pq_outputs,
     ):
-        _walk_review(scenario_navigator, approve=True)
+        if scenario_navigator.device.touchable and pq_count == 14:
+            _review_approve(scenario_navigator, "test_v7_14_pq_outputs")
+        else:
+            _walk_review(scenario_navigator, approve=True)
 
     response = client.pczt_sign_transparent(input_index=0).data
     assert response[-1] == 0x01
