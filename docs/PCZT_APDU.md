@@ -575,6 +575,8 @@ Outputs follow the count in the same packet and in later ones, each whole within
 format `0` with scheme `1` (Bonsai) is accepted. Each output is shown on the review as a Revision 2
 `tu` unified address holding one PQ receiver (typecode `0x04`, data `scheme || commitment`), for the
 app's network. The last output runs the review, or the count itself if zero.
+Large V7 reviews can show the same fields in sections to fit device memory. The user must
+advance through every section and approve the final prompt. Rejecting any section ends the session.
 
 This version pays PQ outputs but does not spend them. V7 refuses `PCZT_ORCHARD_ACTION` with
 `SW_INVALID_TRANSACTION`. Sending `PCZT_IRONWOOD_ACTION` directly after transparent outputs

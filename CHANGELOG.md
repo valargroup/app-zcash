@@ -3,7 +3,8 @@
 ## 3.13.0
 
 - Sign ZIP 248 v7 transactions that pay post-quantum (PQ) outputs, each shown as a Revision 2 `tu`
-  address. Reject empty PQ output packets, including a missing output count.
+  address. Review large V7 payments in sections when the full list cannot fit in memory.
+  Reject empty PQ output packets, including a missing output count.
 
 ## 3.12.0
 

@@ -48,6 +48,12 @@ impl PcztParser {
         if output_count != 0 && ctx.swap_params.is_some() {
             return Err(ParserError::from_str("PQ outputs in a swap"));
         }
+        // Reserve the whole list before encoding addresses so growing the list cannot
+        // fragment the contiguous space needed to draw the review.
+        ctx.tx_info
+            .outputs
+            .try_reserve_exact(output_count)
+            .map_err(|_| ParserError::from_sw(AppSW::NotEnoughMemorySpace))?;
         self.pq_output_count = output_count;
         self.pq_output_parsed_count = 0;
         self.outputs_reviewed = false;
@@ -97,10 +103,6 @@ impl PcztParser {
 
         ok!(ctx.hashers.pq_effects_hasher.update(&output));
 
-        ctx.tx_info
-            .outputs
-            .try_reserve(1)
-            .map_err(|_| ParserError::from_sw(AppSW::NotEnoughMemorySpace))?;
         let address = pq_address(scheme, &commitment, ZCASH_NETWORK)?;
         debug!(
             "PCZT PQ output #{}: {} to {}",
@@ -174,8 +176,16 @@ fn pq_address(
 
     f4jumble::f4jumble_mut(&mut raw)
         .map_err(|_| ParserError::from_str("PQ address outside the F4Jumble lengths"))?;
-    bech32::encode::<Bech32mZip316>(Hrp::parse_unchecked(hrp), &raw)
-        .map_err(|_| ParserError::from_str("PQ address encoding failed"))
+    let hrp = Hrp::parse_unchecked(hrp);
+    let length = bech32::encoded_length::<Bech32mZip316>(hrp, &raw)
+        .map_err(|_| ParserError::from_str("PQ address length out of range"))?;
+    let mut address = String::new();
+    address
+        .try_reserve_exact(length)
+        .map_err(|_| ParserError::from_sw(AppSW::NotEnoughMemorySpace))?;
+    bech32::encode_to_fmt::<Bech32mZip316, _>(&mut address, hrp, &raw)
+        .map_err(|_| ParserError::from_str("PQ address encoding failed"))?;
+    Ok(address)
 }
 
 /// Bech32m with the code length ZIP 316 allows, as `zcash_address` defines it.

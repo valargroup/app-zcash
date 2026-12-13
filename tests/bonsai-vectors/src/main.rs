@@ -1,4 +1,4 @@
-//! Prints the ZIP 248 digest of a v7 transaction that pays a PQ output, computed with Zakura's
+//! Prints the ZIP 248 digests for v7 output capacity tests, computed with Zakura's
 //! `zcash_primitives` independently of the firmware.
 //!
 //! Run outside the repository so its `.cargo/config.toml` (device `core` rebuild) does not apply:
@@ -112,28 +112,23 @@ fn transparent_bundle(fixture: &Fixture) -> Option<TransparentBundle<SpentOutput
         .then(|| TransparentBundle { vin, vout, authorization: SpentOutputs(spent) })
 }
 
-/// Value of the PQ output the v7 vector adds to `transparent_only`, which leaves a 500 zatoshi fee.
-const V7_PQ_OUTPUT_VALUE: u64 = 500;
-
-/// The commitment of the `pq_only` case in Common's PQ address vectors, so the review shows a
-/// known address.
-fn v7_pq_commitment() -> [u8; 32] {
-    core::array::from_fn(|i| 0x20 + u8::try_from(i).unwrap())
-}
-
-/// `fixture` as a v7 transaction under NU8 that also pays `V7_PQ_OUTPUT_VALUE` to a Bonsai output.
-fn v7_transaction(fixture: &Fixture) -> TransactionData<Unsigned> {
+/// Build distinct PQ transparent recipients in packet order.
+fn v7_transaction(fixture: &Fixture, count: u8, value: u64) -> TransactionData<Unsigned> {
     let spent: i64 = fixture.transparent_inputs.iter().map(|input| i64::try_from(input.value).unwrap()).sum();
     let paid: i64 = fixture.transparent_outputs.iter().map(|output| i64::try_from(output.value).unwrap()).sum();
-    let delta = spent - paid - i64::try_from(V7_PQ_OUTPUT_VALUE).unwrap();
+    let delta = spent - paid - i64::try_from(u64::from(count) * value).unwrap();
     let mut fields = V7Fields::default();
     fields.value_deltas.transparent = ZatBalance::from_i64(delta).unwrap();
     fields.value_deltas.fee = ZatBalance::from_i64(-delta).unwrap();
-    let pq_output = PqTxOut::new(
-        Zatoshis::from_u64(V7_PQ_OUTPUT_VALUE).unwrap(),
-        ParameterSet::Bonsai,
-        v7_pq_commitment(),
-    );
+    let pq = (count > 0).then(|| {
+        let outputs = (0..count)
+            .map(|index| {
+                let commitment = core::array::from_fn(|i| 0x20 + index + u8::try_from(i).unwrap());
+                PqTxOut::new(Zatoshis::from_u64(value).unwrap(), ParameterSet::Bonsai, commitment)
+            })
+            .collect();
+        PqParts::from_parts(Vec::new(), outputs)
+    });
     TransactionData::from_parts_v7_with_pq(
         BranchId::Nu8,
         0,
@@ -143,7 +138,7 @@ fn v7_transaction(fixture: &Fixture) -> TransactionData<Unsigned> {
         None,
         None,
         fields,
-        Some(PqParts::from_parts(Vec::new(), vec![pq_output])),
+        pq,
     )
     .unwrap()
 }
@@ -165,12 +160,25 @@ fn transparent_sighash(tx: &TransactionData<Unsigned>, fixture: &Fixture) -> [u8
 
 fn main() {
     let path = env::args().nth(1).expect("path to fixtures.json");
-    let fixtures: std::collections::BTreeMap<String, Fixture> =
+    let mut fixtures: std::collections::BTreeMap<String, Fixture> =
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
 
-    let transparent_only = &fixtures["transparent_only"];
-    println!(
-        "_NU8_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex(\"{}\")",
-        hex::encode(transparent_sighash(&v7_transaction(transparent_only), transparent_only))
-    );
+    let mut fixture = fixtures.remove("transparent_only").unwrap();
+    let script = fixture.transparent_outputs[0].script.clone();
+    for (name, legacy_count, legacy_value, pq_count, pq_value) in [
+        ("PQ_PAYMENT", 1, 299_000, 1, 500),
+        ("LEGACY_ONLY", 1, 299_000, 0, 0),
+        ("TWO_PACKETS", 0, 0, 6, 49_000),
+        ("PQ_LIMIT", 0, 0, 14, 21_000),
+        ("MIXED_LIMIT", 10, 29_000, 4, 2_500),
+    ] {
+        fixture.transparent_outputs = (0..legacy_count)
+            .map(|_| OutputFields { value: legacy_value, script: script.clone() })
+            .collect();
+        let tx = v7_transaction(&fixture, pq_count, pq_value);
+        println!(
+            "_NU8_V7_{name}_SIGHASH = bytes.fromhex(\"{}\")",
+            hex::encode(transparent_sighash(&tx, &fixture))
+        );
+    }
 }

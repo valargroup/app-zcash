@@ -386,6 +386,7 @@ impl PcztParser {
                 transfer_type,
                 ctx.tx_info.locktime,
                 ctx.tx_info.expiry_height,
+                ctx.tx_info.is_v7,
             ) {
                 Ok(true) => {}
                 Ok(false) => return Err(ParserError::user()),

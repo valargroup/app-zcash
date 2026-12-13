@@ -1159,9 +1159,80 @@ _NU6_3_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex("fa9992a4f6d6e0f05967b48fc4d97a9
 _NU8_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("8bec2dfb59f844a2e23fedfc92b27d63ba92f3d6a6786f2203d2561fec002394")
 _NU7_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("171b5d729963183df435f2c7aed7a5d02ac35c9944c511eecd3f581e4f5062f8")
 _NU6_3_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("a212a2e77ea2980f85a57ac2c820284349f1f39a602ad8170321c2be2ccab86a")
-# The `transparent_only` fixture as v7 under NU8, also paying `_V7_PQ_OUTPUT`, from
-# tests/bonsai-vectors.
+# V7 payments built from the transparent_only fixture by tests/bonsai-vectors.
 _NU8_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex("68230e5c89acf4862d30c4c0414e398eb5da5254ea28a042967738e875d5740f")
+_NU8_V7_LEGACY_ONLY_SIGHASH = bytes.fromhex("44cc0ac5cc6abd843c10d646269a3973a2de6e8086a3b27cd3c42bf8647c9c9a")
+_NU8_V7_TWO_PACKETS_SIGHASH = bytes.fromhex("61724f81c5abfda42af81ef2c66d1879b5912111cd14d4316ade08c67b220e83")
+_NU8_V7_PQ_LIMIT_SIGHASH = bytes.fromhex("2fde91f3207852c8b56bee98e912e8ea84aa475d2bb3c717e6b013776a1295c6")
+_NU8_V7_MIXED_LIMIT_SIGHASH = bytes.fromhex("83aa5692d760e4f016564d84adae445a7d6e31a7c6027e1fc0eb25fdc01f3f9f")
+
+
+@pytest.mark.parametrize(
+    ("legacy_count", "legacy_value", "pq_count", "pq_value", "digest"),
+    [
+        pytest.param(1, 299_000, 0, 0, _NU8_V7_LEGACY_ONLY_SIGHASH, id="zero_pq_outputs"),
+        pytest.param(0, 0, 6, 49_000, _NU8_V7_TWO_PACKETS_SIGHASH, id="two_packets"),
+        pytest.param(0, 0, 14, 21_000, _NU8_V7_PQ_LIMIT_SIGHASH, id="all_pq_at_limit"),
+        pytest.param(10, 29_000, 4, 2_500, _NU8_V7_MIXED_LIMIT_SIGHASH, id="mixed_at_limit_zero_fee"),
+    ],
+)
+def test_pczt_v7_output_capacity_signs(
+    backend,
+    scenario_navigator: NavigateWithScenario,
+    legacy_count: int,
+    legacy_value: int,
+    pq_count: int,
+    pq_value: int,
+    digest: bytes,
+):
+    """Walk the full review and verify every output is signed in order against Common."""
+    client = ZcashCommandSender(backend)
+    public_key, _, _ = unpack_get_public_key_response(client.get_public_key(path=_TRANSPARENT_INPUT_PATH).data)
+    legacy = PcztTransparentOutput(value=legacy_value, script_pubkey=_TRANSPARENT_OUTPUT_299K.script_pubkey)
+    pq_outputs = [
+        PcztPqOutput(value=pq_value, commitment=bytes(range(0x20 + index, 0x40 + index))) for index in range(pq_count)
+    ]
+    with client.send_pczt(
+        pczt_global=_v7_global(),
+        transparent_inputs=[_transparent_input_300k()],
+        transparent_outputs=[legacy] * legacy_count,
+        pq_outputs=pq_outputs,
+    ):
+        _walk_review(scenario_navigator, approve=True)
+
+    response = client.pczt_sign_transparent(input_index=0).data
+    assert response[-1] == 0x01
+    assert _ecdsa_signature_is_valid(public_key, response[:-1], digest)
+
+
+@pytest.mark.parametrize("pq_count", [1, 14])
+def test_pczt_v7_reject_then_approve(backend, scenario_navigator: NavigateWithScenario, pq_count: int):
+    """A refusal leaves nothing signable. A fresh payment requires its own approval."""
+    client = ZcashCommandSender(backend)
+    public_key, _, _ = unpack_get_public_key_response(client.get_public_key(path=_TRANSPARENT_INPUT_PATH).data)
+    with pytest.raises(ExceptionRAPDU) as error:
+        with client.send_pczt(
+            pczt_global=_v7_global(),
+            transparent_inputs=[_transparent_input_300k()],
+            transparent_outputs=[],
+            pq_outputs=[_V7_PQ_OUTPUT] * pq_count,
+        ):
+            _walk_review(scenario_navigator, approve=False)
+    assert error.value.status == Errors.SW_DENY
+    assert not error.value.data
+    # Wait until the device accepts commands so the refusal tests the signing state.
+    backend.wait_for_home_screen()
+    _assert_v7_signing_refused(client)
+
+    with client.send_pczt(
+        pczt_global=_v7_global(),
+        transparent_inputs=[_transparent_input_300k()],
+        transparent_outputs=[_TRANSPARENT_OUTPUT_299K],
+        pq_outputs=[],
+    ):
+        _walk_review(scenario_navigator, approve=True)
+    response = client.pczt_sign_transparent(input_index=0).data
+    assert _ecdsa_signature_is_valid(public_key, response[:-1], _NU8_V7_LEGACY_ONLY_SIGHASH)
 
 
 def _ecdsa_signature_is_valid(public_key: bytes, signature: bytes, digest: bytes) -> bool:
