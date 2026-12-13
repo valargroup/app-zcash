@@ -44,3 +44,30 @@ fn load_ui_menu_glyph() -> &'static NbglGlyph<'static> {
     );
     glyph
 }
+
+/// NBGL's spinner consumes navigation without installing a review or menu callback.
+pub fn show_signing_progress(completed: u8, total: u8) {
+    use core::fmt::Write;
+
+    // NBGL retains the current label and compares it with the next one. Keep both
+    // alive without allocating from the heap reserved for the approved signature.
+    static mut LABELS: [[u8; 24]; 2] = [[0; 24]; 2];
+    static mut SLOT: usize = 0;
+    let mut text = arrayvec::ArrayString::<24>::new();
+    if completed < total {
+        let _ = write!(text, "Signing {}/{}", completed + 1, total);
+    } else {
+        // A mixed payment can still need signatures from another pool.
+        text.push_str("Signing");
+    }
+    // SAFETY: Only the single app command loop updates these buffers. The
+    // inactive slot is no longer displayed and each label fits with a trailing NUL.
+    unsafe {
+        SLOT ^= 1;
+        let labels = &raw mut LABELS;
+        let label = &mut (*labels)[SLOT];
+        label[..text.len()].copy_from_slice(text.as_bytes());
+        label[text.len()] = 0;
+        ledger_device_sdk::sys::nbgl_useCaseSpinner(label.as_ptr().cast());
+    }
+}

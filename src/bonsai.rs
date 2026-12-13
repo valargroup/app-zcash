@@ -1,5 +1,5 @@
-//! Bonsai post-quantum keys: setting one up from the device seed and handing the wallet its public
-//! data. The derivation follows the wallet's (see `derive`).
+//! Bonsai post-quantum keys: setting one up from the device seed, handing the wallet its public
+//! data, and signing with it. The derivation follows the wallet's (see `derive`).
 //!
 //! Setting up a key computes its top tree's 512 leaves, about 11 s on a Nano S Plus. The device
 //! sends them as it makes them and keeps only the root, so the wallet stores the leaves and later
@@ -14,14 +14,17 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 pub use derive::{TAG_BYTES, check_tag};
 pub use scheme::N;
-use scheme::{KeySetup, UPPER_SIBLINGS};
+use scheme::{Key, KeySetup, MAX_PIECE_BYTES, Stream, UPPER_SIBLINGS};
+use zeroize::Zeroize;
 
 /// Public leaves per reply: twelve fit in a short APDU.
 pub const LEAF_PAGE_BYTES: usize = 12 * N;
 /// The public key, the derived siblings above the live subtree, then the tag.
 pub const KEY_REPLY_BYTES: usize = 2 * N + UPPER_SIBLINGS * N + TAG_BYTES;
+/// Signature bytes per reply.
+pub const SIGNATURE_CHUNK_BYTES: usize = 255;
 
-/// The setup state is on the heap. Kept in the app's static context, its bytes
+/// The setup and signing states are on the heap. Kept in the app's static context, their bytes
 /// would come out of the stack, which Orchard signing on Nano X needs nearly all of. `Done` stays
 /// inline: it outlives the setup into the next transaction, whose parsing needs the heap.
 #[allow(
@@ -33,6 +36,7 @@ enum State {
     Setup(Box<[Setup; 1]>),
     /// Holds only public data: the key's secrets are dropped once its root is known.
     Done([u8; KEY_REPLY_BYTES]),
+    Signing(Box<[Signing; 1]>),
 }
 
 /// A key setup in progress.
@@ -42,7 +46,23 @@ struct Setup {
     setup: KeySetup,
 }
 
-/// The one key setup the app runs at a time. Starting another drops it.
+/// A signature in progress, and the piece being sent.
+struct Signing {
+    key: Key,
+    stream: Stream,
+    piece: [u8; MAX_PIECE_BYTES],
+    piece_len: usize,
+    sent: usize,
+}
+
+impl Drop for Signing {
+    /// Wipes the piece buffer, which may hold the unsent rest of a one-time signature.
+    fn drop(&mut self) {
+        self.piece.zeroize();
+    }
+}
+
+/// The one key setup or signature the app runs at a time. Starting either drops the other.
 pub struct Provisioning(State);
 
 impl Provisioning {
@@ -112,7 +132,77 @@ impl Provisioning {
         }
     }
 
-    /// Drops any setup in progress, after a failed command.
+    /// Starts signing `message` under `context` with key `index` of `account`, whose public key the
+    /// caller has authenticated. Returns the top-tree leaf whose path the host must send.
+    pub fn begin_signing(
+        &mut self,
+        account: u32,
+        index: u32,
+        public_key: &[u8; 2 * N],
+        context: &[u8],
+        message: &[u8],
+    ) -> Result<u16, AppSW> {
+        self.0 = State::Idle;
+        let key = derive::signing_key(account, index, public_key)?;
+        let stream = key.start(context, message).ok_or(AppSW::TechnicalProblem)?;
+        let leaf = stream.top_index();
+        self.0 = State::Signing(on_heap(Signing {
+            key,
+            stream,
+            piece: [0; MAX_PIECE_BYTES],
+            piece_len: 0,
+            sent: 0,
+        })?);
+        Ok(leaf)
+    }
+
+    /// Takes the next part of the signature's top path, `more` while parts remain. Refuses the
+    /// path if it does not hash to the key's root.
+    pub fn top_path(&mut self, chunk: &[u8], more: bool) -> Result<(), AppSW> {
+        let State::Signing(signing) = &mut self.0 else {
+            return Err(AppSW::BadState);
+        };
+        let signing = &mut signing[0];
+        if signing.stream.accept_top_path(&signing.key, chunk, more) {
+            Ok(())
+        } else {
+            Err(AppSW::IncorrectData)
+        }
+    }
+
+    /// Whether a signature is in progress.
+    pub fn is_signing(&self) -> bool {
+        matches!(self.0, State::Signing(_))
+    }
+
+    /// Writes the next part of the signature and returns its length, 0 once it is all out. The
+    /// empty part also drops the key.
+    pub fn next_chunk(&mut self, out: &mut [u8; SIGNATURE_CHUNK_BYTES]) -> Result<usize, AppSW> {
+        let State::Signing(s) = &mut self.0 else {
+            return Err(AppSW::BadState);
+        };
+        let s = &mut s[0];
+        if s.sent == s.piece_len {
+            s.piece_len = s
+                .stream
+                .next_piece(&s.key, &mut s.piece)
+                .ok_or(AppSW::BadState)?;
+            s.sent = 0;
+        }
+        let len = (s.piece_len - s.sent).min(SIGNATURE_CHUNK_BYTES);
+        out[..len].copy_from_slice(&s.piece[s.sent..s.sent + len]);
+        s.sent += len;
+        // The host has read the whole piece, so the buffer need not keep it.
+        if s.sent == s.piece_len {
+            s.piece.zeroize();
+        }
+        if len == 0 {
+            self.0 = State::Idle;
+        }
+        Ok(len)
+    }
+
+    /// Drops any setup or signature in progress, after a failed command.
     pub fn reset(&mut self) {
         self.0 = State::Idle;
     }

@@ -18,7 +18,7 @@ String responses are encoded as:
 - UTF-8 bytes
 
 PCZT command payload framing is documented separately in
-[PCZT_APDU.md](./PCZT_APDU.md), and the Bonsai key setup commands in
+[PCZT_APDU.md](./PCZT_APDU.md), and the Bonsai key setup and signing commands in
 [BONSAI_APDU.md](./BONSAI_APDU.md).
 
 ## Status words
