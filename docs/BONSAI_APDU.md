@@ -121,7 +121,11 @@ key's root.
 - INS: `0x5E`
 - Data: empty.
 - Response: the next part of the signature, at most 255 bytes, or empty once it
-  is all out. The empty reply also drops the key.
+  is all out. Read through the empty reply to finish this input.
 
-Each reply that starts a new part computes it: the randomizer, one of the 18
-FORS trees, or one layer's one-time signature and path.
+Allow time for the full signing operation on the first read. The app buffers all
+7,812 bytes and verifies them against the authenticated public key, approved
+input digest and `ZcashT` context. It drops the signing key before returning the
+first chunk. Verification failure returns `TechnicalProblem` (`0x6F00`) with no
+signature data and ends the approval. The wallet must still verify the assembled
+signature independently.

@@ -1,8 +1,8 @@
 //! Bonsai (ZPQ-B2SB-160, regular mode) key setup and signing, ported from the valargroup/bonsai
 //! Ledger signer as of zpq-blake2-160 0.4.0-rc.2. The device cannot hold a key's top tree, so
 //! setup sends its public leaves out as they are made and keeps only the nodes needed to reach the
-//! root, and a signature takes the top tree's path from the host. A signature leaves the device in
-//! pieces as they are made.
+//! root, and a signature takes the top tree's path from the host. The caller buffers and verifies all pieces
+//! before releasing any signature data.
 use super::blake2::{Blake2b, Scratch, blake2b_midstate, blake2s_midstate, blake2s_node};
 use core::ops::Range;
 use zeroize::Zeroize;
@@ -623,6 +623,8 @@ impl Key {
 
     /// Writes the one-time signature of `message` at `address` to `out` and returns the key's
     /// public leaf.
+    // Release the chain ends before descending the XMSS authentication path.
+    #[inline(never)]
     fn wots_sign(
         &self,
         scratch: &mut Scratch,
@@ -772,6 +774,8 @@ impl Stream {
 
     /// Writes the next piece to `out` and returns its length, 0 once the signature is complete.
     /// `None` before the top path is accepted.
+    // Keep the signer stack separate from the reference verifier on Nano X.
+    #[inline(never)]
     pub fn next_piece(&mut self, key: &Key, out: &mut [u8; MAX_PIECE_BYTES]) -> Option<usize> {
         if !self.path_accepted {
             return None;

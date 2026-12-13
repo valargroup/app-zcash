@@ -16,6 +16,10 @@ pub use derive::{TAG_BYTES, check_tag};
 pub use scheme::N;
 use scheme::{Key, KeySetup, MAX_PIECE_BYTES, Stream, UPPER_SIBLINGS};
 use zeroize::Zeroize;
+use zpq_blake2_160::SIGNATURE_BYTES;
+
+/// Common's context for every PQ spend. The digest commits to the coin format and scheme.
+const SIGNING_CONTEXT: &[u8] = b"ZcashT";
 
 /// Public leaves per reply: twelve fit in a short APDU.
 pub const LEAF_PAGE_BYTES: usize = 12 * N;
@@ -37,7 +41,11 @@ enum State {
     /// Holds only public data: the key's secrets are dropped once its root is known.
     Done([u8; KEY_REPLY_BYTES]),
     Signing(Box<[Signing; 1]>),
+    Verified(VerifiedSignature),
 }
+
+/// Created only by checking the completed buffer against the approved input.
+struct VerifiedSignature;
 
 /// A key setup in progress.
 struct Setup {
@@ -46,19 +54,76 @@ struct Setup {
     setup: KeySetup,
 }
 
-/// A signature in progress, and the piece being sent.
+/// A signature in progress and the approved input it must verify against.
 struct Signing {
     key: Key,
     stream: Stream,
     piece: [u8; MAX_PIECE_BYTES],
-    piece_len: usize,
-    sent: usize,
+    public_key: [u8; 2 * N],
+    digest: [u8; 32],
 }
 
 impl Drop for Signing {
-    /// Wipes the piece buffer, which may hold the unsent rest of a one-time signature.
+    /// The scratch space can still hold an unverified one-time signature.
     fn drop(&mut self) {
         self.piece.zeroize();
+    }
+}
+
+/// Only the PQ signing loop reserves this stack space. Keep unverified bytes private
+/// and wipe them even if the host interrupts delivery with a new transaction.
+pub struct SignatureBuffer {
+    bytes: [u8; SIGNATURE_BYTES],
+    sent: usize,
+}
+
+impl Drop for SignatureBuffer {
+    fn drop(&mut self) {
+        self.bytes.zeroize();
+    }
+}
+
+impl SignatureBuffer {
+    pub const fn new() -> Self {
+        Self {
+            bytes: [0; SIGNATURE_BYTES],
+            sent: 0,
+        }
+    }
+
+    fn prepare(&mut self, signing: &mut Signing) -> Result<VerifiedSignature, AppSW> {
+        let mut remaining = self.bytes.as_mut_slice();
+        loop {
+            let len = signing
+                .stream
+                .next_piece(&signing.key, &mut signing.piece)
+                .ok_or(AppSW::BadState)?;
+            if len == 0 {
+                break;
+            }
+            let (part, rest) = remaining
+                .split_at_mut_checked(len)
+                .ok_or(AppSW::TechnicalProblem)?;
+            part.copy_from_slice(signing.piece.get(..len).ok_or(AppSW::TechnicalProblem)?);
+            remaining = rest;
+        }
+        if !remaining.is_empty() {
+            return Err(AppSW::TechnicalProblem);
+        }
+        self.verify(&signing.public_key, &signing.digest)
+    }
+
+    // The signing and verification scratch space must never overlap on the stack.
+    #[inline(never)]
+    fn verify(
+        &self,
+        public_key: &[u8; 2 * N],
+        digest: &[u8; 32],
+    ) -> Result<VerifiedSignature, AppSW> {
+        if !zpq_blake2_160::verify(public_key, digest, SIGNING_CONTEXT, &self.bytes) {
+            return Err(AppSW::TechnicalProblem);
+        }
+        Ok(VerifiedSignature)
     }
 }
 
@@ -132,26 +197,27 @@ impl Provisioning {
         }
     }
 
-    /// Starts signing `message` under `context` with key `index` of `account`, whose public key the
+    /// Starts signing the approved input digest with key `index` of `account`, whose public key the
     /// caller has authenticated. Returns the top-tree leaf whose path the host must send.
     pub fn begin_signing(
         &mut self,
         account: u32,
         index: u32,
         public_key: &[u8; 2 * N],
-        context: &[u8],
-        message: &[u8],
+        digest: &[u8; 32],
     ) -> Result<u16, AppSW> {
         self.0 = State::Idle;
         let key = derive::signing_key(account, index, public_key)?;
-        let stream = key.start(context, message).ok_or(AppSW::TechnicalProblem)?;
+        let stream = key
+            .start(SIGNING_CONTEXT, digest)
+            .ok_or(AppSW::TechnicalProblem)?;
         let leaf = stream.top_index();
         self.0 = State::Signing(on_heap(Signing {
             key,
             stream,
             piece: [0; MAX_PIECE_BYTES],
-            piece_len: 0,
-            sent: 0,
+            public_key: *public_key,
+            digest: *digest,
         })?);
         Ok(leaf)
     }
@@ -172,34 +238,35 @@ impl Provisioning {
 
     /// Whether a signature is in progress.
     pub fn is_signing(&self) -> bool {
-        matches!(self.0, State::Signing(_))
+        matches!(self.0, State::Signing(_) | State::Verified(_))
     }
 
-    /// Writes the next part of the signature and returns its length, 0 once it is all out. The
-    /// empty part also drops the key.
-    pub fn next_chunk(&mut self, out: &mut [u8; SIGNATURE_CHUNK_BYTES]) -> Result<usize, AppSW> {
-        let State::Signing(s) = &mut self.0 else {
+    /// The first read computes and verifies the entire signature. Drop the key
+    /// before making even the first byte available to the transport.
+    pub fn next_chunk<'a>(&mut self, buffer: &'a mut SignatureBuffer) -> Result<&'a [u8], AppSW> {
+        if let State::Signing(signing) = &mut self.0 {
+            let result = buffer.prepare(&mut signing[0]);
+            self.finish_signing(result)?;
+        }
+        self.read_verified(buffer)
+    }
+
+    fn finish_signing(&mut self, result: Result<VerifiedSignature, AppSW>) -> Result<(), AppSW> {
+        self.0 = State::Idle;
+        self.0 = State::Verified(result?);
+        Ok(())
+    }
+
+    fn read_verified<'a>(&mut self, buffer: &'a mut SignatureBuffer) -> Result<&'a [u8], AppSW> {
+        if !matches!(self.0, State::Verified(_)) {
             return Err(AppSW::BadState);
-        };
-        let s = &mut s[0];
-        if s.sent == s.piece_len {
-            s.piece_len = s
-                .stream
-                .next_piece(&s.key, &mut s.piece)
-                .ok_or(AppSW::BadState)?;
-            s.sent = 0;
         }
-        let len = (s.piece_len - s.sent).min(SIGNATURE_CHUNK_BYTES);
-        out[..len].copy_from_slice(&s.piece[s.sent..s.sent + len]);
-        s.sent += len;
-        // The host has read the whole piece, so the buffer need not keep it.
-        if s.sent == s.piece_len {
-            s.piece.zeroize();
-        }
-        if len == 0 {
+        let start = buffer.sent;
+        buffer.sent = (start + SIGNATURE_CHUNK_BYTES).min(SIGNATURE_BYTES);
+        if start == SIGNATURE_BYTES {
             self.0 = State::Idle;
         }
-        Ok(len)
+        Ok(&buffer.bytes[start..buffer.sent])
     }
 
     /// Drops any setup or signature in progress, after a failed command.
@@ -229,4 +296,29 @@ fn on_heap<T>(value: T) -> Result<Box<[T; 1]>, AppSW> {
     slot.into_boxed_slice()
         .try_into()
         .map_err(|_| AppSW::TechnicalProblem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ledger_device_sdk::testing::TestType;
+
+    #[test_case]
+    const INVALID_SIGNATURE_CANNOT_BE_READ: TestType = TestType {
+        modname: module_path!(),
+        name: "invalid_signature_cannot_be_read",
+        f: || {
+            let mut buffer = SignatureBuffer::new();
+            buffer.bytes[0] = 42;
+            let mut state = Provisioning(State::Verified(VerifiedSignature));
+            match state.finish_signing(Err(AppSW::TechnicalProblem)) {
+                Err(AppSW::TechnicalProblem) => (),
+                _ => return Err(()),
+            }
+            match state.read_verified(&mut buffer) {
+                Err(AppSW::BadState) => Ok(()),
+                _ => Err(()),
+            }
+        },
+    };
 }

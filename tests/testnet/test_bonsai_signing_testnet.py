@@ -214,6 +214,26 @@ def test_pq_bad_top_path_refused(backend, scenario_navigator: NavigateWithScenar
     backend.wait_for_home_screen()
 
 
+def test_pq_abandon_verified_signature(backend, scenario_navigator: NavigateWithScenario):
+    """A new header discards unread bytes, even after the first verified reply."""
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    with client.send_pczt(V7_GLOBAL, [], [_payment(False)], pq_inputs=[_pq_input(key)], pq_outputs=[]):
+        review_approve(scenario_navigator, None, compare=False)
+
+    leaf = int.from_bytes(client.pczt_sign_pq(0).data, "big")
+    path = top_path(key, leaf)
+    client.pczt_sign_pq_path(path[:255], more=True)
+    client.pczt_sign_pq_path(path[255:], more=False)
+    assert len(client.pczt_sign_pq_next().data) == 255
+    client.get_version()
+    assert len(client.pczt_sign_pq_next().data) == 255
+    client._send_pczt_header(V7_GLOBAL)  # pylint: disable=protected-access
+    with pytest.raises(ExceptionRAPDU) as error:
+        client.pczt_sign_pq_next()
+    assert error.value.status == Errors.SW_BAD_STATE
+
+
 def test_pq_change_to_another_account_refused(backend, scenario_navigator: NavigateWithScenario):
     client = ZcashCommandSender(backend)
     key = set_up_key(client, 0, 0)
