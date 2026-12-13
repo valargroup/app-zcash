@@ -357,16 +357,12 @@ pub fn handler_pczt_sign_pq<'a>(
     check_change_returns_to_pq_account(&ctx.tx_info, request.account)
         .map_err(|sw| reset_pczt_parser_with_sw(ctx, sw))?;
 
-    // Every PQ spend signs its digest under Common's one context, on every network. The digest
-    // already commits to the spent coin's format and scheme.
-    const SIGNING_CONTEXT: &[u8] = b"ZcashT";
     let leaf = ctx
         .bonsai
         .begin_signing(
             request.account,
             request.index,
             &request.public_key,
-            SIGNING_CONTEXT,
             &request.digest,
         )
         .map_err(|sw| reset_pczt_parser_with_sw(ctx, sw))?;
@@ -381,14 +377,16 @@ pub fn handler_pczt_sign_pq<'a>(
 pub fn handler_pczt_sign_pq_next<'a>(
     command: Command<'a>,
     ctx: &mut TxContext,
+    buffer: &mut crate::bonsai::SignatureBuffer,
 ) -> Result<CommandResponse<'a>, AppSW> {
-    let response = crate::handlers::bonsai::handler_pczt_sign_pq_next(command, &mut ctx.bonsai)?;
-    if !ctx.bonsai.is_signing() {
-        ctx.note_signature_released();
-        if are_pczt_signatures_done(ctx) {
-            ctx.set_finished();
-            ctx.pczt_parser.reset();
-        }
+    let response =
+        crate::handlers::bonsai::handler_pczt_sign_pq_next(command, &mut ctx.bonsai, buffer)?;
+    // A host may stop before the empty terminator. Count release from the first
+    // verified chunk so a swap approval cannot be reused for a new header.
+    ctx.note_signature_released();
+    if are_pczt_signatures_done(ctx) {
+        ctx.set_finished();
+        ctx.pczt_parser.reset();
     }
     Ok(response)
 }

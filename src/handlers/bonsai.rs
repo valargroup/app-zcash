@@ -1,6 +1,6 @@
 //! Bonsai key setup and signature streaming commands. See `docs/BONSAI_APDU.md`.
 use crate::AppSW;
-use crate::bonsai::{LEAF_PAGE_BYTES, Provisioning, SIGNATURE_CHUNK_BYTES};
+use crate::bonsai::{LEAF_PAGE_BYTES, Provisioning, SignatureBuffer};
 use ledger_device_sdk::io::{Command, CommandResponse};
 
 /// `BONSAI_KEY_SETUP`: starts setting up key `index` of `account`, each a big-endian u32.
@@ -66,13 +66,13 @@ pub fn handler_pczt_sign_pq_path<'a>(
 pub fn handler_pczt_sign_pq_next<'a>(
     command: Command<'a>,
     provisioning: &mut Provisioning,
+    buffer: &mut SignatureBuffer,
 ) -> Result<CommandResponse<'a>, AppSW> {
     if !command.get_data().is_empty() {
         return Err(AppSW::WrongApduLength);
     }
-    let mut chunk = [0; SIGNATURE_CHUNK_BYTES];
-    let len = provisioning.next_chunk(&mut chunk)?;
+    let chunk = provisioning.next_chunk(buffer)?;
     let mut response = command.into_response();
-    response.append(&chunk[..len])?;
+    response.append(chunk)?;
     Ok(response)
 }

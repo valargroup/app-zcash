@@ -640,114 +640,164 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
 
     let mut progress = None;
     loop {
-        // A locked device never gets here: the SDK answers DeviceLocked to every frame first.
-        let command = comm.next_command();
-        let ins = match command.decode::<Instruction>() {
-            Ok(ins) => ins,
-            Err(sw) => {
-                // No state was touched, so an undelivered reply leaves nothing to undo.
-                if command.reply(&[], sw).is_err() {
-                    error!("APDU reply not delivered");
-                }
-                continue;
-            }
+        let result = if tx_ctx.bonsai.is_signing() {
+            serve_pq_signature(comm, tx_ctx, &mut progress)
+        } else {
+            process_command(comm, tx_ctx, &mut progress, None)
         };
-
-        debug!("Received APDU {:?}", ins);
-
-        let status = match handle_apdu(command, &ins, tx_ctx) {
-            Ok(response) => delivered_status(response.send(AppSW::Ok).map(|_| ()), AppSW::Ok),
-            // Not `Comm::send`: it unwraps the transport result inside the SDK.
-            Err(sw) => delivered_status(comm.begin_response().send(sw).map(|_| ()), sw),
-        };
-        show_status_and_home_if_needed(comm, &ins, tx_ctx, &status);
-
-        let is_error = status != AppSW::Ok;
-        let is_finished = tx_ctx.is_finished();
-
-        if is_error
-            && matches!(
-                ins,
-                Instruction::BonsaiKeySetup
-                    | Instruction::BonsaiTopLeaves
-                    | Instruction::BonsaiKey
-                    | Instruction::PcztSignPq { .. }
-                    | Instruction::PcztSignPqPath { .. }
-                    | Instruction::PcztSignPqNext
-            )
-        {
-            tx_ctx.bonsai.reset();
-        }
-
-        if is_error
-            && matches!(
-                ins,
-                Instruction::GetTrustedInput { .. }
-                    | Instruction::HashInputStart { .. }
-                    | Instruction::HashFinalizeFull { .. }
-                    | Instruction::HashSign
-                    | Instruction::PcztHeader
-                    | Instruction::PcztTransparentInput { .. }
-                    | Instruction::PcztTransparentOutput { .. }
-                    | Instruction::PcztOrchardAction { .. }
-                    | Instruction::PcztIronwoodAction { .. }
-                    | Instruction::PcztPqInput { .. }
-                    | Instruction::PcztPqOutput { .. }
-                    | Instruction::PcztSignTransparent { .. }
-                    | Instruction::PcztSignOrchard { .. }
-                    | Instruction::PcztSignIronwood { .. }
-                    | Instruction::PcztSignPq { .. }
-                    | Instruction::PcztSignPqPath { .. }
-                    | Instruction::PcztSignPqNext
-                    | Instruction::PcztInvalid { .. }
-            )
-        {
-            tx_ctx.reset(Default::default());
-        }
-
-        // Replace the interactive review as soon as consent is given. Only redraw
-        // at input boundaries, never for each chunk of a long signature.
-        if tx_ctx.swap_params.is_none() {
-            let next = tx_ctx.pczt_parser.pq_progress(tx_ctx.bonsai.is_signing());
-            if next != progress {
-                if let Some((completed, total)) = next {
-                    app_ui::show_signing_progress(completed, total);
-                } else if !is_finished || is_error {
-                    // A failed or replaced transaction has no success screen to restore home.
-                    tx_ctx.home.show_and_return();
-                }
-                progress = next;
-            }
-        }
-
-        // In swap mode, exit after transaction is finished (signed or rejected) or on any error status,
-        // to let the Exchange app handle the post-transaction flow (e.g. broadcasting or showing error to user)
-        if tx_ctx.swap_params.is_some() && (is_finished || is_error) {
-            return status == AppSW::Ok;
+        if let Some(success) = result {
+            return success;
         }
     }
+}
+
+// Keep this frame off the stack during review, key setup and shielded signing.
+#[inline(never)]
+fn serve_pq_signature(
+    comm: &mut Comm,
+    ctx: &mut TxContext,
+    progress: &mut Option<(u8, u8)>,
+) -> Option<bool> {
+    let mut buffer = bonsai::SignatureBuffer::new();
+    while ctx.bonsai.is_signing() {
+        let result = process_command(comm, ctx, progress, Some(&mut buffer));
+        if result.is_some() {
+            return result;
+        }
+    }
+    None
+}
+
+#[inline(never)]
+fn process_command(
+    comm: &mut Comm,
+    tx_ctx: &mut TxContext,
+    progress: &mut Option<(u8, u8)>,
+    buffer: Option<&mut bonsai::SignatureBuffer>,
+) -> Option<bool> {
+    // A locked device never gets here: the SDK answers DeviceLocked to every frame first.
+    let command = comm.next_command();
+    let ins = match command.decode::<Instruction>() {
+        Ok(ins) => ins,
+        Err(sw) => {
+            // No state was touched, so an undelivered reply leaves nothing to undo.
+            if command.reply(&[], sw).is_err() {
+                error!("APDU reply not delivered");
+            }
+            return None;
+        }
+    };
+
+    debug!("Received APDU {:?}", ins);
+
+    let status = match handle_apdu(command, &ins, tx_ctx, buffer) {
+        Ok(response) => delivered_status(response.send(AppSW::Ok).map(|_| ()), AppSW::Ok),
+        // Not `Comm::send`: it unwraps the transport result inside the SDK.
+        Err(sw) => delivered_status(comm.begin_response().send(sw).map(|_| ()), sw),
+    };
+    show_status_and_home_if_needed(comm, &ins, tx_ctx, &status);
+
+    let is_error = status != AppSW::Ok;
+    let is_finished = tx_ctx.is_finished();
+
+    if is_error
+        && matches!(
+            ins,
+            Instruction::BonsaiKeySetup
+                | Instruction::BonsaiTopLeaves
+                | Instruction::BonsaiKey
+                | Instruction::PcztSignPq { .. }
+                | Instruction::PcztSignPqPath { .. }
+                | Instruction::PcztSignPqNext
+        )
+    {
+        tx_ctx.bonsai.reset();
+    }
+
+    if is_error
+        && matches!(
+            ins,
+            Instruction::GetTrustedInput { .. }
+                | Instruction::HashInputStart { .. }
+                | Instruction::HashFinalizeFull { .. }
+                | Instruction::HashSign
+                | Instruction::PcztHeader
+                | Instruction::PcztTransparentInput { .. }
+                | Instruction::PcztTransparentOutput { .. }
+                | Instruction::PcztOrchardAction { .. }
+                | Instruction::PcztIronwoodAction { .. }
+                | Instruction::PcztPqInput { .. }
+                | Instruction::PcztPqOutput { .. }
+                | Instruction::PcztSignTransparent { .. }
+                | Instruction::PcztSignOrchard { .. }
+                | Instruction::PcztSignIronwood { .. }
+                | Instruction::PcztSignPq { .. }
+                | Instruction::PcztSignPqPath { .. }
+                | Instruction::PcztSignPqNext
+                | Instruction::PcztInvalid { .. }
+        )
+    {
+        tx_ctx.reset(Default::default());
+    }
+
+    // Replace the interactive review as soon as consent is given. Only redraw
+    // at input boundaries, never for each chunk of a long signature.
+    if tx_ctx.swap_params.is_none() {
+        let next = tx_ctx.pczt_parser.pq_progress(tx_ctx.bonsai.is_signing());
+        if next != *progress {
+            if let Some((completed, total)) = next {
+                app_ui::show_signing_progress(completed, total);
+            } else if !is_finished || is_error {
+                // A failed or replaced transaction has no success screen to restore home.
+                tx_ctx.home.show_and_return();
+            }
+            *progress = next;
+        }
+    }
+
+    // In swap mode, exit after transaction is finished (signed or rejected) or on any error status,
+    // to let the Exchange app handle the post-transaction flow (e.g. broadcasting or showing error to user)
+    if tx_ctx.swap_params.is_some() && (is_finished || is_error) {
+        return Some(status == AppSW::Ok);
+    }
+    None
 }
 
 fn handle_apdu<'a>(
     command: Command<'a>,
     ins: &Instruction,
     ctx: &mut TxContext,
+    buffer: Option<&mut bonsai::SignatureBuffer>,
 ) -> Result<CommandResponse<'a>, AppSW> {
-    // A new header can replace an interrupted transaction. Other signatures must wait
-    // for the host to drain the current PQ signature, including the empty terminator.
-    if ctx.bonsai.is_signing() {
-        match ins {
-            Instruction::PcztHeader => ctx.bonsai.reset(),
-            Instruction::PcztSignPqPath { .. }
-            | Instruction::PcztSignPqNext
-            | Instruction::GetVersion => (),
-            _ => {
-                ctx.bonsai.reset();
-                ctx.reset(Default::default());
-                return Err(AppSW::BadState);
-            }
+    // The full dispatcher reserves several KiB of stack even on small commands.
+    // Keep it off the Nano X stack while the signature buffer is live.
+    let Some(buffer) = buffer else {
+        return handle_regular_apdu(command, ins, ctx);
+    };
+    match ins {
+        Instruction::PcztHeader => {
+            ctx.bonsai.reset();
+            handler_pczt_header(command, ctx)
+        }
+        Instruction::PcztSignPqPath { more } => {
+            handler_pczt_sign_pq_path(command, &mut ctx.bonsai, *more)
+        }
+        Instruction::PcztSignPqNext => handler_pczt_sign_pq_next(command, ctx, buffer),
+        Instruction::GetVersion => handler_get_version(command),
+        _ => {
+            ctx.bonsai.reset();
+            ctx.reset(Default::default());
+            Err(AppSW::BadState)
         }
     }
+}
+
+#[inline(never)]
+fn handle_regular_apdu<'a>(
+    command: Command<'a>,
+    ins: &Instruction,
+    ctx: &mut TxContext,
+) -> Result<CommandResponse<'a>, AppSW> {
     match ins {
         Instruction::GetVersion => handler_get_version(command),
         Instruction::GetPubkey { display } => handler_get_public_key(command, *display),
@@ -811,10 +861,7 @@ fn handle_apdu<'a>(
             handler_pczt_pq_input(command, ctx, *first, *last)
         }
         Instruction::PcztSignPq { input_index } => handler_pczt_sign_pq(command, ctx, *input_index),
-        Instruction::PcztSignPqPath { more } => {
-            handler_pczt_sign_pq_path(command, &mut ctx.bonsai, *more)
-        }
-        Instruction::PcztSignPqNext => handler_pczt_sign_pq_next(command, ctx),
+        Instruction::PcztSignPqPath { .. } | Instruction::PcztSignPqNext => Err(AppSW::BadState),
         #[cfg(feature = "heap_probe")]
         Instruction::HeapProbe => handler_heap_probe(command),
     }
