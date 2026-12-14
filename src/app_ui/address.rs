@@ -147,7 +147,7 @@ pub fn ui_display_ufvk(
     combined: bool,
 ) -> Result<bool, AppSW> {
     let title = if combined {
-        "Share viewing key and first PQ transparent public key?"
+        "Share viewing key and Bonsai public key?"
     } else {
         "Share Zcash Unified Full Viewing Key?"
     };
