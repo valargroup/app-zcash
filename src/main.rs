@@ -493,8 +493,22 @@ fn show_status_and_home_if_needed(
             AppSW::Deny | AppSW::Ok,
         ) => (true, StatusType::Address),
         (Instruction::BonsaiKeySetup, AppSW::Deny) => (true, StatusType::Address),
-        (Instruction::GetVk { .. }, AppSW::Deny | AppSW::Ok) if tx_ctx.is_vk_display_finished => {
+        (Instruction::GetVk { mode, .. }, AppSW::Deny | AppSW::Ok)
+            if tx_ctx.is_vk_display_finished =>
+        {
             tx_ctx.is_vk_display_finished = false;
+            if *mode == P2VkMode::Account {
+                let success = *status == AppSW::Ok;
+                ledger_device_sdk::nbgl::NbglStatus::new()
+                    .text(if success {
+                        "Keys shared"
+                    } else {
+                        "Keys not shared"
+                    })
+                    .show(comm, success);
+                tx_ctx.home.show_and_return();
+                return;
+            }
             (true, StatusType::Address)
         }
         // The legacy review runs on HASH_SIGN, which is where the transaction header completes it,

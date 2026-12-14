@@ -43,6 +43,7 @@ def test_one_review_exports_account_and_first_key(backend):
     assert len(leaves) == 512 * 20
     key = more(client)
     assert len(key) == 212
+    backend.wait_for_text_on_screen("Keys shared")
     assert key[:40] == BONSAI_PUBLIC_KEY_0_0
     top_tree(key[:40], [leaves[i : i + 20] for i in range(0, len(leaves), 20)], [key[i : i + 20] for i in range(40, 180, 20)])
 
