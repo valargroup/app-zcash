@@ -89,6 +89,7 @@ fn ui_display_fvk(
     comm: &mut Comm,
     review_title: &str,
     fvk: &str,
+    progress: &'static core::ffi::CStr,
     account: u32,
 ) -> Result<bool, AppSW> {
     let viewing_key = if cfg!(any(ledger_device = "nanosplus", ledger_device = "nanox")) {
@@ -128,7 +129,11 @@ fn ui_display_fvk(
         review = review.review_subtitle("This lets the connected wallet access your accounts info");
     }
 
-    Ok(review.show(comm, viewing_key.as_ref()))
+    let approved = review.show(comm, viewing_key.as_ref());
+    if approved {
+        super::show_key_progress(progress);
+    }
+    Ok(approved)
 }
 
 pub fn ui_display_pq_key(comm: &mut Comm, account: u32, index: u32) -> Result<bool, AppSW> {
@@ -136,6 +141,7 @@ pub fn ui_display_pq_key(comm: &mut Comm, account: u32, index: u32) -> Result<bo
         comm,
         "Share PQ transparent public key?",
         &format!("External index {index}"),
+        c"Preparing key",
         account,
     )
 }
@@ -151,7 +157,12 @@ pub fn ui_display_ufvk(
     } else {
         "Share Zcash Unified Full Viewing Key?"
     };
-    ui_display_fvk(comm, title, ufvk, account)
+    let progress = if combined {
+        c"Preparing key"
+    } else {
+        c"Exporting viewing key"
+    };
+    ui_display_fvk(comm, title, ufvk, progress, account)
 }
 
 pub fn ui_display_orchard_fvk(
@@ -163,6 +174,7 @@ pub fn ui_display_orchard_fvk(
         comm,
         "Share Zcash Orchard Full Viewing Key?",
         orchard_fvk,
+        c"Exporting viewing key",
         account,
     )
 }

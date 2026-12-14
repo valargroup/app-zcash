@@ -114,3 +114,71 @@ def test_buttons_during_key_preparation(device, backend, combined):
     key = more(client) if combined else client.bonsai_key().data
     assert key[:40] == BONSAI_PUBLIC_KEY_0_0
     backend.wait_for_home_screen()
+
+
+def test_viewing_key_progress(device, backend):
+    client = ZcashCommandSender(backend)
+    data = pack_derivation_path("m/32'/1'/0'") + pack_derivation_path("m/44'/1'/0'")
+    with backend.exchange_async(cla=CLA, ins=InsType.GET_VK, p1=P1.P1_GET_VK_FIRST, p2=GetVkMode.UFVK, data=data):
+        client.review_export()
+    first = backend.last_async_response.data
+    if device.is_nano:
+        backend.both_click()
+        backend.left_click()
+        backend.right_click()
+    backend.wait_for_text_on_screen("Exporting viewing key")
+    last = backend.exchange(cla=CLA, ins=InsType.GET_VK, p1=P1.P1_GET_VK_CONTINUE, p2=GetVkMode.UFVK, data=b"")
+    assert (first + last.data)[2:].decode() == UFVK_ACCOUNT_0
+
+
+def advance_ticks(backend, count):
+    backend.pause_ticker()
+    try:
+        for _ in range(count):
+            backend.send_tick()
+    finally:
+        backend.resume_ticker()
+
+
+@pytest.mark.parametrize("pages", [0, 22, 44], ids=["first reply", "mid tree", "before key"])
+def test_abandoned_export_needs_new_approval(backend, pages):
+    client = ZcashCommandSender(backend)
+    start(client)
+    if pages:
+        advance_ticks(backend, 160)
+        for _ in range(pages):
+            more(client)
+        advance_ticks(backend, 160)
+        backend.wait_for_text_on_screen("Preparing key")
+        advance_ticks(backend, 140)
+    else:
+        advance_ticks(backend, 300)
+    backend.wait_for_home_screen()
+    with pytest.raises(ExceptionRAPDU) as error:
+        more(client)
+    assert error.value.status == Errors.SW_BAD_STATE
+    start(client)
+    assert more(client)
+    client.get_version()
+    backend.wait_for_home_screen()
+
+
+def test_abandoned_standalone_setup(backend):
+    client = ZcashCommandSender(backend)
+    client.bonsai_key_setup(0, 0)
+    advance_ticks(backend, 300)
+    backend.wait_for_home_screen()
+    with pytest.raises(ExceptionRAPDU) as error:
+        client.bonsai_top_leaves()
+    assert error.value.status == Errors.SW_BAD_STATE
+
+
+def test_malformed_continuation_clears_review(backend):
+    client = ZcashCommandSender(backend)
+    start(client)
+    with pytest.raises(ExceptionRAPDU):
+        backend.exchange(cla=CLA, ins=InsType.GET_VK, p1=P1.P1_GET_VK_CONTINUE, p2=GetVkMode.ACCOUNT, data=b"")
+    backend.wait_for_home_screen()
+    with pytest.raises(ExceptionRAPDU) as error:
+        more(client)
+    assert error.value.status == Errors.SW_BAD_STATE

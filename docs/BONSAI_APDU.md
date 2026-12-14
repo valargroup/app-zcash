@@ -41,6 +41,13 @@ identifier. Completion consumes the export before showing success. No
 standalone command can read these pages. Existing UFVK and Orchard-only
 exports keep their wire formats.
 
+The device dismisses the interactive review immediately on approval. It shows
+"Preparing key" for a standalone or combined PQ export and "Exporting viewing
+key" for viewing information alone. After each successful nonfinal reply, the
+wallet has 30 seconds to request the next page. Waiting for consent and
+computing a page do not count toward this limit. Expiry discards the pending
+response and returns home. Start a new review to resume.
+
 ## Key setup
 
 Setting a key up computes its top tree's 512 live leaves, which takes about

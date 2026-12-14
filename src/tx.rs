@@ -427,6 +427,7 @@ pub struct TxContext<'a> {
     pub legacy_output_parser: LegacyOutputParser,
     pub vk_response: Option<PendingVkResponse>,
     pub is_vk_display_finished: bool,
+    pub export_ticks_remaining: u16,
     /// Swap parameters if running in swap mode.
     /// Used to validate the transaction against the Exchange's request.
     pub swap_params: Option<&'a CreateTxParams>,
@@ -440,6 +441,16 @@ pub struct TxContext<'a> {
 }
 
 impl<'s> TxContext<'s> {
+    pub fn abort_export(&mut self) {
+        self.export_ticks_remaining = 0;
+        self.vk_response = None;
+        self.is_vk_display_finished = false;
+        if self.bonsai.is_exporting_key() {
+            self.bonsai.reset();
+        }
+        self.home.show_and_return();
+    }
+
     // Initializes `TxContext` directly at `ptr` without materializing the whole
     // context on the stack during a reset.
     //
@@ -466,6 +477,7 @@ impl<'s> TxContext<'s> {
             addr_of_mut!((*ptr).legacy_output_parser).write(LegacyOutputParser::new());
             addr_of_mut!((*ptr).vk_response).write(None);
             addr_of_mut!((*ptr).is_vk_display_finished).write(false);
+            addr_of_mut!((*ptr).export_ticks_remaining).write(0);
             addr_of_mut!((*ptr).swap_params).write(swap_params);
             addr_of_mut!((*ptr).has_released_signature).write(false);
             addr_of_mut!((*ptr).bonsai).write(crate::bonsai::Provisioning::new());
@@ -486,6 +498,7 @@ impl<'s> TxContext<'s> {
         self.legacy_output_parser = LegacyOutputParser::new();
         self.vk_response = None;
         self.is_vk_display_finished = false;
+        self.export_ticks_remaining = 0;
     }
 
     /// Resets the context to start a new transaction, refusing when that would reuse an approval

@@ -676,22 +676,32 @@ fn process_command(
     progress: &mut Option<(u8, u8)>,
     buffer: Option<&mut bonsai::SignatureBuffer>,
 ) -> Option<bool> {
-    // A locked device never gets here: the SDK answers DeviceLocked to every frame first.
-    let command = comm.next_command();
-    let mut exporting = tx_ctx.bonsai.is_exporting_key()
-        || tx_ctx
-            .vk_response
-            .as_ref()
-            .is_some_and(|vk| vk.mode == P2VkMode::Account);
+    use ledger_device_sdk::io::Event;
+    // Count only idle time between replies. Review and computation run
+    // outside this wait. The SDK delivers a ticker every 100 ms.
+    const EXPORT_IDLE_TICKS: u16 = 30 * 10;
+    let command = if tx_ctx.export_ticks_remaining == 0 {
+        comm.next_command()
+    } else {
+        match comm.next_event() {
+            Event::Command(command) => command,
+            Event::Ticker => {
+                tx_ctx.export_ticks_remaining -= 1;
+                if tx_ctx.export_ticks_remaining == 0 {
+                    tx_ctx.abort_export();
+                }
+                return None;
+            }
+            _ => return None,
+        }
+    };
     let ins = match command.decode::<Instruction>() {
         Ok(ins) => ins,
         Err(sw) => {
-            tx_ctx.vk_response = None;
-            if buffer.is_none() {
+            if tx_ctx.export_ticks_remaining != 0 {
+                tx_ctx.abort_export();
+            } else if buffer.is_none() {
                 tx_ctx.bonsai.reset();
-            }
-            if exporting {
-                tx_ctx.home.show_and_return();
             }
             if command.reply(&[], sw).is_err() {
                 error!("APDU reply not delivered");
@@ -700,25 +710,20 @@ fn process_command(
         }
     };
 
-    // Never let standalone reads consume a combined export or vice versa.
-    if buffer.is_none() {
-        let continuing = matches!(
-            ins,
-            Instruction::GetVk {
-                continue_response: true,
-                ..
-            }
-        );
-        if !continuing {
-            let interrupted = tx_ctx.vk_response.take().is_some();
-            if interrupted || !matches!(ins, Instruction::BonsaiTopLeaves | Instruction::BonsaiKey)
-            {
-                tx_ctx.bonsai.reset();
-                if exporting {
-                    exporting = false;
-                    tx_ctx.home.show_and_return();
+    if tx_ctx.export_ticks_remaining != 0 {
+        let continuing = if tx_ctx.vk_response.is_some() {
+            matches!(
+                ins,
+                Instruction::GetVk {
+                    continue_response: true,
+                    ..
                 }
-            }
+            )
+        } else {
+            matches!(ins, Instruction::BonsaiTopLeaves | Instruction::BonsaiKey)
+        };
+        if !continuing {
+            tx_ctx.abort_export();
         }
     }
     debug!("Received APDU {:?}", ins);
@@ -733,35 +738,33 @@ fn process_command(
     let is_error = status != AppSW::Ok;
     if matches!(
         ins,
-        Instruction::BonsaiKeySetup
-            | Instruction::GetVk {
-                mode: P2VkMode::Account,
-                continue_response: false,
+        Instruction::GetVk { .. }
+            | Instruction::BonsaiKeySetup
+            | Instruction::BonsaiTopLeaves
+            | Instruction::BonsaiKey
+    ) {
+        if is_error {
+            // A first reply can fail after the user approved, before a timer
+            // was armed. Rejections already displayed their status and home.
+            if status != AppSW::Deny {
+                tx_ctx.abort_export();
             }
-    ) && !is_error
-    {
-        app_ui::show_key_progress();
-    }
-    if is_error && exporting {
-        tx_ctx.home.show_and_return();
-    }
-    if matches!(ins, Instruction::BonsaiKey) && !is_error {
-        tx_ctx.bonsai.reset();
-        tx_ctx.home.show_and_return();
-    }
-    if is_error && matches!(ins, Instruction::GetVk { .. }) {
-        tx_ctx.vk_response = None;
-        tx_ctx.bonsai.reset();
+        } else if matches!(ins, Instruction::BonsaiKey) {
+            tx_ctx.bonsai.reset();
+            tx_ctx.export_ticks_remaining = 0;
+            tx_ctx.home.show_and_return();
+        } else if tx_ctx.vk_response.is_some() || tx_ctx.bonsai.is_exporting_key() {
+            tx_ctx.export_ticks_remaining = EXPORT_IDLE_TICKS;
+        } else {
+            tx_ctx.export_ticks_remaining = 0;
+        }
     }
     let is_finished = tx_ctx.is_finished();
 
     if is_error
         && matches!(
             ins,
-            Instruction::BonsaiKeySetup
-                | Instruction::BonsaiTopLeaves
-                | Instruction::BonsaiKey
-                | Instruction::PcztSignPq { .. }
+            Instruction::PcztSignPq { .. }
                 | Instruction::PcztSignPqPath { .. }
                 | Instruction::PcztSignPqNext
         )
