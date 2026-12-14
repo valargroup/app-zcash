@@ -52,6 +52,39 @@ pub struct Hashers {
 }
 
 impl Hashers {
+    // On Nano X a replacement header can arrive with the previous signature
+    // still on the stack. Avoid a second, multi-KiB set of hashers there.
+    fn reset(&mut self) {
+        let Self {
+            prevouts_hasher,
+            sequence_hasher,
+            outputs_hasher,
+            amounts_hasher,
+            scripts_hasher,
+            orchard_hasher,
+            sapling_hasher,
+            tx_memo_hasher,
+            tx_compact_hasher,
+            tx_non_compact_hasher,
+            v4_tx_hasher,
+            ironwood_hasher,
+            pq_effects_hasher,
+        } = self;
+        *prevouts_hasher = Default::default();
+        *sequence_hasher = Default::default();
+        *outputs_hasher = Default::default();
+        *amounts_hasher = Default::default();
+        *scripts_hasher = Default::default();
+        *orchard_hasher = Default::default();
+        *sapling_hasher = Default::default();
+        *tx_memo_hasher = Default::default();
+        *tx_compact_hasher = Default::default();
+        *tx_non_compact_hasher = Default::default();
+        *v4_tx_hasher = Default::default();
+        *ironwood_hasher = Default::default();
+        *pq_effects_hasher = Default::default();
+    }
+
     pub fn init_v5_tx_hashers(&mut self) -> Result<(), HashError> {
         self.prevouts_hasher
             .init_with_perso(ZCASH_PREVOUTS_HASH_PERSONALIZATION)?;
@@ -492,7 +525,7 @@ impl<'s> TxContext<'s> {
         self.tx_signing_state = TxSigningState::default();
         self.tx_info = TxInfo::default();
         self.trusted_input_info = TrustedInputInfo::default();
-        self.hashers = Hashers::default();
+        self.hashers.reset();
         self.legacy_parser = LegacyParser::new(mode);
         self.pczt_parser = PcztParser::new();
         self.legacy_output_parser = LegacyOutputParser::new();
