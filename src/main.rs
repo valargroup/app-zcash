@@ -678,12 +678,20 @@ fn process_command(
 ) -> Option<bool> {
     // A locked device never gets here: the SDK answers DeviceLocked to every frame first.
     let command = comm.next_command();
+    let mut exporting = tx_ctx.bonsai.is_exporting_key()
+        || tx_ctx
+            .vk_response
+            .as_ref()
+            .is_some_and(|vk| vk.mode == P2VkMode::Account);
     let ins = match command.decode::<Instruction>() {
         Ok(ins) => ins,
         Err(sw) => {
             tx_ctx.vk_response = None;
             if buffer.is_none() {
                 tx_ctx.bonsai.reset();
+            }
+            if exporting {
+                tx_ctx.home.show_and_return();
             }
             if command.reply(&[], sw).is_err() {
                 error!("APDU reply not delivered");
@@ -706,6 +714,10 @@ fn process_command(
             if interrupted || !matches!(ins, Instruction::BonsaiTopLeaves | Instruction::BonsaiKey)
             {
                 tx_ctx.bonsai.reset();
+                if exporting {
+                    exporting = false;
+                    tx_ctx.home.show_and_return();
+                }
             }
         }
     }
@@ -719,6 +731,20 @@ fn process_command(
     show_status_and_home_if_needed(comm, &ins, tx_ctx, &status);
 
     let is_error = status != AppSW::Ok;
+    if matches!(
+        ins,
+        Instruction::BonsaiKeySetup
+            | Instruction::GetVk {
+                mode: P2VkMode::Account,
+                continue_response: false,
+            }
+    ) && !is_error
+    {
+        app_ui::show_key_progress();
+    }
+    if is_error && exporting {
+        tx_ctx.home.show_and_return();
+    }
     if matches!(ins, Instruction::BonsaiKey) && !is_error {
         tx_ctx.bonsai.reset();
         tx_ctx.home.show_and_return();

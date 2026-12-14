@@ -69,6 +69,7 @@ def test_export_is_bound_to_one_stream(backend, interrupt):
     with pytest.raises(ExceptionRAPDU) as error:
         more(client)
     assert error.value.status == Errors.SW_BAD_STATE
+    backend.wait_for_home_screen()
 
 
 @pytest.mark.parametrize("combined", [True, False])
@@ -80,3 +81,36 @@ def test_declined_export(backend, combined):
         else:
             client.bonsai_key_setup(0, 0, approve=False)
     assert error.value.status == Errors.SW_DENY
+
+
+@pytest.mark.parametrize("combined", [True, False])
+def test_buttons_during_key_preparation(device, backend, combined):
+    if not device.is_nano:
+        pytest.skip("Only Nano devices have navigation buttons")
+
+    client = ZcashCommandSender(backend)
+    if combined:
+        data = start(client)
+        size = int.from_bytes(data[12:14], "big")
+        while len(data) < size + 14:
+            data += more(client)
+    else:
+        client.bonsai_key_setup(0, 0)
+
+    for page in range(43):
+        if combined:
+            more(client)
+        else:
+            client.bonsai_top_leaves()
+        if page == 4:
+            # The old Confirm screen could still navigate back into the review here.
+            backend.wait_for_text_on_screen("Preparing key")
+            backend.both_click()
+            for _ in range(5):
+                backend.left_click()
+            backend.right_click()
+            backend.wait_for_text_on_screen("Preparing key")
+
+    key = more(client) if combined else client.bonsai_key().data
+    assert key[:40] == BONSAI_PUBLIC_KEY_0_0
+    backend.wait_for_home_screen()
