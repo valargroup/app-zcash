@@ -492,6 +492,7 @@ fn show_status_and_home_if_needed(
             },
             AppSW::Deny | AppSW::Ok,
         ) => (true, StatusType::Address),
+        (Instruction::BonsaiKeySetup, AppSW::Deny) => (true, StatusType::Address),
         (Instruction::GetVk { .. }, AppSW::Deny | AppSW::Ok) if tx_ctx.is_vk_display_finished => {
             tx_ctx.is_vk_display_finished = false;
             (true, StatusType::Address)
@@ -680,7 +681,10 @@ fn process_command(
     let ins = match command.decode::<Instruction>() {
         Ok(ins) => ins,
         Err(sw) => {
-            // No state was touched, so an undelivered reply leaves nothing to undo.
+            tx_ctx.vk_response = None;
+            if buffer.is_none() {
+                tx_ctx.bonsai.reset();
+            }
             if command.reply(&[], sw).is_err() {
                 error!("APDU reply not delivered");
             }
@@ -688,6 +692,23 @@ fn process_command(
         }
     };
 
+    // Never let standalone reads consume a combined export or vice versa.
+    if buffer.is_none() {
+        let continuing = matches!(
+            ins,
+            Instruction::GetVk {
+                continue_response: true,
+                ..
+            }
+        );
+        if !continuing {
+            let interrupted = tx_ctx.vk_response.take().is_some();
+            if interrupted || !matches!(ins, Instruction::BonsaiTopLeaves | Instruction::BonsaiKey)
+            {
+                tx_ctx.bonsai.reset();
+            }
+        }
+    }
     debug!("Received APDU {:?}", ins);
 
     let status = match handle_apdu(command, &ins, tx_ctx, buffer) {
@@ -698,6 +719,14 @@ fn process_command(
     show_status_and_home_if_needed(comm, &ins, tx_ctx, &status);
 
     let is_error = status != AppSW::Ok;
+    if matches!(ins, Instruction::BonsaiKey) && !is_error {
+        tx_ctx.bonsai.reset();
+        tx_ctx.home.show_and_return();
+    }
+    if is_error && matches!(ins, Instruction::GetVk { .. }) {
+        tx_ctx.vk_response = None;
+        tx_ctx.bonsai.reset();
+    }
     let is_finished = tx_ctx.is_finished();
 
     if is_error

@@ -402,8 +402,11 @@ pub struct TxSigningState {
     pub total_input_count: usize,
 }
 
-#[derive(Default)]
 pub struct PendingVkResponse {
+    pub stream_id: [u8; 16],
+    pub page: u8,
+    pub mode: crate::P2VkMode,
+    pub account: u32,
     pub bytes: Vec<u8>,
     pub offset: usize,
 }

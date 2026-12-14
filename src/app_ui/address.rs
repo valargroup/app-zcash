@@ -131,8 +131,27 @@ fn ui_display_fvk(
     Ok(review.show(comm, viewing_key.as_ref()))
 }
 
-pub fn ui_display_ufvk(comm: &mut Comm, ufvk: &str, account: u32) -> Result<bool, AppSW> {
-    ui_display_fvk(comm, "Share Zcash Unified Full Viewing Key?", ufvk, account)
+pub fn ui_display_pq_key(comm: &mut Comm, account: u32, index: u32) -> Result<bool, AppSW> {
+    ui_display_fvk(
+        comm,
+        "Share PQ transparent public key?",
+        &format!("External index {index}"),
+        account,
+    )
+}
+
+pub fn ui_display_ufvk(
+    comm: &mut Comm,
+    ufvk: &str,
+    account: u32,
+    combined: bool,
+) -> Result<bool, AppSW> {
+    let title = if combined {
+        "Share viewing key and first PQ transparent public key?"
+    } else {
+        "Share Zcash Unified Full Viewing Key?"
+    };
+    ui_display_fvk(comm, title, ufvk, account)
 }
 
 pub fn ui_display_orchard_fvk(

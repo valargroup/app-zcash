@@ -1,0 +1,82 @@
+import pytest
+from application_client.zcash_bonsai import top_tree
+from application_client.zcash_command_sender import CLA, P1, Errors, GetVkMode, InsType, ZcashCommandSender
+from ragger.bip import pack_derivation_path
+from ragger.error import ExceptionRAPDU
+
+from .testnet_vectors import BONSAI_PUBLIC_KEY_0_0, UFVK_ACCOUNT_0
+
+
+def start(client, approve=True):
+    data = pack_derivation_path("m/32'/1'/0'") + pack_derivation_path("m/44'/1'/0'")
+    with client.backend.exchange_async(cla=CLA, ins=InsType.GET_VK, p1=P1.P1_GET_VK_FIRST, p2=GetVkMode.ACCOUNT, data=data):
+        client.review_export(approve)
+    data = client.backend.last_async_response.data
+    client.stream_id = data[12:28]
+    client.page = 1
+    return data[:12] + data[28:]
+
+
+def more(client, mode=GetVkMode.ACCOUNT):
+    data = client.stream_id + bytes([client.page])
+    client.page += 1
+    return client.backend.exchange(cla=CLA, ins=InsType.GET_VK, p1=P1.P1_GET_VK_CONTINUE, p2=mode, data=data).data
+
+
+@pytest.mark.parametrize("path", ["m/44'/1'/1'", "m/44'/133'/0'"])
+def test_export_rejects_other_account_or_network_before_review(backend, path):
+    data = pack_derivation_path("m/32'/1'/0'") + pack_derivation_path(path)
+    with pytest.raises(ExceptionRAPDU) as error:
+        backend.exchange(cla=CLA, ins=InsType.GET_VK, p1=P1.P1_GET_VK_FIRST, p2=GetVkMode.ACCOUNT, data=data)
+    assert error.value.status == Errors.SW_INVALID_TRANSACTION
+
+
+def test_one_review_exports_account_and_first_key(backend):
+    client = ZcashCommandSender(backend)
+    data = start(client)
+    assert data[:12] == bytes.fromhex("000000010000000000000000")
+    size = int.from_bytes(data[12:14], "big")
+    while len(data) < size + 14:
+        data += more(client)
+    assert data[14:].decode() == UFVK_ACCOUNT_0
+    leaves = b"".join(more(client) for _ in range(43))
+    assert len(leaves) == 512 * 20
+    key = more(client)
+    assert len(key) == 212
+    assert key[:40] == BONSAI_PUBLIC_KEY_0_0
+    top_tree(key[:40], [leaves[i : i + 20] for i in range(0, len(leaves), 20)], [key[i : i + 20] for i in range(40, 180, 20)])
+
+
+@pytest.mark.parametrize("interrupt", ["version", "mode", "standalone", "wrong stream", "repeated page"])
+def test_export_is_bound_to_one_stream(backend, interrupt):
+    client = ZcashCommandSender(backend)
+    start(client)
+    if interrupt == "version":
+        client.get_version()
+    else:
+        with pytest.raises(ExceptionRAPDU):
+            if interrupt == "wrong stream":
+                client.stream_id = bytes(16)
+                more(client)
+            elif interrupt == "repeated page":
+                more(client)
+                client.page -= 1
+                more(client)
+            elif interrupt == "mode":
+                more(client, GetVkMode.UFVK)
+            else:
+                client.bonsai_top_leaves()
+    with pytest.raises(ExceptionRAPDU) as error:
+        more(client)
+    assert error.value.status == Errors.SW_BAD_STATE
+
+
+@pytest.mark.parametrize("combined", [True, False])
+def test_declined_export(backend, combined):
+    client = ZcashCommandSender(backend)
+    with pytest.raises(ExceptionRAPDU) as error:
+        if combined:
+            start(client, approve=False)
+        else:
+            client.bonsai_key_setup(0, 0, approve=False)
+    assert error.value.status == Errors.SW_DENY
