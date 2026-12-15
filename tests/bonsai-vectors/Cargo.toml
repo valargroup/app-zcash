@@ -4,24 +4,23 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-# Host tool outside the workspace, independent of the device code. The published crates have no v7
-# transactions or Bonsai keys, so it uses Zakura's Common crates and the wallet's key derivation.
+# Use the published wallet and Common crates to derive keys and rebuild v7 transactions
+# independently of the device implementation.
 [workspace]
 
 [dependencies]
 rand = "0.10"
 incrementalmerkletree = "0.8"
 nonempty = "0.11"
-zcash_primitives = { package = "zakura-primitives", git = "https://github.com/zakura-core/common.git", rev = "e467f7a9bd6fbc33a8b0cd2df66174dc6d6779e9", default-features = false, features = ["std"] }
-zcash_address = { package = "zakura-address", git = "https://github.com/zakura-core/common.git", rev = "e467f7a9bd6fbc33a8b0cd2df66174dc6d6779e9" }
-zcash_protocol = { package = "zakura-protocol", git = "https://github.com/zakura-core/common.git", rev = "e467f7a9bd6fbc33a8b0cd2df66174dc6d6779e9" }
-transparent = { package = "zakura-transparent", git = "https://github.com/zakura-core/common.git", rev = "e467f7a9bd6fbc33a8b0cd2df66174dc6d6779e9" }
-sapling = { package = "zakura-sapling-crypto", git = "https://github.com/zakura-core/common.git", rev = "e467f7a9bd6fbc33a8b0cd2df66174dc6d6779e9", default-features = false }
-orchard = { package = "zakura-orchard", git = "https://github.com/zakura-core/common.git", rev = "e467f7a9bd6fbc33a8b0cd2df66174dc6d6779e9" }
-zakura-pq-keys = { git = "https://github.com/zakura-core/wallet-libraries.git", rev = "4991bd169cfa0fab58c85446ba7d3916e85bfd3e" }
-zakura_protocol_keys = { package = "zakura-protocol", git = "https://github.com/zakura-core/common.git", rev = "6fb8499be01c1601ec0ee409ba34141fb7b6e01a" }
-zip32_02 = { package = "zip32", version = "0.2" }
-zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false, features = ["sign"] }
+zcash_primitives = { package = "zakura-primitives", version = "=7.0.0", default-features = false, features = ["std"] }
+zcash_address = { package = "zakura-address", version = "=7.0.0" }
+zcash_protocol = { package = "zakura-protocol", version = "=7.0.0" }
+transparent = { package = "zakura-transparent", version = "=7.0.0" }
+sapling = { package = "zakura-sapling-crypto", version = "=7.0.0", default-features = false }
+orchard = { package = "zakura-orchard", version = "=7.0.0" }
+zakura-pq-keys = "=0.2.0-rc.3"
+zip32 = "0.2"
+zpq-blake2-160 = { version = "=0.4.0", default-features = false, features = ["sign"] }
 secrecy = "0.8"
 pbkdf2 = { version = "0.12", features = ["hmac"] }
 sha2 = "0.10"

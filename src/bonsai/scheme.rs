@@ -1,5 +1,6 @@
 //! Bonsai (ZPQ-B2SB-160, regular mode) key setup and signing, ported from the valargroup/bonsai
-//! Ledger signer as of zpq-blake2-160 0.4.0-rc.2. The device cannot hold a key's top tree, so
+//! Ledger signer and checked against zpq-blake2-160 0.4.0.
+//! The device cannot hold a key's top tree, so
 //! setup sends its public leaves out as they are made and keeps only the nodes needed to reach the
 //! root, and a signature takes the top tree's path from the host. The caller buffers and verifies all pieces
 //! before releasing any signature data.
@@ -128,7 +129,7 @@ const PARAMETER_BLOCK: [u8; PARAMETER_BLOCK_BYTES] = {
     block.bytes
 };
 
-/// The same bytes as `PUBLISHED_PARAMETER_BLOCK` in the reference signer (zpq-blake2-160 0.4.0-rc.2).
+/// The same bytes as `PUBLISHED_PARAMETER_BLOCK` in the reference signer (zpq-blake2-160 0.4.0).
 /// If this fails to compile, the device would derive different keys from the software wallet.
 const PUBLISHED_PARAMETER_BLOCK: &[u8; PARAMETER_BLOCK_BYTES] = b"\
     \x00\x00\x00\x14\

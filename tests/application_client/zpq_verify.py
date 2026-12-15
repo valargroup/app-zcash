@@ -1,5 +1,5 @@
-"""ZPQ-B2SB-160 verifier, copied from `host/verify.py` of the published zpq-blake2-160 0.4.0-rc.2
-crate (valargroup/bonsai commit 58258f1), the version Common verifies. Apache-2.0. Reformatted
+"""ZPQ-B2SB-160 verifier, copied from `host/verify.py` of the published zpq-blake2-160 0.4.0
+crate (valargroup/bonsai commit 59e9370), the version Common verifies. Apache-2.0. Reformatted
 by the repo's formatter, otherwise unchanged below this docstring."""
 
 import hashlib

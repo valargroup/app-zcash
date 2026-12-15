@@ -15,7 +15,7 @@ does under ZIP 333: the registered ZIP 32 key
 cryptovalue of child `index'` with path tag `[1, 0]`: scheme 1 (Bonsai), then
 mode 0 (regular). The network enters only through the coin type, 133 on mainnet
 and 1 on testnet. The first 60 bytes are the key's 40-byte secret and its 20-byte public seed, the inputs of
-ZPQ-B2SB-160 (`zpq-blake2-160` 0.4.0-rc.2) key generation.
+ZPQ-B2SB-160 (`zpq-blake2-160` 0.4.0) key generation.
 
 `account` and `index` must both be below `2^31`. Values at or above `2^31` return
 `IncorrectData` (`0x6A80`).

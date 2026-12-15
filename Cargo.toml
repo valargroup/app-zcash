@@ -14,7 +14,7 @@ edition = "2024"
 
 [dependencies]
 # Verify the complete output independently of the device signing implementation.
-zpq-blake2-160 = { version = "=0.4.0-rc.2", default-features = false }
+zpq-blake2-160 = { version = "=0.4.0", default-features = false }
 ledger_device_sdk = { workspace = true }
 ledger_zcash_crypto = { path = "ledger_zcash_crypto" }
 corez = { version = "0.1.1", default-features = false, features = ["alloc"] }
