@@ -13,6 +13,8 @@ from ragger.bip import (
     calculate_public_key_and_chaincode,
     pack_derivation_path,
 )
+from ragger.navigator import NanoNavigator, TouchNavigator
+from ragger.navigator.navigation_scenario import NavigationScenarioData, UseCase
 
 from application_client.pczt import (
     PCZT_DEFAULT_SEED_FINGERPRINT,
@@ -141,6 +143,7 @@ class InsType(IntEnum):
 class GetVkMode(IntEnum):
     UFVK = 0x00
     ORCHARD_FVK = 0x01
+    ACCOUNT = 0x02
 
 
 class GetShieldedAddressMode(IntEnum):
@@ -192,6 +195,8 @@ class ApduResponse:
 class ZcashCommandSender:
     def __init__(self, backend: BackendInterface) -> None:
         self.backend = backend
+        self.stream_id = b""
+        self.page = 0
         self.tx_chunks: dict = {}
         self.trusted_inputs: list[bytes] = []
         self.pczt_transparent_inputs: list[PcztTransparentInput] = []
@@ -223,10 +228,28 @@ class ZcashCommandSender:
             data=b"",
         )
 
-    def bonsai_key_setup(self, account: int, index: int) -> RAPDU:
+    def review_export(self, approve: bool = True) -> None:
+        device = self.backend.device
+        navigator = (NanoNavigator if device.is_nano else TouchNavigator)(self.backend, device, False)
+        scenario = NavigationScenarioData(device, self.backend, UseCase.ADDRESS_CONFIRMATION, approve)
+        validation = scenario.validation
+        if device.touchable and approve:
+            validation = validation[:-1]
+        navigator.navigate_until_text(
+            navigate_instruction=scenario.navigation,
+            validation_instructions=validation,
+            text=scenario.pattern,
+            screen_change_after_last_instruction=False,
+        )
+
+    def bonsai_key_setup(self, account: int, index: int, *, approve: bool = True) -> None:
         """Starts setting up Bonsai key `index` of `account`."""
         data = account.to_bytes(4, "big") + index.to_bytes(4, "big")
-        return self.backend.exchange(cla=CLA, ins=InsType.BONSAI_KEY_SETUP, p1=0, p2=0, data=data)
+        if max(account, index) >= 1 << 31:
+            self.backend.exchange(cla=CLA, ins=InsType.BONSAI_KEY_SETUP, p1=0, p2=0, data=data)
+            return
+        with self.backend.exchange_async(cla=CLA, ins=InsType.BONSAI_KEY_SETUP, p1=0, p2=0, data=data):
+            self.review_export(approve)
 
     def bonsai_top_leaves(self) -> RAPDU:
         """The next page of the key's top-tree leaves."""

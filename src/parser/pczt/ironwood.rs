@@ -631,14 +631,13 @@ impl PcztParser {
         } else {
             ActionSigner::Host
         };
-        // Lend the enc_ciphertext buffer out of `self` for the validation call: it already
+        // Move the enc_ciphertext buffer out of `self` for the validation call: it already
         // lives on the heap, so borrowing it keeps 580 bytes off this frame while the
-        // validation path still takes `&mut self`. It returns with its capacity intact.
+        // validation path still takes `&mut self`.
         let enc_ciphertext = core::mem::take(&mut self.current_action.enc_ciphertext);
-        let validated =
-            self.validate_current_ironwood_output(ctx, &enc_ciphertext, &out_ciphertext);
-        self.current_action.enc_ciphertext = enc_ciphertext;
-        validated?;
+        self.validate_current_ironwood_output(ctx, &enc_ciphertext, &out_ciphertext)?;
+        // The next action brings its own buffer. Release this one before PQ inputs arrive.
+        drop(enc_ciphertext);
 
         self.ironwood_spend_value_sum = self
             .ironwood_spend_value_sum

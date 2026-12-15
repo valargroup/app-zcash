@@ -227,7 +227,7 @@ pub(super) fn read_pq_key(
 
 /// The commitment of a single-key Bonsai script: BLAKE2b-256, personalized with
 /// `ZcashIP273Script`, of a push of `public_key`, then `OP_CHECKBONSAISIG`.
-fn single_key_commitment(
+pub(super) fn single_key_commitment(
     public_key: &[u8; PUBLIC_KEY_SIZE],
 ) -> Result<[u8; PQ_COMMITMENT_SIZE], ParserError> {
     let mut commitment = [0u8; PQ_COMMITMENT_SIZE];

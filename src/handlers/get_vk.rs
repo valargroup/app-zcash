@@ -37,7 +37,7 @@ fn check_transparent_vk_path(path: &Bip32Path) -> bool {
 fn parse_vk_paths(data: &[u8], mode: P2VkMode) -> Result<(Bip32Path, Option<Bip32Path>), AppSW> {
     match mode {
         P2VkMode::OrchardFvk => Ok((Bip32Path::try_from(data)?, None)),
-        P2VkMode::Ufvk => {
+        P2VkMode::Ufvk | P2VkMode::Account => {
             let (orchard_path, remaining) = Bip32Path::from_prefixed_bytes(data)?;
             let (transparent_path, remaining) = Bip32Path::from_prefixed_bytes(remaining)?;
             if !remaining.is_empty() {
@@ -54,13 +54,34 @@ fn append_pending_vk_chunk<'a>(
     ctx: &mut TxContext,
 ) -> Result<CommandResponse<'a>, AppSW> {
     let pending = ctx.vk_response.as_mut().ok_or(AppSW::BadState)?;
+    if pending.bytes.is_empty() {
+        // Only a combined export reaches this phase. The tree root becomes
+        // available after the last leaf page, so the public key comes last.
+        if let Ok(key) = ctx.bonsai.key() {
+            response.append(key)?;
+            ctx.bonsai.reset();
+            ctx.vk_response = None;
+            ctx.is_vk_display_finished = true;
+        } else {
+            let mut page = [0; crate::bonsai::LEAF_PAGE_BYTES];
+            let len = ctx.bonsai.next_leaves(&mut page)?;
+            response.append(&page[..len])?;
+        }
+        return Ok(response);
+    }
     let end = core::cmp::min(pending.offset + VK_RESPONSE_CHUNK_LEN, pending.bytes.len());
     response.append(&pending.bytes[pending.offset..end])?;
     pending.offset = end;
 
     if pending.offset == pending.bytes.len() {
-        ctx.is_vk_display_finished = true;
-        ctx.vk_response = None;
+        if pending.mode == P2VkMode::Account {
+            let account = pending.account;
+            pending.bytes = alloc::vec![];
+            ctx.bonsai.begin(account, 0)?;
+        } else {
+            ctx.is_vk_display_finished = true;
+            ctx.vk_response = None;
+        }
     }
 
     Ok(response)
@@ -75,7 +96,16 @@ pub fn handler_get_vk<'a>(
     let data = command.get_data();
 
     if continue_response {
-        if !data.is_empty() {
+        let pending = ctx.vk_response.as_mut().ok_or(AppSW::BadState)?;
+        if pending.mode != mode {
+            return Err(AppSW::BadState);
+        }
+        if mode == P2VkMode::Account {
+            if data.len() != 17 || data[..16] != pending.stream_id || data[16] != pending.page {
+                return Err(AppSW::BadState);
+            }
+            pending.page = pending.page.checked_add(1).ok_or(AppSW::BadState)?;
+        } else if !data.is_empty() {
             return Err(AppSW::WrongApduLength);
         }
 
@@ -92,7 +122,7 @@ pub fn handler_get_vk<'a>(
         return Err(AppSW::IncorrectData);
     }
 
-    if let P2VkMode::Ufvk = mode {
+    if matches!(mode, P2VkMode::Ufvk | P2VkMode::Account) {
         let t_path = transparent_path.as_ref().ok_or(AppSW::WrongApduLength)?;
         if !check_transparent_vk_path(t_path) {
             error!("Transparent VK path is not a valid account-level BIP44 path");
@@ -111,7 +141,7 @@ pub fn handler_get_vk<'a>(
     let orchard_fvk = derive_orchard_fvk(&path)?;
 
     let comm = command.into_comm();
-    let response_bytes = match mode {
+    let mut response_bytes = match mode {
         P2VkMode::OrchardFvk => {
             let orchard_fvk_bytes = orchard_fvk.to_bytes();
             let orchard_fvk_str = format!("{}", HexSlice(&orchard_fvk_bytes));
@@ -123,7 +153,7 @@ pub fn handler_get_vk<'a>(
 
             orchard_fvk_bytes.to_vec()
         }
-        P2VkMode::Ufvk => {
+        P2VkMode::Ufvk | P2VkMode::Account => {
             let transparent_path = transparent_path.as_ref().ok_or(AppSW::WrongApduLength)?;
             let transparent_bytes = derive_transparent_account_pubkey(transparent_path)?;
             info!("Transparent PK: {}", HexSlice(&transparent_bytes));
@@ -141,7 +171,7 @@ pub fn handler_get_vk<'a>(
 
             let ufvk_str = ufvk.encode(&network);
 
-            if !ui_display_ufvk(comm, &ufvk_str, account)? {
+            if !ui_display_ufvk(comm, &ufvk_str, account, mode == P2VkMode::Account)? {
                 ctx.is_vk_display_finished = true;
                 return Err(AppSW::Deny);
             }
@@ -150,7 +180,22 @@ pub fn handler_get_vk<'a>(
         }
     };
 
+    let mut stream_id = [0; 16];
+    if mode == P2VkMode::Account {
+        crate::rng::fill_bytes(&mut stream_id)?;
+        let mut header = alloc::vec![];
+        for value in [ZCASH_BIP44_COIN_TYPE, account, 0] {
+            header.extend_from_slice(&value.to_be_bytes());
+        }
+        header.extend_from_slice(&stream_id);
+        header.append(&mut response_bytes);
+        response_bytes = header;
+    }
     ctx.vk_response = Some(PendingVkResponse {
+        stream_id,
+        page: 1,
+        mode,
+        account,
         bytes: response_bytes,
         offset: 0,
     });

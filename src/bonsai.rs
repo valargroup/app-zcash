@@ -236,6 +236,10 @@ impl Provisioning {
         }
     }
 
+    pub fn is_exporting_key(&self) -> bool {
+        matches!(self.0, State::Setup(_) | State::Done(_))
+    }
+
     /// Whether a signature is in progress.
     pub fn is_signing(&self) -> bool {
         matches!(self.0, State::Signing(_) | State::Verified(_))

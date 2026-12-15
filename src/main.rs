@@ -492,8 +492,23 @@ fn show_status_and_home_if_needed(
             },
             AppSW::Deny | AppSW::Ok,
         ) => (true, StatusType::Address),
-        (Instruction::GetVk { .. }, AppSW::Deny | AppSW::Ok) if tx_ctx.is_vk_display_finished => {
+        (Instruction::BonsaiKeySetup, AppSW::Deny) => (true, StatusType::Address),
+        (Instruction::GetVk { mode, .. }, AppSW::Deny | AppSW::Ok)
+            if tx_ctx.is_vk_display_finished =>
+        {
             tx_ctx.is_vk_display_finished = false;
+            if *mode == P2VkMode::Account {
+                let success = *status == AppSW::Ok;
+                ledger_device_sdk::nbgl::NbglStatus::new()
+                    .text(if success {
+                        "Keys shared"
+                    } else {
+                        "Keys not shared"
+                    })
+                    .show(comm, success);
+                ui_menu_main();
+                return;
+            }
             (true, StatusType::Address)
         }
         // The legacy review runs on HASH_SIGN, which is where the transaction header completes it,
@@ -539,7 +554,7 @@ fn show_status_and_home_if_needed(
         }
 
         // call home.show_and_return() to show home and setting screen
-        tx_ctx.home.show_and_return();
+        ui_menu_main();
     } else if matches!(
         ins,
         Instruction::PcztOrchardAction { .. }
@@ -548,7 +563,7 @@ fn show_status_and_home_if_needed(
     ) && *status != AppSW::Ok
     {
         // A consent answered earlier in the session would otherwise stay on screen.
-        tx_ctx.home.show_and_return();
+        ui_menu_main();
     }
 }
 
@@ -634,8 +649,7 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
     debug!("TxContext size {} bytes", mem::size_of::<TxContext>());
 
     if swap_params.is_none() {
-        tx_ctx.home = ui_menu_main(comm);
-        tx_ctx.home.show_and_return();
+        ui_menu_main();
     }
 
     let mut progress = None;
@@ -675,12 +689,33 @@ fn process_command(
     progress: &mut Option<(u8, u8)>,
     buffer: Option<&mut bonsai::SignatureBuffer>,
 ) -> Option<bool> {
-    // A locked device never gets here: the SDK answers DeviceLocked to every frame first.
-    let command = comm.next_command();
+    use ledger_device_sdk::io::Event;
+    // Count only idle time between replies. Review and computation run
+    // outside this wait. The SDK delivers a ticker every 100 ms.
+    const EXPORT_IDLE_TICKS: u16 = 30 * 10;
+    let command = if tx_ctx.export_ticks_remaining == 0 {
+        comm.next_command()
+    } else {
+        match comm.next_event() {
+            Event::Command(command) => command,
+            Event::Ticker => {
+                tx_ctx.export_ticks_remaining -= 1;
+                if tx_ctx.export_ticks_remaining == 0 {
+                    tx_ctx.abort_export();
+                }
+                return None;
+            }
+            _ => return None,
+        }
+    };
     let ins = match command.decode::<Instruction>() {
         Ok(ins) => ins,
         Err(sw) => {
-            // No state was touched, so an undelivered reply leaves nothing to undo.
+            if tx_ctx.export_ticks_remaining != 0 {
+                tx_ctx.abort_export();
+            } else if buffer.is_none() {
+                tx_ctx.bonsai.reset();
+            }
             if command.reply(&[], sw).is_err() {
                 error!("APDU reply not delivered");
             }
@@ -688,6 +723,22 @@ fn process_command(
         }
     };
 
+    if tx_ctx.export_ticks_remaining != 0 {
+        let continuing = if tx_ctx.vk_response.is_some() {
+            matches!(
+                ins,
+                Instruction::GetVk {
+                    continue_response: true,
+                    ..
+                }
+            )
+        } else {
+            matches!(ins, Instruction::BonsaiTopLeaves | Instruction::BonsaiKey)
+        };
+        if !continuing {
+            tx_ctx.abort_export();
+        }
+    }
     debug!("Received APDU {:?}", ins);
 
     let status = match handle_apdu(command, &ins, tx_ctx, buffer) {
@@ -698,15 +749,35 @@ fn process_command(
     show_status_and_home_if_needed(comm, &ins, tx_ctx, &status);
 
     let is_error = status != AppSW::Ok;
+    if matches!(
+        ins,
+        Instruction::GetVk { .. }
+            | Instruction::BonsaiKeySetup
+            | Instruction::BonsaiTopLeaves
+            | Instruction::BonsaiKey
+    ) {
+        if is_error {
+            // A first reply can fail after the user approved, before a timer
+            // was armed. Rejections already displayed their status and home.
+            if status != AppSW::Deny {
+                tx_ctx.abort_export();
+            }
+        } else if matches!(ins, Instruction::BonsaiKey) {
+            tx_ctx.bonsai.reset();
+            tx_ctx.export_ticks_remaining = 0;
+            ui_menu_main();
+        } else if tx_ctx.vk_response.is_some() || tx_ctx.bonsai.is_exporting_key() {
+            tx_ctx.export_ticks_remaining = EXPORT_IDLE_TICKS;
+        } else {
+            tx_ctx.export_ticks_remaining = 0;
+        }
+    }
     let is_finished = tx_ctx.is_finished();
 
     if is_error
         && matches!(
             ins,
-            Instruction::BonsaiKeySetup
-                | Instruction::BonsaiTopLeaves
-                | Instruction::BonsaiKey
-                | Instruction::PcztSignPq { .. }
+            Instruction::PcztSignPq { .. }
                 | Instruction::PcztSignPqPath { .. }
                 | Instruction::PcztSignPqNext
         )
@@ -749,7 +820,7 @@ fn process_command(
                 app_ui::show_signing_progress(completed, total);
             } else if !is_finished || is_error {
                 // A failed or replaced transaction has no success screen to restore home.
-                tx_ctx.home.show_and_return();
+                ui_menu_main();
             }
             *progress = next;
         }

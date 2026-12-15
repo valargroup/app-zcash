@@ -7,8 +7,15 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import pytest
-from application_client.pczt import PcztIronwoodBundle, PcztOrchardBundle, PcztPqInput, PcztPqOutput, PcztTransparentInput
-from application_client.zcash_bonsai import set_up_key, sign_pq_input
+from application_client.pczt import (
+    PcztIronwoodBundle,
+    PcztOrchardBundle,
+    PcztPqInput,
+    PcztPqOutput,
+    PcztTransparentInput,
+    PqChangeKey,
+)
+from application_client.zcash_bonsai import export_first_key, set_up_key, sign_pq_input
 from application_client.zcash_command_sender import Errors, ZcashCommandSender
 from application_client.zcash_response_unpacker import unpack_get_public_key_response
 from application_client.zcash_utils import ripemd160
@@ -336,13 +343,54 @@ def test_v7_orchard_deposit_refused(backend):
     assert error.value.status == Errors.SW_INVALID_TRANSACTION
 
 
-@pytest.mark.parametrize("legacy_count", [22, 23])
+@pytest.mark.parametrize("with_change", [False, True])
+def test_v7_shield_32_pq_inputs(backend, scenario_navigator, with_change):
+    """The Nano must have room to sign after reviewing the Ironwood deposit."""
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    pq = pq_input(key)
+    bundle = withdrawal("pq_to_ironwood")
+    change = 100_000 if with_change else 0
+    # Pay the note and change out of the first coin, plus the fee for each input.
+    inputs = [
+        replace(pq, prevout_index=i, coin=replace(pq.coin, value=250_000 + (change - bundle.value_balance if i == 0 else 0)))
+        for i in range(32)
+    ]
+    outputs = []
+    if with_change:
+        origin = PqChangeKey(0, 0, key.public_key, key.tag)
+        outputs.append(replace(pq.coin, value=change, change_key=origin))
+    with client.send_pczt(fixtures._v7_global(), [], [], ironwood_bundle=bundle, pq_inputs=inputs, pq_outputs=outputs):
+        fixtures._walk_review(scenario_navigator, True)
+    for index in reversed(range(len(inputs))):
+        assert len(sign_pq_input(client, key, index)) == 7812
+
+
+@pytest.mark.parametrize("legacy_count", [22, 23, 32])
 def test_v7_nano_signing_capacity(backend, scenario_navigator, legacy_count, record_property):
-    """The Nano can draw both reviews, but only the smaller payment leaves room to sign."""
+    """The Nano must refuse a mixed payment when review leaves too little memory to sign."""
     if scenario_navigator.device.touchable:
         pytest.skip("Nano heap boundary")
     client = ZcashCommandSender(backend)
     key = set_up_key(client, 0, 0)
+    check_nano_capacity(client, key, scenario_navigator, legacy_count, record_property)
+
+
+@pytest.mark.parametrize("repeat", [False, True], ids=["once", "after-interruption"])
+def test_v7_nano_signing_after_export(backend, scenario_navigator, repeat, record_property):
+    if scenario_navigator.device.touchable:
+        pytest.skip("Nano heap boundary")
+    client = ZcashCommandSender(backend)
+    if repeat:
+        export_first_key(client)
+        client.bonsai_key_setup(0, 1)
+        client.get_version()
+        backend.wait_for_home_screen()
+    key = export_first_key(client)
+    check_nano_capacity(client, key, scenario_navigator, 22, record_property)
+
+
+def check_nano_capacity(client, key, scenario_navigator, legacy_count, record_property):
     payment = payments()["mixed"]
     pq = pq_input(key)
     pq_count = 8
@@ -357,7 +405,7 @@ def test_v7_nano_signing_capacity(backend, scenario_navigator, legacy_count, rec
         pq_inputs=[replace(pq, prevout_index=i) for i in range(pq_count)],
         pq_outputs=[replace(fixtures._V7_PQ_OUTPUT, value=paid)],
     )
-    if legacy_count == 23:
+    if legacy_count == 32:
         fixtures.assert_output_refused_at_review(scenario_navigator, send)
         return
     with send:

@@ -14,8 +14,15 @@ pub fn handler_bonsai_key_setup<'a>(
         .map_err(|_| AppSW::WrongApduLength)?;
     let account = u32::from_be_bytes(data[..4].try_into().unwrap());
     let index = u32::from_be_bytes(data[4..].try_into().unwrap());
+    if account >= 1 << 31 || index >= 1 << 31 {
+        return Err(AppSW::IncorrectData);
+    }
+    let comm = command.into_comm();
+    if !crate::app_ui::address::ui_display_pq_key(comm, account, index)? {
+        return Err(AppSW::Deny);
+    }
     provisioning.begin(account, index)?;
-    Ok(command.into_response())
+    Ok(comm.begin_response())
 }
 
 /// `BONSAI_TOP_LEAVES`: the next twelve top-tree leaves, eight on the last page.

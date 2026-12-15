@@ -201,11 +201,12 @@ pub const P2_PCZT_FINISHED: u8 = 0x01;
 pub const TRUSTED_INPUT_SIZE: usize = 2 + 2 + 32 + 4 + 8; // magic + rand + txid + idx + amount
 pub const TRUSTED_INPUT_TOTAL_SIZE: usize = TRUSTED_INPUT_SIZE + 8;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum P2VkMode {
     Ufvk = 0x0,
     OrchardFvk = 0x1,
+    Account = 2,
 }
 
 impl TryFrom<u8> for P2VkMode {
@@ -215,6 +216,7 @@ impl TryFrom<u8> for P2VkMode {
         match value {
             0x00 => Ok(P2VkMode::Ufvk),
             0x01 => Ok(P2VkMode::OrchardFvk),
+            2 => Ok(P2VkMode::Account),
             _ => Err(AppSW::WrongP1P2),
         }
     }

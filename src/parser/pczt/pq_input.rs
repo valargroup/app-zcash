@@ -19,8 +19,7 @@ use crate::parser::personalization::{
 pub(super) struct PcztPqInput {
     prevout: [u8; PREVOUT_SIZE],
     sequence: u32,
-    /// The spent coin as v7 encodes it: value, format, scheme and commitment.
-    coin: [u8; PQ_OUTPUT_SIZE],
+    value: [u8; 8],
     account: u32,
     index: u32,
     public_key: [u8; PUBLIC_KEY_SIZE],
@@ -32,6 +31,19 @@ pub struct PqSigningRequest {
     pub index: u32,
     pub public_key: [u8; PUBLIC_KEY_SIZE],
     pub digest: [u8; 32],
+}
+
+impl PcztPqInput {
+    // Parsing checks both fixed bytes and the commitment against the authenticated key.
+    // Reconstruct them for this input's signature instead of retaining them for every coin.
+    fn coin(&self) -> Result<[u8; PQ_OUTPUT_SIZE], ParserError> {
+        let mut coin = [0; PQ_OUTPUT_SIZE];
+        coin[..8].copy_from_slice(&self.value);
+        coin[8] = PQ_FORMAT_0;
+        coin[9] = PQ_SCHEME_BONSAI;
+        coin[10..].copy_from_slice(&super::pq::single_key_commitment(&self.public_key)?);
+        Ok(coin)
+    }
 }
 
 impl PcztParser {
@@ -103,6 +115,13 @@ impl PcztParser {
             .map_err(|_| ParserError::from_sw(AppSW::NotEnoughMemorySpace))?;
         self.pq_input_count = input_count;
 
+        // Both shielded bundles have finished before PQ inputs start. Reuse their
+        // memo hasher for S.4b, which hashes the original coins in order without a count.
+        ok!(ctx
+            .hashers
+            .tx_memo_hasher
+            .init_with_perso(ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION));
+
         let hasher = &mut ctx.hashers.pq_effects_hasher;
         ok!(hasher.init_with_perso(ZCASH_PQ_EFFECTS_HASH_PERSONALIZATION));
         ok!(CompactSize::write(hasher.as_writer(), input_count));
@@ -147,16 +166,20 @@ impl PcztParser {
             account,
             index
         );
+        ok!(ctx.hashers.tx_memo_hasher.update(&coin));
         self.pq_inputs.push(PcztPqInput {
             prevout,
             sequence,
-            coin,
+            value: value.to_le_bytes(),
             account,
             index,
             public_key,
         });
 
         if self.pq_inputs.len() == self.pq_input_count {
+            let mut digest = [0; 32];
+            ok!(ctx.hashers.tx_memo_hasher.finalize(&mut digest));
+            self.pq_spent_digest = Some(digest);
             self.state = PcztParserState::PqInputsDone;
         }
         Ok(())
@@ -164,12 +187,15 @@ impl PcztParser {
 
     /// S.4b hashes the spent coins in PQ input order, without a count.
     pub(super) fn pq_spent_outputs_digest(&self) -> Result<[u8; 32], ParserError> {
+        if self.pq_input_count != 0 {
+            return self
+                .pq_spent_digest
+                .ok_or_else(|| ParserError::from_sw(AppSW::BadState));
+        }
+        // Without PQ inputs the host skips the input command entirely.
         let mut digest = [0u8; 32];
         let mut hasher = Blake2b_256::default();
         ok!(hasher.init_with_perso(ZCASH_PQ_SPENT_OUTPUTS_HASH_PERSONALIZATION));
-        for input in &self.pq_inputs {
-            ok!(hasher.update(&input.coin));
-        }
         ok!(hasher.finalize(&mut digest));
         Ok(digest)
     }
@@ -206,7 +232,7 @@ impl PcztParser {
             tx_info,
             &pq_spent_outputs_digest,
             &input.prevout,
-            &input.coin,
+            &input.coin().map_err(|_| AppSW::TechnicalProblem)?,
             input.sequence,
             index,
         )

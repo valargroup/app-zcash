@@ -895,6 +895,8 @@ pub struct PcztParser {
     /// PQ inputs declared, zero without the PQ input stage.
     pq_input_count: usize,
     pq_inputs: Vec<pq_input::PcztPqInput>,
+    // ZIP 248 S.4b is shared by every signer and cleared on session reset.
+    pq_spent_digest: Option<[u8; 32]>,
     /// A bit per PQ input whose signature has started.
     pq_signed_inputs: u32,
     pq_output_count: usize,
@@ -953,6 +955,7 @@ impl PcztParser {
             pool_field_bytes: Vec::new(),
             pq_input_count: 0,
             pq_inputs: Vec::new(),
+            pq_spent_digest: None,
             pq_signed_inputs: 0,
             pq_output_count: 0,
             pq_output_parsed_count: 0,

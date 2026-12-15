@@ -45,6 +45,13 @@ fn load_ui_menu_glyph() -> &'static NbglGlyph<'static> {
     glyph
 }
 
+/// Drop the interactive review before the next button event can revisit its
+/// temporary address and account fields during the streamed export.
+pub fn show_key_progress(label: &'static core::ffi::CStr) {
+    // SAFETY: NBGL retains the label, so it must outlive the entire export.
+    unsafe { ledger_device_sdk::sys::nbgl_useCaseSpinner(label.as_ptr()) }
+}
+
 /// NBGL's spinner consumes navigation without installing a review or menu callback.
 pub fn show_signing_progress(completed: u8, total: u8) {
     use core::fmt::Write;

@@ -202,25 +202,27 @@ with an empty response.
 - P2:
   - `0x00`: unified full viewing key
   - `0x01`: Orchard full viewing key bytes
+  - `0x02`: combined account export with the first PQ transparent receiving key
 - Data:
-  - P1 `0x00`, P2 `0x00`: Orchard BIP32 account path followed by transparent BIP32 account path.
+  - P1 `0x00`, P2 `0x00` or `0x02`: Orchard BIP32 account path followed by transparent BIP32 account path.
   - P1 `0x00`, P2 `0x01`: Orchard BIP32 account path.
-  - P1 `0x80`: empty.
+  - P1 `0x80`: repeat the original mode. For combined export send the stream identifier and page number. Otherwise send empty data.
 
-  Both P2 modes require the Orchard path to be exactly the three-component ZIP-32
+  All three modes require the Orchard path to be exactly the three-component ZIP-32
   account form `m/32'/<coin_type>'/<account>'`, with purpose and coin type
-  hardened and the account hardened; the transparent path of the unified mode must
+  hardened and the account hardened; the transparent path of either unified mode must
   likewise be the three-component account form `m/44'/<coin_type>'/<account>'`,
   with purpose and coin type compared hardening bit included and the account
   hardened. The two accounts must match. Anything else returns `IncorrectData`.
-  The restriction applies to both modes, not only the unified one: a viewing key
+  A viewing key
   exposes an account's entire shielded history, and the confirmation screen shows
   the key bytes rather than the path it came from.
 - Response:
   - P2 `0x00`: string response containing the UFVK.
   - P2 `0x01`: raw Orchard FVK bytes.
+  - P2 `0x02`: [combined account export](BONSAI_APDU.md#combined-account-export).
 
-The response is chunked into APDU response payloads of at most 255 bytes. Use
+For modes `0x00` and `0x01`, the response is chunked into APDU response payloads of at most 255 bytes. Use
 P1 `0x80` with empty data until the full response has been collected. For UFVK,
 the first two response bytes encode the total UTF-8 string length.
 
@@ -229,7 +231,7 @@ the first response chunk, naming the account the key belongs to alongside it
 by its ordinal from 1 (`1st Account` for account `0`).
 User rejection returns `Deny` with an empty response.
 
-Both P2 modes derive an Orchard key, so this command draws on the same
+All three modes derive an Orchard key, so this command draws on the same
 per-run derivation cap as `INS_GET_SHIELD_ADDR` and answers
 `NotEnoughMemorySpace` (`0x6A84`) past it.
 

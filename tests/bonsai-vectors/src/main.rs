@@ -21,10 +21,10 @@ mod withdrawal;
 use std::{env, fs};
 
 use zakura_pq_keys::{PqKeyIndex, PqKeyOrigin, PqKeyPolicy, PqKeyScope, derive_pq_key_material};
-use zakura_protocol_keys::consensus::NetworkType;
 use zpq_blake2_160::{KeyMode, SigningKey};
 
 use serde::Deserialize;
+use transparent::pq::{ParameterSet, single_key};
 use transparent::{
     address::Script,
     bundle::{
@@ -33,7 +33,6 @@ use transparent::{
     },
     sighash::{SighashType, SignableInput as TransparentInput, TransparentAuthorizingContext},
 };
-use transparent::pq::{ParameterSet, single_key};
 use zcash_primitives::transaction::{
     Authorization, TransactionData,
     sighash::{SignableInput, V7SignatureHashes, signature_hash},
@@ -41,7 +40,7 @@ use zcash_primitives::transaction::{
     v7::{PqParts, PqTxIn, PqTxOut, V7Fields},
 };
 use zcash_protocol::{
-    consensus::{BlockHeight, BranchId},
+    consensus::{BlockHeight, BranchId, NetworkType},
     value::{ZatBalance, Zatoshis},
 };
 
@@ -80,7 +79,10 @@ impl TransparentAuthorizingContext for SpentOutputs {
     }
 
     fn input_scriptpubkeys(&self) -> Vec<Script> {
-        self.0.iter().map(|output| output.script_pubkey().clone()).collect()
+        self.0
+            .iter()
+            .map(|output| output.script_pubkey().clone())
+            .collect()
     }
 }
 
@@ -106,7 +108,7 @@ fn bip39_seed(mnemonic: &str) -> [u8; 64] {
 fn bonsai_public_key(seed: &[u8], network: NetworkType, account: u32, index: u32) -> String {
     let origin = PqKeyOrigin {
         network,
-        account: zip32_02::AccountId::try_from(account).expect("a valid account"),
+        account: zip32::AccountId::try_from(account).expect("a valid account"),
         policy: PqKeyPolicy::first_slice(),
         scope: PqKeyScope::External,
         index: PqKeyIndex::new(index).expect("a valid index"),
@@ -114,9 +116,10 @@ fn bonsai_public_key(seed: &[u8], network: NetworkType, account: u32, index: u32
     let material = derive_pq_key_material(&secrecy::SecretVec::new(seed.to_vec()), &origin)
         .expect("the wallet derives the key");
     let material = material.expose_secret();
+    let mut secret = material[..40].try_into().unwrap();
     let key = SigningKey::from_seed(
         KeyMode::Regular,
-        material[..40].try_into().unwrap(),
+        &mut secret,
         material[40..60].try_into().unwrap(),
     );
     hex::encode(key.public_key())
@@ -138,26 +141,53 @@ fn transparent_bundle(fixture: &Fixture) -> Option<TransparentBundle<SpentOutput
     let vin = fixture
         .transparent_inputs
         .iter()
-        .map(|input| TxIn::from_parts(OutPoint::new(bytes(&input.txid), input.index), (), input.sequence))
+        .map(|input| {
+            TxIn::from_parts(
+                OutPoint::new(bytes(&input.txid), input.index),
+                (),
+                input.sequence,
+            )
+        })
         .collect::<Vec<_>>();
     let spent = fixture
         .transparent_inputs
         .iter()
-        .map(|input| TxOut::new(Zatoshis::from_u64(input.value).unwrap(), script(&input.script)))
+        .map(|input| {
+            TxOut::new(
+                Zatoshis::from_u64(input.value).unwrap(),
+                script(&input.script),
+            )
+        })
         .collect();
     let vout = fixture
         .transparent_outputs
         .iter()
-        .map(|output| TxOut::new(Zatoshis::from_u64(output.value).unwrap(), script(&output.script)))
+        .map(|output| {
+            TxOut::new(
+                Zatoshis::from_u64(output.value).unwrap(),
+                script(&output.script),
+            )
+        })
         .collect::<Vec<_>>();
-    (!vin.is_empty() || !vout.is_empty())
-        .then_some(TransparentBundle { vin, vout, authorization: SpentOutputs(spent) })
+    (!vin.is_empty() || !vout.is_empty()).then_some(TransparentBundle {
+        vin,
+        vout,
+        authorization: SpentOutputs(spent),
+    })
 }
 
 /// Build distinct PQ transparent recipients in packet order.
 fn v7_transaction(fixture: &Fixture, count: u8, value: u64) -> TransactionData<Unsigned> {
-    let spent: i64 = fixture.transparent_inputs.iter().map(|input| i64::try_from(input.value).unwrap()).sum();
-    let paid: i64 = fixture.transparent_outputs.iter().map(|output| i64::try_from(output.value).unwrap()).sum();
+    let spent: i64 = fixture
+        .transparent_inputs
+        .iter()
+        .map(|input| i64::try_from(input.value).unwrap())
+        .sum();
+    let paid: i64 = fixture
+        .transparent_outputs
+        .iter()
+        .map(|output| i64::try_from(output.value).unwrap())
+        .sum();
     let delta = spent - paid - i64::try_from(u64::from(count) * value).unwrap();
     let mut fields = V7Fields::default();
     fields.value_deltas.transparent = ZatBalance::from_i64(delta).unwrap();
@@ -166,7 +196,11 @@ fn v7_transaction(fixture: &Fixture, count: u8, value: u64) -> TransactionData<U
         let outputs = (0..count)
             .map(|index| {
                 let commitment = core::array::from_fn(|i| 0x20 + index + u8::try_from(i).unwrap());
-                PqTxOut::new(Zatoshis::from_u64(value).unwrap(), ParameterSet::Bonsai, commitment)
+                PqTxOut::new(
+                    Zatoshis::from_u64(value).unwrap(),
+                    ParameterSet::Bonsai,
+                    commitment,
+                )
             })
             .collect();
         PqParts::from_parts(Vec::new(), outputs)
@@ -189,11 +223,19 @@ fn v7_transaction(fixture: &Fixture, count: u8, value: u64) -> TransactionData<U
 const TESTNET_INPUT_KEY_HASH: &str = "26c680ec6ac9c0ed760177f92096f1c5571b72ef";
 const PQ_PREVOUT_TXID: [u8; 32] = [0x77; 32];
 const PQ_COIN_VALUE: u64 = 1_000_000;
-const LEGACY_PREVOUT_TXID: &str = "58854aa4e2e3b82aa2040c0bc3a6dc9b8ac6acb5e15bf0cfeacd09e77249c18a";
+const LEGACY_PREVOUT_TXID: &str =
+    "58854aa4e2e3b82aa2040c0bc3a6dc9b8ac6acb5e15bf0cfeacd09e77249c18a";
 const LEGACY_VALUE: u64 = 81_630_485;
 
-/// Use Common's NU8 rules for both emulator variants. Mainnet has no activation height yet.
-fn conventional_fee(legacy: bool, pq: bool, legacy_output: bool, pq_output: bool, orchard: usize, ironwood: usize) -> u64 {
+/// Both emulator variants use the same fee rules at NU8 activation.
+fn conventional_fee(
+    legacy: bool,
+    pq: bool,
+    legacy_output: bool,
+    pq_output: bool,
+    orchard: usize,
+    ironwood: usize,
+) -> u64 {
     use zcash_primitives::transaction::{
         fees::{FeeRule, transparent::InputSize, zip317},
         pq::{pq_input_size, single_key_script_sig_len},
@@ -201,17 +243,31 @@ fn conventional_fee(legacy: bool, pq: bool, legacy_output: bool, pq_output: bool
     use zcash_protocol::consensus::{NetworkUpgrade, Parameters, TEST_NETWORK};
 
     let height = TEST_NETWORK.activation_height(NetworkUpgrade::Nu8).unwrap();
-    let inputs = legacy.then(|| InputSize::STANDARD_P2PKH.for_legacy_spend_at(&TEST_NETWORK, height))
-        .into_iter().chain(pq.then(|| {
+    let inputs = legacy
+        .then(|| InputSize::STANDARD_P2PKH.for_legacy_spend_at(&TEST_NETWORK, height))
+        .into_iter()
+        .chain(pq.then(|| {
             let scheme = ParameterSet::Bonsai;
             let len = single_key_script_sig_len(scheme, scheme.public_key_bytes() + 2);
             InputSize::Known(pq_input_size(len))
         }));
-    let outputs = legacy_output.then_some(zip317::P2PKH_STANDARD_OUTPUT_SIZE)
-        .into_iter().chain(pq_output.then_some(PqTxOut::SERIALIZED_SIZE));
+    let outputs = legacy_output
+        .then_some(zip317::P2PKH_STANDARD_OUTPUT_SIZE)
+        .into_iter()
+        .chain(pq_output.then_some(PqTxOut::SERIALIZED_SIZE));
     zip317::FeeRule::standard()
-        .fee_required(&TEST_NETWORK, height, inputs, outputs, 0, 0, orchard, ironwood)
-        .unwrap().into_u64()
+        .fee_required(
+            &TEST_NETWORK,
+            height,
+            inputs,
+            outputs,
+            0,
+            0,
+            orchard,
+            ironwood,
+        )
+        .unwrap()
+        .into_u64()
 }
 
 /// What the change vector returns to the Bonsai key it names.
@@ -239,7 +295,12 @@ fn pq_coin(public_key: &str) -> PqTxOut {
 fn pq_spend(legacy: bool, change: Option<&str>) -> TransactionData<Unsigned> {
     let legacy_value = if legacy { LEGACY_VALUE } else { 0 };
     let spent = legacy
-        .then(|| TxOut::new(Zatoshis::from_u64(LEGACY_VALUE).unwrap(), script(&format!("76a914{TESTNET_INPUT_KEY_HASH}88ac"))))
+        .then(|| {
+            TxOut::new(
+                Zatoshis::from_u64(LEGACY_VALUE).unwrap(),
+                script(&format!("76a914{TESTNET_INPUT_KEY_HASH}88ac")),
+            )
+        })
         .into_iter()
         .collect::<Vec<_>>();
     let vin = spent
@@ -249,7 +310,10 @@ fn pq_spend(legacy: bool, change: Option<&str>) -> TransactionData<Unsigned> {
     let change = change.map(|public_key| pq_output(public_key, PQ_CHANGE_VALUE));
     let fee = conventional_fee(legacy, true, true, change.is_some(), 0, 0);
     let paid = legacy_value + PQ_COIN_VALUE - fee - change.as_ref().map_or(0, |_| PQ_CHANGE_VALUE);
-    let vout = vec![TxOut::new(Zatoshis::from_u64(paid).unwrap(), script(&format!("76a914{}88ac", "42".repeat(20))))];
+    let vout = vec![TxOut::new(
+        Zatoshis::from_u64(paid).unwrap(),
+        script(&format!("76a914{}88ac", "42".repeat(20))),
+    )];
     let mut fields = V7Fields::default();
     let fee = i64::try_from(fee).unwrap();
     fields.value_deltas.transparent = ZatBalance::from_i64(fee).unwrap();
@@ -259,19 +323,30 @@ fn pq_spend(legacy: bool, change: Option<&str>) -> TransactionData<Unsigned> {
         BranchId::Nu8,
         0,
         BlockHeight::from_u32(0),
-        Some(TransparentBundle { vin, vout, authorization: SpentOutputs(spent) }),
+        Some(TransparentBundle {
+            vin,
+            vout,
+            authorization: SpentOutputs(spent),
+        }),
         None,
         None,
         None,
         fields,
-        Some(PqParts::from_parts(vec![pq_input], change.into_iter().collect())),
+        Some(PqParts::from_parts(
+            vec![pq_input],
+            change.into_iter().collect(),
+        )),
     )
     .unwrap()
 }
 
 /// The ZIP 248 digest that PQ input 0 of `tx`, spending the coin of `public_key`, signs.
 fn pq_sighash(tx: &TransactionData<Unsigned>, public_key: &str) -> [u8; 32] {
-    *V7SignatureHashes::new(tx, &[pq_coin(public_key)]).unwrap().pq_signature_hash(0).unwrap().as_ref()
+    *V7SignatureHashes::new(tx, &[pq_coin(public_key)])
+        .unwrap()
+        .pq_signature_hash(0)
+        .unwrap()
+        .as_ref()
 }
 
 fn transparent_sighash(tx: &TransactionData<Unsigned>, fixture: &Fixture) -> [u8; 32] {
@@ -325,7 +400,10 @@ fn main() {
         serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
 
     let seed = bip39_seed(SPECULOS_DEFAULT_MNEMONIC);
-    for (name, network) in [("TESTNET", NetworkType::Test), ("MAINNET", NetworkType::Main)] {
+    for (name, network) in [
+        ("TESTNET", NetworkType::Test),
+        ("MAINNET", NetworkType::Main),
+    ] {
         let last = PqKeyIndex::MAX.index();
         for (account, index) in [(0, 0), (0, 1), (1, 0), (0, last - 1), (0, last)] {
             let key = bonsai_public_key(&seed, network, account, index);
@@ -346,7 +424,10 @@ fn main() {
         ("MIXED_LIMIT", 10, 29_000, 4, 2_500),
     ] {
         fixture.transparent_outputs = (0..legacy_count)
-            .map(|_| OutputFields { value: legacy_value, script: output_script.clone() })
+            .map(|_| OutputFields {
+                value: legacy_value,
+                script: output_script.clone(),
+            })
             .collect();
         let tx = v7_transaction(&fixture, pq_count, pq_value);
         println!(
@@ -355,7 +436,10 @@ fn main() {
         );
     }
     println!("FEE = {}", conventional_fee(false, true, true, false, 0, 0));
-    println!("MIXED_FEE = {}", conventional_fee(true, true, true, false, 0, 0));
+    println!(
+        "MIXED_FEE = {}",
+        conventional_fee(true, true, true, false, 0, 0)
+    );
     let spend = pq_spend(false, None);
     println!(
         "_NU8_V7_PQ_SPEND_SIGHASH = bytes.fromhex(\"{}\")",
@@ -367,7 +451,10 @@ fn main() {
     );
     println!(
         "_NU8_V7_PQ_CHANGE_SIGHASH = bytes.fromhex(\"{}\")",
-        hex::encode(pq_sighash(&pq_spend(false, Some(&testnet_key_0_1)), &testnet_key_0_0))
+        hex::encode(pq_sighash(
+            &pq_spend(false, Some(&testnet_key_0_1)),
+            &testnet_key_0_0
+        ))
     );
     let mixed = pq_spend(true, None);
     println!(
@@ -377,6 +464,11 @@ fn main() {
     let legacy_script = script(&format!("76a914{TESTNET_INPUT_KEY_HASH}88ac"));
     println!(
         "_NU8_V7_MIXED_LEGACY_SIGHASH = bytes.fromhex(\"{}\")",
-        hex::encode(first_input_sighash(&mixed, &legacy_script, LEGACY_VALUE, &[pq_coin(&testnet_key_0_0)]))
+        hex::encode(first_input_sighash(
+            &mixed,
+            &legacy_script,
+            LEGACY_VALUE,
+            &[pq_coin(&testnet_key_0_0)]
+        ))
     );
 }

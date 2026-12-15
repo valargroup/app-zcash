@@ -77,18 +77,19 @@ fn shorten_fvk_to_display<'s>(
     Cow::Owned(shortened)
 }
 
-/// Confirm the export of a viewing key, naming the account it opens.
-///
-/// The key itself is opaque and shortened for the screen, so on its own it tells the holder
-/// nothing about what is leaving the device: a host asking for a different account than the one
-/// the user opened in their wallet drew exactly the same prompt. The account number is the whole
-/// of what varies — validation pins the purpose and the coin type, both trees put the account at
-/// the same depth, and the two paths of a unified key must agree on it — so naming it states the
-/// full scope of the export.
-fn ui_display_fvk(
+#[derive(Clone, Copy)]
+enum KeyReview {
+    Viewing,
+    Combined,
+    Receiving,
+}
+
+/// Name the account even when the displayed key has to be shortened.
+fn ui_display_key(
     comm: &mut Comm,
     review_title: &str,
     fvk: &str,
+    kind: KeyReview,
     account: u32,
 ) -> Result<bool, AppSW> {
     let viewing_key = if cfg!(any(ledger_device = "nanosplus", ledger_device = "nanox")) {
@@ -111,28 +112,70 @@ fn ui_display_fvk(
     };
 
     let account_str = format!("{}", AccountName(account));
-    let account_field = [Field {
-        name: "Account",
-        value: account_str.as_str(),
-    }];
-
-    // Display the viewing key export confirmation screen.
+    let fields = [
+        Field {
+            name: "Account",
+            value: account_str.as_str(),
+        },
+        Field {
+            name: "Bonsai key",
+            value: "First receiving address",
+        },
+    ];
+    let field_count = if matches!(kind, KeyReview::Combined) {
+        2
+    } else {
+        1
+    };
     #[allow(unused_mut)]
     let mut review = NbglAddressReview::new()
         .glyph(load_glyph())
         .review_title(review_title)
-        .set_tag_value_list(&account_field);
+        .set_tag_value_list(&fields[..field_count]);
 
     #[cfg(not(any(ledger_device = "nanosplus", ledger_device = "nanox")))]
     {
-        review = review.review_subtitle("This lets the connected wallet access your accounts info");
+        review = review.review_subtitle(match kind {
+            KeyReview::Receiving => "This lets the connected wallet prepare a receiving address.",
+            _ => "This lets the connected wallet access your accounts info",
+        });
     }
 
-    Ok(review.show(comm, viewing_key.as_ref()))
+    let approved = review.show(comm, viewing_key.as_ref());
+    if approved {
+        super::show_key_progress(match kind {
+            KeyReview::Viewing => c"Exporting viewing key",
+            _ => c"Preparing key",
+        });
+    }
+    Ok(approved)
 }
 
-pub fn ui_display_ufvk(comm: &mut Comm, ufvk: &str, account: u32) -> Result<bool, AppSW> {
-    ui_display_fvk(comm, "Share Zcash Unified Full Viewing Key?", ufvk, account)
+pub fn ui_display_pq_key(comm: &mut Comm, account: u32, index: u32) -> Result<bool, AppSW> {
+    ui_display_key(
+        comm,
+        "Share PQ transparent public key?",
+        &format!("External index {index}"),
+        KeyReview::Receiving,
+        account,
+    )
+}
+
+pub fn ui_display_ufvk(
+    comm: &mut Comm,
+    ufvk: &str,
+    account: u32,
+    combined: bool,
+) -> Result<bool, AppSW> {
+    let (title, kind) = if combined {
+        (
+            "Share viewing key and Bonsai public key?",
+            KeyReview::Combined,
+        )
+    } else {
+        ("Share Zcash Unified Full Viewing Key?", KeyReview::Viewing)
+    };
+    ui_display_key(comm, title, ufvk, kind, account)
 }
 
 pub fn ui_display_orchard_fvk(
@@ -140,10 +183,11 @@ pub fn ui_display_orchard_fvk(
     orchard_fvk: &str,
     account: u32,
 ) -> Result<bool, AppSW> {
-    ui_display_fvk(
+    ui_display_key(
         comm,
         "Share Zcash Orchard Full Viewing Key?",
         orchard_fvk,
+        KeyReview::Viewing,
         account,
     )
 }

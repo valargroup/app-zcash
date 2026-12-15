@@ -15,10 +15,44 @@ does under ZIP 333: the registered ZIP 32 key
 cryptovalue of child `index'` with path tag `[1, 0]`: scheme 1 (Bonsai), then
 mode 0 (regular). The network enters only through the coin type, 133 on mainnet
 and 1 on testnet. The first 60 bytes are the key's 40-byte secret and its 20-byte public seed, the inputs of
-ZPQ-B2SB-160 (`zpq-blake2-160` 0.4.0-rc.2) key generation.
+ZPQ-B2SB-160 (`zpq-blake2-160` 0.4.0) key generation.
 
 `account` and `index` must both be below `2^31`. Values at or above `2^31` return
 `IncorrectData` (`0x6A80`).
+
+## Combined account export
+
+Use GET_VK (0x50) with P2 0x02 and the usual two matching UFVK paths.
+The device reviews the account, viewing key and scope of the first external
+PQ transparent key together. Rejecting the request returns no key data.
+
+The first response starts with coin type, account and external index 0
+(three big-endian u32s), then a fresh 16-byte stream identifier, then the
+unchanged UFVK (big-endian u16 byte count followed by UTF-8). Read up to
+255 bytes per response until this length is satisfied. The next 43 responses
+carry the leaf pages described below. The last response carries the 212-byte
+key reply. The root depends on all leaves, so the key comes last.
+
+Each continuation uses P1 0x80 and P2 0x02 with the stream identifier
+followed by the one-byte page number starting at 1. The Zcash app discards
+the pending export if it receives an invalid continuation (including a repeated
+page, wrong identifier or wrong mode), fails to send a reply, or receives
+another command. Completion consumes the export before showing success. No
+standalone command can read these pages. Existing UFVK and Orchard-only
+exports keep their wire formats.
+
+To cancel a combined export or standalone setup, send the Zcash app's
+[`INS_GET_FIRMWARE_VERSION`](APDU.md#ins_get_firmware_version) (`E0 C4 00 00`)
+and discard any stream identifier. The SDK handles its own app name and
+version query (`B0 01 00 00`) and [framing errors](APDU.md#status-words)
+before they reach the app. Neither cancels the export or restarts its timer.
+
+The device dismisses the interactive review immediately on approval. It shows
+"Preparing key" for a standalone or combined PQ export and "Exporting viewing
+key" for viewing information alone. After each successful nonfinal reply, the
+wallet has 30 seconds to request the next page. Waiting for consent and
+computing a page do not count toward this limit. Expiry discards the pending
+response and returns home. Start a new review to resume.
 
 ## Key setup
 
@@ -29,16 +63,17 @@ signature needs, after rebuilding the tree to check it hashes to the public key.
 
 The commands run in this order:
 
-1. `INS_BONSAI_KEY_SETUP` once.
+1. `INS_BONSAI_KEY_SETUP` once, with approval for this account and index.
 2. `INS_BONSAI_TOP_LEAVES` 43 times.
-3. `INS_BONSAI_KEY` any number of times.
+3. `INS_BONSAI_KEY` once. This consumes the setup. An unrelated command
+   received by the Zcash app discards it.
 
 A command out of this order returns `BadState` (`0xB007`).
 Setup and signing share one slot. A new setup or signature replaces any
 previous setup, including a completed key reply. While reading a signature,
 finish the path and drain all chunks through the empty reply before starting
 another operation. A new PCZT header abandons the old transaction. A version
-query leaves the stream intact. Other interleaved operations return
+query leaves the signature stream intact. Other interleaved operations return
 `BadState` and discard the interrupted transaction.
 A failed signing path or chunk also ends that approval.
 

@@ -6,7 +6,6 @@ use ledger_device_sdk::hash::HashError;
 use ledger_device_sdk::hash::blake2::Blake2b_256;
 use ledger_device_sdk::hash::sha2::Sha2_256;
 use ledger_device_sdk::libcall::swap::CreateTxParams;
-use ledger_device_sdk::nbgl::NbglHomeAndSettings;
 use zcash_primitives::transaction::TxVersion;
 use zcash_protocol::consensus::BranchId;
 
@@ -52,6 +51,39 @@ pub struct Hashers {
 }
 
 impl Hashers {
+    // On Nano X a replacement header can arrive with the previous signature
+    // still on the stack. Avoid a second, multi-KiB set of hashers there.
+    fn reset(&mut self) {
+        let Self {
+            prevouts_hasher,
+            sequence_hasher,
+            outputs_hasher,
+            amounts_hasher,
+            scripts_hasher,
+            orchard_hasher,
+            sapling_hasher,
+            tx_memo_hasher,
+            tx_compact_hasher,
+            tx_non_compact_hasher,
+            v4_tx_hasher,
+            ironwood_hasher,
+            pq_effects_hasher,
+        } = self;
+        *prevouts_hasher = Default::default();
+        *sequence_hasher = Default::default();
+        *outputs_hasher = Default::default();
+        *amounts_hasher = Default::default();
+        *scripts_hasher = Default::default();
+        *orchard_hasher = Default::default();
+        *sapling_hasher = Default::default();
+        *tx_memo_hasher = Default::default();
+        *tx_compact_hasher = Default::default();
+        *tx_non_compact_hasher = Default::default();
+        *v4_tx_hasher = Default::default();
+        *ironwood_hasher = Default::default();
+        *pq_effects_hasher = Default::default();
+    }
+
     pub fn init_v5_tx_hashers(&mut self) -> Result<(), HashError> {
         self.prevouts_hasher
             .init_with_perso(ZCASH_PREVOUTS_HASH_PERSONALIZATION)?;
@@ -402,8 +434,11 @@ pub struct TxSigningState {
     pub total_input_count: usize,
 }
 
-#[derive(Default)]
 pub struct PendingVkResponse {
+    pub stream_id: [u8; 16],
+    pub page: u8,
+    pub mode: crate::P2VkMode,
+    pub account: u32,
     pub bytes: Vec<u8>,
     pub offset: usize,
 }
@@ -418,12 +453,12 @@ pub struct TxContext<'a> {
     pub trusted_input_info: TrustedInputInfo,
     pub hashers: Hashers,
 
-    pub home: NbglHomeAndSettings,
     pub legacy_parser: LegacyParser,
     pub pczt_parser: PcztParser,
     pub legacy_output_parser: LegacyOutputParser,
     pub vk_response: Option<PendingVkResponse>,
     pub is_vk_display_finished: bool,
+    pub export_ticks_remaining: u16,
     /// Swap parameters if running in swap mode.
     /// Used to validate the transaction against the Exchange's request.
     pub swap_params: Option<&'a CreateTxParams>,
@@ -437,6 +472,16 @@ pub struct TxContext<'a> {
 }
 
 impl<'s> TxContext<'s> {
+    pub fn abort_export(&mut self) {
+        self.export_ticks_remaining = 0;
+        self.vk_response = None;
+        self.is_vk_display_finished = false;
+        if self.bonsai.is_exporting_key() {
+            self.bonsai.reset();
+        }
+        crate::app_ui::menu::ui_menu_main();
+    }
+
     // Initializes `TxContext` directly at `ptr` without materializing the whole
     // context on the stack during a reset.
     //
@@ -457,12 +502,12 @@ impl<'s> TxContext<'s> {
             addr_of_mut!((*ptr).tx_info).write(TxInfo::default());
             addr_of_mut!((*ptr).trusted_input_info).write(TrustedInputInfo::default());
             addr_of_mut!((*ptr).hashers).write(Hashers::default());
-            addr_of_mut!((*ptr).home).write(NbglHomeAndSettings::default());
             addr_of_mut!((*ptr).legacy_parser).write(LegacyParser::new(mode));
             addr_of_mut!((*ptr).pczt_parser).write(PcztParser::new());
             addr_of_mut!((*ptr).legacy_output_parser).write(LegacyOutputParser::new());
             addr_of_mut!((*ptr).vk_response).write(None);
             addr_of_mut!((*ptr).is_vk_display_finished).write(false);
+            addr_of_mut!((*ptr).export_ticks_remaining).write(0);
             addr_of_mut!((*ptr).swap_params).write(swap_params);
             addr_of_mut!((*ptr).has_released_signature).write(false);
             addr_of_mut!((*ptr).bonsai).write(crate::bonsai::Provisioning::new());
@@ -477,12 +522,13 @@ impl<'s> TxContext<'s> {
         self.tx_signing_state = TxSigningState::default();
         self.tx_info = TxInfo::default();
         self.trusted_input_info = TrustedInputInfo::default();
-        self.hashers = Hashers::default();
+        self.hashers.reset();
         self.legacy_parser = LegacyParser::new(mode);
         self.pczt_parser = PcztParser::new();
         self.legacy_output_parser = LegacyOutputParser::new();
         self.vk_response = None;
         self.is_vk_display_finished = false;
+        self.export_ticks_remaining = 0;
     }
 
     /// Resets the context to start a new transaction, refusing when that would reuse an approval

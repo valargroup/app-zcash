@@ -8,7 +8,7 @@ import hashlib
 import struct
 from dataclasses import dataclass
 
-from .zcash_command_sender import ZcashCommandSender
+from .zcash_command_sender import CLA, P1, GetVkMode, InsType, ZcashCommandSender
 
 NODE_BYTES = 20
 TOP_LAYER = 2
@@ -73,10 +73,41 @@ def set_up_key(client: ZcashCommandSender, account: int, index: int) -> BonsaiKe
     """Sets up key `index` of `account` on the device and checks its top tree."""
     client.bonsai_key_setup(account, index)
     raw = b"".join(client.bonsai_top_leaves().data for _ in range(-(-TOP_LEAVES // LEAVES_PER_PAGE)))
+    return decode_key(raw, client.bonsai_key().data)
+
+
+def export_first_key(client: ZcashCommandSender) -> BonsaiKey:
+    """Collect the first mainnet receiving key in the same review as the viewing key."""
+    with client.get_vk_with_confirmation("m/32'/133'/0'", client.review_export, GetVkMode.ACCOUNT, "m/44'/133'/0'") as response:
+        assert response is not None
+        first = response.data
+    assert first[:12] == struct.pack(">III", 133, 0, 0)
+    stream = first[12:28]
+    page = 1
+
+    def more():
+        nonlocal page
+        data = stream + bytes([page])
+        page += 1
+        return client.backend.exchange(
+            cla=CLA, ins=InsType.GET_VK, p1=P1.P1_GET_VK_CONTINUE, p2=GetVkMode.ACCOUNT, data=data
+        ).data
+
+    size = int.from_bytes(first[28:30], "big")
+    viewing_key = first[30:]
+    while len(viewing_key) < size:
+        viewing_key += more()
+    assert len(viewing_key) == size
+    raw = b"".join(more() for _ in range(-(-TOP_LEAVES // LEAVES_PER_PAGE)))
+    key = decode_key(raw, more())
+    client.backend.wait_for_home_screen()
+    return key
+
+
+def decode_key(raw: bytes, reply: bytes) -> BonsaiKey:
     leaves = [raw[i : i + NODE_BYTES] for i in range(0, len(raw), NODE_BYTES)]
     if len(leaves) != TOP_LEAVES:
         raise ValueError(f"device sent {len(leaves)} leaves")
-    reply = client.bonsai_key().data
     if len(reply) != (2 + UPPER_SIBLINGS) * NODE_BYTES + TAG_BYTES:
         raise ValueError("invalid key reply")
     public_key = reply[: 2 * NODE_BYTES]
