@@ -1,14 +1,16 @@
+import struct
+
 import pytest
 from application_client.zcash_bonsai import top_tree
 from application_client.zcash_command_sender import CLA, P1, Errors, GetVkMode, InsType, ZcashCommandSender
 from ragger.bip import pack_derivation_path
 from ragger.error import ExceptionRAPDU
 
-from .testnet_vectors import BONSAI_PUBLIC_KEY_0_0, UFVK_ACCOUNT_0
+from .testnet_vectors import BONSAI_PUBLIC_KEY_0_0, BONSAI_PUBLIC_KEY_1_0, UFVK_ACCOUNT_0, UFVK_ACCOUNT_1
 
 
-def start(client, approve=True):
-    data = pack_derivation_path("m/32'/1'/0'") + pack_derivation_path("m/44'/1'/0'")
+def start(client, *, account=0, approve=True):
+    data = pack_derivation_path(f"m/32'/1'/{account}'") + pack_derivation_path(f"m/44'/1'/{account}'")
     with client.backend.exchange_async(cla=CLA, ins=InsType.GET_VK, p1=P1.P1_GET_VK_FIRST, p2=GetVkMode.ACCOUNT, data=data):
         client.review_export(approve)
     data = client.backend.last_async_response.data
@@ -47,24 +49,51 @@ def review_pages(backend, monkeypatch):
     return pages
 
 
-def test_one_review_exports_account_and_first_key(backend, review_pages):
+@pytest.mark.parametrize(
+    ("account", "label", "viewing_key", "public_key"),
+    [
+        (0, "1st Account", UFVK_ACCOUNT_0, BONSAI_PUBLIC_KEY_0_0),
+        (1, "2nd Account", UFVK_ACCOUNT_1, BONSAI_PUBLIC_KEY_1_0),
+    ],
+    ids=["first-account", "second-account"],
+)
+def test_one_review_exports_account_and_first_key(backend, review_pages, account, label, viewing_key, public_key):
     client = ZcashCommandSender(backend)
-    data = start(client)
+    data = start(client, account=account)
     text = " ".join(review_pages)
-    assert "1st Account" in text
+    assert label in text
     assert "First receiving address" in text
-    assert data[:12] == bytes.fromhex("000000010000000000000000")
+    assert data[:12] == struct.pack(">III", 1, account, 0)
     size = int.from_bytes(data[12:14], "big")
     while len(data) < size + 14:
         data += more(client)
-    assert data[14:].decode() == UFVK_ACCOUNT_0
+    assert data[14:].decode() == viewing_key
     leaves = b"".join(more(client) for _ in range(43))
     assert len(leaves) == 512 * 20
     key = more(client)
     assert len(key) == 212
     backend.wait_for_text_on_screen("Keys shared")
-    assert key[:40] == BONSAI_PUBLIC_KEY_0_0
+    assert key[:40] == public_key
     top_tree(key[:40], [leaves[i : i + 20] for i in range(0, len(leaves), 20)], [key[i : i + 20] for i in range(40, 180, 20)])
+
+
+def test_sdk_events_preserve_export_until_app_cancels(backend):
+    client = ZcashCommandSender(backend)
+    start(client)
+    client.get_app_and_version()
+    assert more(client)
+
+    # The SDK rejects the missing data byte before the app sees the version command.
+    with pytest.raises(ExceptionRAPDU) as error:
+        backend.exchange_raw(bytes([CLA, InsType.GET_VERSION, 0, 0, 1]))
+    assert error.value.status == Errors.SW_WRONG_APDU_LENGTH
+    assert more(client)
+
+    client.get_version()
+    with pytest.raises(ExceptionRAPDU) as error:
+        more(client)
+    assert error.value.status == Errors.SW_BAD_STATE
+    backend.wait_for_home_screen()
 
 
 @pytest.mark.parametrize("interrupt", ["version", "mode", "standalone", "wrong stream", "repeated page"])

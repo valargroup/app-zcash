@@ -34,12 +34,18 @@ carry the leaf pages described below. The last response carries the 212-byte
 key reply. The root depends on all leaves, so the key comes last.
 
 Each continuation uses P1 0x80 and P2 0x02 with the stream identifier
-followed by the one-byte page number starting at 1. A repeated page, wrong
-identifier or mode, failed command, or any unrelated request discards the
-pending export. To cancel, interrupt with GET_VERSION and discard the stream
-identifier. Completion consumes the export before showing success. No
+followed by the one-byte page number starting at 1. The Zcash app discards
+the pending export if it receives an invalid continuation (including a repeated
+page, wrong identifier or wrong mode), fails to send a reply, or receives
+another command. Completion consumes the export before showing success. No
 standalone command can read these pages. Existing UFVK and Orchard-only
 exports keep their wire formats.
+
+To cancel a combined export or standalone setup, send the Zcash app's
+[`INS_GET_FIRMWARE_VERSION`](APDU.md#ins_get_firmware_version) (`E0 C4 00 00`)
+and discard any stream identifier. The SDK handles its own app name and
+version query (`B0 01 00 00`) and [framing errors](APDU.md#status-words)
+before they reach the app. Neither cancels the export or restarts its timer.
 
 The device dismisses the interactive review immediately on approval. It shows
 "Preparing key" for a standalone or combined PQ export and "Exporting viewing
@@ -59,14 +65,15 @@ The commands run in this order:
 
 1. `INS_BONSAI_KEY_SETUP` once, with approval for this account and index.
 2. `INS_BONSAI_TOP_LEAVES` 43 times.
-3. `INS_BONSAI_KEY` once. This consumes the setup. An unrelated command discards it.
+3. `INS_BONSAI_KEY` once. This consumes the setup. An unrelated command
+   received by the Zcash app discards it.
 
 A command out of this order returns `BadState` (`0xB007`).
 Setup and signing share one slot. A new setup or signature replaces any
 previous setup, including a completed key reply. While reading a signature,
 finish the path and drain all chunks through the empty reply before starting
 another operation. A new PCZT header abandons the old transaction. A version
-query leaves the stream intact. Other interleaved operations return
+query leaves the signature stream intact. Other interleaved operations return
 `BadState` and discard the interrupted transaction.
 A failed signing path or chunk also ends that approval.
 

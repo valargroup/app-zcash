@@ -1,4 +1,4 @@
-"""Testnet account 0 of the Speculos default seed, printed by `tests/testnet-vectors` (not read back from the device).
+"""Testnet vectors for the Speculos default seed, printed by `tests/testnet-vectors` (not read back from the device).
 
 Regenerate outside the repository: cargo run --manifest-path <repo>/tests/testnet-vectors/Cargo.toml --target <host triple>
 """
@@ -6,10 +6,18 @@ Regenerate outside the repository: cargo run --manifest-path <repo>/tests/testne
 # pylint: disable=C0301
 
 UFVK_ACCOUNT_0 = "uviewtest1rj0v4x3k66r0jrcvdlwxfqszzuz7jqym5auuagdtkdrk543jsw9kf8rhvp4zckjf6uevx3gg2egerw59vj60fgd8ygpca5etgjqlvudfd0pdt02sh22dl8dqd2tyy99s5my2awd2zmvtuh9ngqh9utnhyklcmcunxlsjchnal08sr6l52rrr89myv383pp7hu89sjvfxfs2x7kna5heu6557s7pqqse58v8q8fkwx8vayrrv9dpyrxg7j2cf0v3krwnfl6nsgxglj494eg0fzdpayd280jlmwy4mw78u"  # noqa: E501
+UFVK_ACCOUNT_1 = "uviewtest1vf5ernpkrmzmy3yl2fpqe8tkyfmvdcputmthvvjdc27jy94k0v5377jujn3r722w7j24kd6yhkq5xdz45v5srk0swfgnthhuzrperc76u5tmkk42xps30fhhcxyy7ldafhm9p593fjqknz7pgr4lgwlv7h2scm40587975tlr9gulgu7fcy9060cxx96mqjvvlc44aak5j9dll7ee2ckz2w6su45e9tzamr7dca3mnqfgfh84eekcu7wq7pjl60qzs56w00pya3tkyxqz4fyyssudhsj5phq5y5zsrrx"  # noqa: E501
 UADDRESS_ACCOUNT_0 = "utest1e837rlupuxvv90arma76yrw0u6gt750j53zq9g9p2xw3pwz879g38qs89e5fzaj62mpqu8568hw3tspnscx5znceg4kzlygq0studgr7"  # noqa: E501
-ORCHARD_RAW_ADDRESS_ACCOUNT_0 = bytes.fromhex("668dde16ab04dcdb90f4898ab2dbc96caca2f8382ce5c70499113cc1788ed2c4cf28d9b7ad385724446d01")
-ORCHARD_INTERNAL_RECIPIENT_ACCOUNT_0 = bytes.fromhex("8e78769368fbd92d3945165ddf71059b3d6234976e225467e2e7bfd99cbae66ad56168ba155c9085d9e630")
-ORCHARD_FVK_ACCOUNT_0 = bytes.fromhex("14d16ccfe694a9ea58426675dda627d9b89cd316037208d9f2413bbb42fa3b01071ae48e470edc0981b6a53823683ac4fd6946ee042bcfa032463fa580d86b0d5a0f9aede5be97d5fe59496214dddadbe134227662188841ecdf3bc2c621851f")
+ORCHARD_RAW_ADDRESS_ACCOUNT_0 = bytes.fromhex(
+    "668dde16ab04dcdb90f4898ab2dbc96caca2f8382ce5c70499113cc1788ed2c4cf28d9b7ad385724446d01"
+)
+ORCHARD_INTERNAL_RECIPIENT_ACCOUNT_0 = bytes.fromhex(
+    "8e78769368fbd92d3945165ddf71059b3d6234976e225467e2e7bfd99cbae66ad56168ba155c9085d9e630"
+)
+ORCHARD_FVK_ACCOUNT_0 = bytes.fromhex(
+    "14d16ccfe694a9ea58426675dda627d9b89cd316037208d9f2413bbb42fa3b01071ae48e470edc0981b6a53823683ac4"
+    "fd6946ee042bcfa032463fa580d86b0d5a0f9aede5be97d5fe59496214dddadbe134227662188841ecdf3bc2c621851f"
+)
 
 ORCHARD_SPEND_RHO = bytes.fromhex("06" + "00" * 31)
 ORCHARD_SPEND_RSEED = bytes.fromhex("1a" + "00" * 31)
