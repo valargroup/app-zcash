@@ -506,7 +506,7 @@ fn show_status_and_home_if_needed(
                         "Keys not shared"
                     })
                     .show(comm, success);
-                tx_ctx.home.show_and_return();
+                ui_menu_main();
                 return;
             }
             (true, StatusType::Address)
@@ -554,7 +554,7 @@ fn show_status_and_home_if_needed(
         }
 
         // call home.show_and_return() to show home and setting screen
-        tx_ctx.home.show_and_return();
+        ui_menu_main();
     } else if matches!(
         ins,
         Instruction::PcztOrchardAction { .. }
@@ -563,7 +563,7 @@ fn show_status_and_home_if_needed(
     ) && *status != AppSW::Ok
     {
         // A consent answered earlier in the session would otherwise stay on screen.
-        tx_ctx.home.show_and_return();
+        ui_menu_main();
     }
 }
 
@@ -649,8 +649,7 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
     debug!("TxContext size {} bytes", mem::size_of::<TxContext>());
 
     if swap_params.is_none() {
-        tx_ctx.home = ui_menu_main(comm);
-        tx_ctx.home.show_and_return();
+        ui_menu_main();
     }
 
     let mut progress = None;
@@ -766,7 +765,7 @@ fn process_command(
         } else if matches!(ins, Instruction::BonsaiKey) {
             tx_ctx.bonsai.reset();
             tx_ctx.export_ticks_remaining = 0;
-            tx_ctx.home.show_and_return();
+            ui_menu_main();
         } else if tx_ctx.vk_response.is_some() || tx_ctx.bonsai.is_exporting_key() {
             tx_ctx.export_ticks_remaining = EXPORT_IDLE_TICKS;
         } else {
@@ -821,7 +820,7 @@ fn process_command(
                 app_ui::show_signing_progress(completed, total);
             } else if !is_finished || is_error {
                 // A failed or replaced transaction has no success screen to restore home.
-                tx_ctx.home.show_and_return();
+                ui_menu_main();
             }
             *progress = next;
         }

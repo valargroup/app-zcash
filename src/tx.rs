@@ -6,7 +6,6 @@ use ledger_device_sdk::hash::HashError;
 use ledger_device_sdk::hash::blake2::Blake2b_256;
 use ledger_device_sdk::hash::sha2::Sha2_256;
 use ledger_device_sdk::libcall::swap::CreateTxParams;
-use ledger_device_sdk::nbgl::NbglHomeAndSettings;
 use zcash_primitives::transaction::TxVersion;
 use zcash_protocol::consensus::BranchId;
 
@@ -454,7 +453,6 @@ pub struct TxContext<'a> {
     pub trusted_input_info: TrustedInputInfo,
     pub hashers: Hashers,
 
-    pub home: NbglHomeAndSettings,
     pub legacy_parser: LegacyParser,
     pub pczt_parser: PcztParser,
     pub legacy_output_parser: LegacyOutputParser,
@@ -481,7 +479,7 @@ impl<'s> TxContext<'s> {
         if self.bonsai.is_exporting_key() {
             self.bonsai.reset();
         }
-        self.home.show_and_return();
+        crate::app_ui::menu::ui_menu_main();
     }
 
     // Initializes `TxContext` directly at `ptr` without materializing the whole
@@ -504,7 +502,6 @@ impl<'s> TxContext<'s> {
             addr_of_mut!((*ptr).tx_info).write(TxInfo::default());
             addr_of_mut!((*ptr).trusted_input_info).write(TrustedInputInfo::default());
             addr_of_mut!((*ptr).hashers).write(Hashers::default());
-            addr_of_mut!((*ptr).home).write(NbglHomeAndSettings::default());
             addr_of_mut!((*ptr).legacy_parser).write(LegacyParser::new(mode));
             addr_of_mut!((*ptr).pczt_parser).write(PcztParser::new());
             addr_of_mut!((*ptr).legacy_output_parser).write(LegacyOutputParser::new());

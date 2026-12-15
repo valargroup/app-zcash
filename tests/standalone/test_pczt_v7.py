@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from application_client.pczt import PcztIronwoodBundle, PcztOrchardBundle, PcztPqInput, PcztPqOutput, PcztTransparentInput
-from application_client.zcash_bonsai import set_up_key, sign_pq_input
+from application_client.zcash_bonsai import export_first_key, set_up_key, sign_pq_input
 from application_client.zcash_command_sender import Errors, ZcashCommandSender
 from application_client.zcash_response_unpacker import unpack_get_public_key_response
 from application_client.zcash_utils import ripemd160
@@ -343,6 +343,24 @@ def test_v7_nano_signing_capacity(backend, scenario_navigator, legacy_count, rec
         pytest.skip("Nano heap boundary")
     client = ZcashCommandSender(backend)
     key = set_up_key(client, 0, 0)
+    check_nano_capacity(client, key, scenario_navigator, legacy_count, record_property)
+
+
+@pytest.mark.parametrize("repeat", [False, True], ids=["once", "after-interruption"])
+def test_v7_nano_signing_after_export(backend, scenario_navigator, repeat, record_property):
+    if scenario_navigator.device.touchable:
+        pytest.skip("Nano heap boundary")
+    client = ZcashCommandSender(backend)
+    if repeat:
+        export_first_key(client)
+        client.bonsai_key_setup(0, 1)
+        client.get_version()
+        backend.wait_for_home_screen()
+    key = export_first_key(client)
+    check_nano_capacity(client, key, scenario_navigator, 22, record_property)
+
+
+def check_nano_capacity(client, key, scenario_navigator, legacy_count, record_property):
     payment = payments()["mixed"]
     pq = pq_input(key)
     pq_count = 8

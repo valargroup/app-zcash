@@ -31,9 +31,28 @@ def test_export_rejects_other_account_or_network_before_review(backend, path):
     assert error.value.status == Errors.SW_INVALID_TRANSACTION
 
 
-def test_one_review_exports_account_and_first_key(backend):
+@pytest.fixture
+def review_pages(backend, monkeypatch):
+    pages = []
+    compare = backend.compare_screen_with_text
+
+    def capture(pattern):
+        events = backend.get_current_screen_content()["events"]
+        page = " ".join(" ".join(event["text"] for event in events).split())
+        if page and (not pages or pages[-1] != page):
+            pages.append(page)
+        return compare(pattern)
+
+    monkeypatch.setattr(backend, "compare_screen_with_text", capture)
+    return pages
+
+
+def test_one_review_exports_account_and_first_key(backend, review_pages):
     client = ZcashCommandSender(backend)
     data = start(client)
+    text = " ".join(review_pages)
+    assert "1st Account" in text
+    assert "First receiving address" in text
     assert data[:12] == bytes.fromhex("000000010000000000000000")
     size = int.from_bytes(data[12:14], "big")
     while len(data) < size + 14:
@@ -183,3 +202,15 @@ def test_malformed_continuation_clears_review(backend):
     with pytest.raises(ExceptionRAPDU) as error:
         more(client)
     assert error.value.status == Errors.SW_BAD_STATE
+
+
+def test_standalone_review_names_only_the_receiving_key(backend, device, review_pages):
+    client = ZcashCommandSender(backend)
+    client.bonsai_key_setup(1, 7)
+    text = " ".join(review_pages)
+    assert "2nd Account" in text
+    assert "External index 7" in text
+    if device.touchable:
+        assert "This lets the connected wallet prepare a receiving address." in text
+    client.get_version()
+    backend.wait_for_home_screen()
