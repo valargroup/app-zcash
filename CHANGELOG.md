@@ -2,6 +2,9 @@
 
 ## 3.13.0
 
+- Review supported transaction formats under NU8 rules when a consensus branch ID is
+  unfamiliar. Sign with the exact ID supplied by the wallet.
+
 - Review and sign V7 Orchard and Ironwood actions alongside legacy and PQ transparent inputs.
   Reject nonzero spends or outputs disabled by their bundle and transactions missing an enabled side.
 

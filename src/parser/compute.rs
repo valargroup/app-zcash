@@ -16,7 +16,6 @@ use corez::io::Write;
 use ledger_device_sdk::hash::{HashInit as _, blake2::Blake2b_256, sha2::Sha2_256};
 use ledger_device_sdk::log::{debug, info};
 use zcash_encoding::CompactSize;
-use zcash_protocol::consensus::BranchId;
 
 use crate::{
     consts::SIGHASH_ALL,
@@ -24,7 +23,7 @@ use crate::{
         LegacyParserCtx, ParserError, ZCASH_ORCHARD_V5_HASH_PERSONALIZATION, finalize_and_log_hash,
         ok,
     },
-    tx::{SupportedTxVersion, TxInfo},
+    tx::{SupportedTxVersion, TransactionBranch, TxInfo},
     utils::{
         HexSlice,
         blake2b_256_pers::{AsWriter as _, Blake2b256Personalization as _},
@@ -45,7 +44,6 @@ fn write_header_version(
         return Ok(());
     }
 
-    let _ = is_v6;
     let tx_version = tx_info
         .tx_version
         .expect("tx_version should be set at this point");
@@ -58,7 +56,7 @@ fn write_header_version(
 /// the Ironwood bundle digest (ZIP-229).
 fn tx_id_v5_v6(
     ctx: &mut LegacyParserCtx<'_>,
-    branch_id: BranchId,
+    branch_id: TransactionBranch,
     is_v6: bool,
 ) -> Result<(), ParserError> {
     let prevouts_hash = finalize_and_log_hash(&mut ctx.hashers.prevouts_hasher, "Prevouts hash")?;
@@ -75,7 +73,7 @@ fn tx_id_v5_v6(
 
         write_header_version(ctx.tx_info, &mut hasher, is_v6)?;
 
-        ok!(hasher.update(&u32::from(branch_id).to_le_bytes()));
+        ok!(hasher.update(&branch_id.to_le_bytes()));
 
         ok!(hasher.update(&ctx.tx_info.locktime.to_le_bytes()));
         ok!(hasher.update(&ctx.tx_info.expiry_height.to_le_bytes()));
@@ -106,7 +104,7 @@ fn tx_id_v5_v6(
 
     let mut personalization = [0u8; 16];
     personalization[..12].copy_from_slice(ZCASH_TX_PERSONALIZATION_PREFIX);
-    personalization[12..].copy_from_slice(&u32::from(branch_id).to_le_bytes());
+    personalization[12..].copy_from_slice(&branch_id.to_le_bytes());
 
     let mut hasher = Blake2b_256::default();
     ok!(hasher.init_with_perso(&personalization));
@@ -291,23 +289,14 @@ fn finalize_signature_hash(
 }
 
 fn compute_header_digest(tx_info: &mut TxInfo) -> Result<(), ParserError> {
-    let tx_version = tx_info
-        .tx_version
-        .expect("tx_version should be set at this point");
     let branch_id = tx_info
         .branch_id
         .expect("branch_id should be set at this point");
 
     let mut hasher = Blake2b_256::default();
     ok!(hasher.init_with_perso(ZCASH_HEADERS_HASH_PERSONALIZATION));
-    if tx_info.is_v6 {
-        ok!(hasher.update(&(V6_TX_VERSION | OVERWINTERED_FLAG).to_le_bytes()));
-        ok!(hasher.update(&V6_VERSION_GROUP_ID.to_le_bytes()));
-        ok!(hasher.update(&tx_info.branch_id_raw.to_le_bytes()));
-    } else {
-        ok!(tx_version.write(&mut hasher.as_writer()));
-        ok!(hasher.update(&u32::from(branch_id).to_le_bytes()));
-    }
+    write_header_version(tx_info, &mut hasher, tx_info.is_v6)?;
+    ok!(hasher.update(&branch_id.to_le_bytes()));
     ok!(hasher.update(&tx_info.locktime.to_le_bytes()));
     ok!(hasher.update(&tx_info.expiry_height.to_le_bytes()));
     ok!(hasher.finalize(&mut tx_info.header_digest));
@@ -372,7 +361,7 @@ fn finalize_signature_hash_from_transparent_digest(
 
     let mut personalization = [0u8; 16];
     personalization[..12].copy_from_slice(ZCASH_TX_PERSONALIZATION_PREFIX);
-    personalization[12..].copy_from_slice(&u32::from(branch_id).to_le_bytes());
+    personalization[12..].copy_from_slice(&branch_id.to_le_bytes());
 
     let mut hasher = Blake2b_256::default();
     ok!(hasher.init_with_perso(&personalization));
@@ -441,7 +430,7 @@ pub fn compute_v7_txid(
     ok!(hasher.init_with_perso(ZCASH_HEADERS_HASH_PERSONALIZATION_V7));
     ok!(hasher.update(&(V7_TX_VERSION | OVERWINTERED_FLAG).to_le_bytes()));
     ok!(hasher.update(&V7_VERSION_GROUP_ID.to_le_bytes()));
-    ok!(hasher.update(&u32::from(branch_id).to_le_bytes()));
+    ok!(hasher.update(&branch_id.to_le_bytes()));
     ok!(hasher.update(&tx_info.expiry_height.to_le_bytes()));
     ok!(hasher.finalize(&mut header_digest));
 
@@ -494,7 +483,7 @@ pub fn compute_v7_txid(
 
     let mut personalization = [0u8; 16];
     personalization[..12].copy_from_slice(ZCASH_TX_PERSONALIZATION_PREFIX);
-    personalization[12..].copy_from_slice(&u32::from(branch_id).to_le_bytes());
+    personalization[12..].copy_from_slice(&branch_id.to_le_bytes());
     let mut hasher = Blake2b_256::default();
     ok!(hasher.init_with_perso(&personalization));
     ok!(hasher.update(&header_digest));

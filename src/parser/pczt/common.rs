@@ -164,7 +164,8 @@ impl PcztParser {
             ));
         }
 
-        let consensus_branch_id = ok!(BranchId::try_from(branch_id_raw));
+        let branch = crate::tx::TransactionBranch::new(branch_id_raw);
+        let consensus_branch_id = branch.rules();
         // Refuse, before any review, a transaction under a branch that cannot carry its version.
         // `zcash_primitives` has no v7, which NU8 introduces, so it is checked by the branch id.
         let valid_in_branch = if is_v7 {
@@ -188,10 +189,10 @@ impl PcztParser {
         }
 
         debug!(
-            "PCZT global: version {}, version_group_id {:08x}, branch {:?}, fallback_lock_time {:?}, expiry_height {}, coin_type {}, tx_modifiable {:02x}",
+            "PCZT global: version {}, version_group_id {:08x}, branch {:08x}, fallback_lock_time {:?}, expiry_height {}, coin_type {}, tx_modifiable {:02x}",
             tx_version_raw,
             version_group_id,
-            consensus_branch_id,
+            branch_id_raw,
             fallback_lock_time,
             expiry_height,
             coin_type,
@@ -201,8 +202,7 @@ impl PcztParser {
         if is_v5 {
             ctx.tx_info.tx_version = Some(TxVersion::V5);
         }
-        ctx.tx_info.branch_id = Some(consensus_branch_id);
-        ctx.tx_info.branch_id_raw = branch_id_raw;
+        ctx.tx_info.branch_id = Some(branch);
         ctx.tx_info.locktime = fallback_lock_time.unwrap_or_default();
         ctx.tx_info.expiry_height = expiry_height;
         ctx.tx_info.is_v6 = is_v6;

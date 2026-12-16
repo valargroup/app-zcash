@@ -55,6 +55,7 @@ from .test_pczt_ironwood import (
     _NU7_BRANCH_ID,
     _NU8_BRANCH_ID,
     _TRANSPARENT_OUTPUT_299K,
+    _UNDEFINED_NU8_ADJACENT_BRANCH_ID,
     _review_reject_up_to_the_choice,
     _valid_orchard_action,
     _valid_orchard_bundle,
@@ -1466,7 +1467,9 @@ def test_pczt_sign_tx_v5_transparent_to_orchard_simple(
 
 
 @pytest.mark.parametrize(
-    "branch_id", [_NU6_3_BRANCH_ID, _NU7_BRANCH_ID, _NU8_BRANCH_ID], ids=["nu6_3", "nu7", "nu8"]
+    "branch_id",
+    [_NU6_3_BRANCH_ID, _NU7_BRANCH_ID, _NU8_BRANCH_ID, _UNDEFINED_NU8_ADJACENT_BRANCH_ID],
+    ids=["nu6_3", "nu7", "nu8", "unknown"],
 )
 def test_pczt_sign_tx_v5_value_into_orchard_refused_from_nu6_3(backend, branch_id: int):
     """From NU6.3 no value may enter the Orchard pool; the same bundle signs under NU5."""
@@ -2829,13 +2832,10 @@ def test_pczt_orchard_v5_nu7_branch_id_signs(
     assert not check_orchard_spendauth_signature_validity(rk, signature, digest(PcztGlobal()))
 
 
-def test_pczt_orchard_v5_nu8_branch_id_signs(
-    backend,
-    scenario_navigator: NavigateWithScenario,
-):
-    """The signature verifies against the NU8 digest and not the NU5 one, so the branch id is what was signed."""
+@pytest.mark.parametrize("branch_id", [_NU8_BRANCH_ID, 0xDEADBEEF, 0xFFFFFFFF], ids=["nu8", "unknown", "max"])
+def test_pczt_orchard_v5_signature_commits_to_branch(backend, scenario_navigator, branch_id):
     client = ZcashCommandSender(backend)
-    pczt_global = PcztGlobal(consensus_branch_id=_NU8_BRANCH_ID)
+    pczt_global = PcztGlobal(consensus_branch_id=branch_id)
     bundle = _valid_orchard_bundle()
 
     with client.send_pczt(
@@ -2856,5 +2856,8 @@ def test_pczt_orchard_v5_nu8_branch_id_signs(
     rk = bundle.actions[0].rk
     assert check_orchard_spendauth_signature_validity(rk, signature, digest(pczt_global))
     assert not check_orchard_spendauth_signature_validity(rk, signature, digest(PcztGlobal()))
+    if branch_id != _NU8_BRANCH_ID:
+        nu8_digest = digest(PcztGlobal(consensus_branch_id=_NU8_BRANCH_ID))
+        assert not check_orchard_spendauth_signature_validity(rk, signature, nu8_digest)
     # ZIP 219: the signature commits to an empty Sapling bundle, so it cannot authorize Sapling outputs.
     assert not check_orchard_spendauth_signature_validity(rk, signature, digest(pczt_global, other_sapling_digest()))

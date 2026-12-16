@@ -400,7 +400,7 @@ impl PcztParser {
             .tx_info
             .branch_id
             .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
-        self.finish_orchard_value_sum_sign(ok!(reader.read_u8()), branch_id)?;
+        self.finish_orchard_value_sum_sign(ok!(reader.read_u8()), branch_id.rules())?;
 
         let mut anchor = [0u8; 32];
         ok!(reader.read_exact(&mut anchor));

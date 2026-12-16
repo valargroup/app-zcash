@@ -132,11 +132,16 @@ Single packet:
   - `coin_type u32`
   - `tx_modifiable u8`
 
-The app accepts a `consensus_branch_id` only if it is a consensus branch id defined by the protocol
-(Sprout's `0`, then Overwinter through NU8) and rejects any other value, ending the session with
-`SW_INVALID_TRANSACTION`. The transaction version must also be one that branch carries — V5 from
-NU5, V6 from NU6.3, V7 under NU8 only — so a V6 transaction under NU5, or any version under Sprout's
-`0`, is refused the same way: the network could never mine it.
+For known consensus branches the app requires a transaction version the branch supports.
+V5 starts at NU5, V6 at NU6.3 and V7 at NU8. A mismatch, including any of these versions
+under Sprout (ID zero), ends the session with `SW_INVALID_TRANSACTION`.
+
+For an unfamiliar `consensus_branch_id`, the app applies NU8 rules, including the ban on
+net deposits to Orchard. It still requires a supported transaction version, version group
+and PCZT revision. Every hash uses the exact ID supplied by the host. The device cannot
+check which branch is active or whether an upgrade changed the meaning of a supported
+format. The host must verify compatibility before requesting a signature. A change to
+transaction encoding, review semantics or signature hashing may require an app update.
 
 The PCZT version field encodes the PCZT wire-format revision:
 

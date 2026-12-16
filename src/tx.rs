@@ -226,10 +226,29 @@ impl TransferType {
     }
 }
 
+/// Keep the host's exact ID for every hash. For supported formats only, assume
+/// an unfamiliar branch uses NU8 review rules. The device cannot check activation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TransactionBranch(u32);
+
+impl TransactionBranch {
+    pub fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    pub fn rules(self) -> BranchId {
+        BranchId::try_from(self.0).unwrap_or(BranchId::Nu8)
+    }
+
+    pub fn to_le_bytes(self) -> [u8; 4] {
+        self.0.to_le_bytes()
+    }
+}
+
 #[derive(Default)]
 pub struct TxInfo {
     pub tx_version: Option<TxVersion>,
-    pub branch_id: Option<BranchId>,
+    pub branch_id: Option<TransactionBranch>,
     pub locktime: u32,
     pub sighash_type: u8,
     pub expiry_height: u32,
@@ -273,7 +292,6 @@ pub struct TxInfo {
     pub ironwood_digest: [u8; 32],
     pub is_v6: bool,
     pub has_ironwood_bundle: bool,
-    pub branch_id_raw: u32,
     /// A ZIP 248 v7 transaction, signed with `compute_v7_transparent_signature_digest` instead of
     /// the v5/v6 digest tree.
     pub is_v7: bool,

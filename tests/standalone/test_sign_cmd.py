@@ -42,7 +42,7 @@ def extension(cls):
 # Special approve navigation that doesn't wait for the last screen,
 # as it is a "transaction signed" shown after all inputs signed and not after the review is finished.
 @extension(NavigateWithScenario)
-def review_approve(self):
+def review_approve(self, snapshot_name=None):
     scenario = NavigationScenarioData(self.device, self.backend, UseCase.TX_REVIEW, True)
     # Don't wait for last USE_CASE_STATUS_DISMISS screen
     if self.device.touchable:
@@ -53,7 +53,7 @@ def review_approve(self):
         validation_instructions=scenario.validation,
         text=scenario.pattern,
         path=self.screenshot_path,
-        test_case_name=self.test_name,
+        test_case_name=snapshot_name or self.test_name,
         screen_change_after_last_instruction=False,
     )
 
@@ -442,7 +442,16 @@ def test_sign_tx_v5_nu7_trusted_input_and_tx(backend, scenario_navigator: Naviga
         )
 
 
-def test_sign_tx_v5_nu8_trusted_input_and_tx(backend, scenario_navigator: NavigateWithScenario):
+@pytest.mark.parametrize(
+    ("branch_id", "other_branch"),
+    [
+        (NU8_BRANCH_ID, NU7_BRANCH_ID),
+        (UNDEFINED_BRANCH_ID, NU8_BRANCH_ID),
+        (UNDEFINED_NU8_ADJACENT_BRANCH_ID, NU8_BRANCH_ID),
+    ],
+    ids=["nu8", "next_to_nu7", "next_to_nu8"],
+)
+def test_sign_tx_v5_branch_committed_in_trusted_input_and_tx(backend, scenario_navigator, branch_id, other_branch):
     locktime = 0
     expiry = 0
     sighash_type = 0x01
@@ -455,7 +464,7 @@ def test_sign_tx_v5_nu8_trusted_input_and_tx(backend, scenario_navigator: Naviga
     prevout_tx_bytes = _build_transparent_tx_v5(
         locktime=locktime,
         expiry=expiry,
-        branch_id=NU8_BRANCH_ID,
+        branch_id=branch_id,
         inputs=[
             {
                 "prev_txid": bytes.fromhex("11" * 32),
@@ -476,7 +485,7 @@ def test_sign_tx_v5_nu8_trusted_input_and_tx(backend, scenario_navigator: Naviga
     tx_bytes = _build_transparent_tx_v5(
         locktime=locktime,
         expiry=expiry,
-        branch_id=NU8_BRANCH_ID,
+        branch_id=branch_id,
         inputs=[
             {
                 "prev_txid": prevout_txid,
@@ -493,8 +502,8 @@ def test_sign_tx_v5_nu8_trusted_input_and_tx(backend, scenario_navigator: Naviga
         ],
     )
 
-    assert prevout_tx_bytes[8:12] == struct.pack("<I", NU8_BRANCH_ID)
-    assert tx_bytes[8:12] == struct.pack("<I", NU8_BRANCH_ID)
+    assert prevout_tx_bytes[8:12] == struct.pack("<I", branch_id)
+    assert tx_bytes[8:12] == struct.pack("<I", branch_id)
 
     client = ZcashCommandSender(backend)
 
@@ -510,7 +519,7 @@ def test_sign_tx_v5_nu8_trusted_input_and_tx(backend, scenario_navigator: Naviga
     client.hash_input(transaction=tx_bytes, trusted_inputs=[trusted_input])
 
     with client.hash_sign_header(locktime=locktime, expiry=expiry, sighash_type=sighash_type):
-        scenario_navigator.review_approve()
+        scenario_navigator.review_approve("test_sign_tx_v5_nu8_trusted_input_and_tx")
 
     resp = client.hash_sign(
         path=path,
@@ -534,7 +543,7 @@ def test_sign_tx_v5_nu8_trusted_input_and_tx(backend, scenario_navigator: Naviga
         check_tx_v5_signature_validity(
             public_key,
             signature,
-            _with_v5_branch_id(tx_bytes, NU7_BRANCH_ID),
+            _with_v5_branch_id(tx_bytes, other_branch),
             input_index=0,
             input_amounts=[input_amount],
             sighash_type=sighash_type,
@@ -551,41 +560,6 @@ def test_sign_tx_v5_nu8_trusted_input_and_tx(backend, scenario_navigator: Naviga
             sighash_type=sighash_type,
             sapling_digest=other_sapling_digest(),
         )
-
-
-@pytest.mark.parametrize(
-    "branch_id",
-    [UNDEFINED_BRANCH_ID, UNDEFINED_NU8_ADJACENT_BRANCH_ID],
-    ids=["next_to_nu7", "next_to_nu8"],
-)
-def test_sign_tx_v5_undefined_branch_id_rejected(backend, branch_id):
-    prevout_tx_bytes = _build_transparent_tx_v5(
-        locktime=0,
-        expiry=0,
-        branch_id=branch_id,
-        inputs=[
-            {
-                "prev_txid": bytes.fromhex("11" * 32),
-                "prev_vout": 0,
-                "script": bytes.fromhex("6a"),
-                "sequence": 0xFFFFFFFF,
-            }
-        ],
-        outputs=[
-            {
-                "value": 81_630_485,
-                "script": bytes.fromhex("76a914ca3ba17907dde979bf4e88f5c1be0ddf0847b25d88ac"),
-            }
-        ],
-    )
-
-    client = ZcashCommandSender(backend)
-
-    # An undefined branch id aborts the legacy header parse.
-    with pytest.raises(ExceptionRAPDU) as e:
-        client.get_trusted_input(prevout_tx_bytes, 0)
-
-    assert e.value.status == Errors.SW_INVALID_TRANSACTION
 
 
 SPROUT_BRANCH_ID = 0
@@ -606,16 +580,8 @@ def _trusted_v5_prevout(client: ZcashCommandSender, branch_id: int = NU5_BRANCH_
     return trusted_input, nu5_txid_digests(prevout_tx_bytes)["final_digest"]
 
 
-@pytest.mark.parametrize(
-    "branch_id",
-    [SPROUT_BRANCH_ID, CANOPY_BRANCH_ID, UNDEFINED_BRANCH_ID, UNDEFINED_NU8_ADJACENT_BRANCH_ID],
-    ids=["sprout", "canopy", "next_to_nu7", "next_to_nu8"],
-)
-def test_sign_tx_v5_branch_that_cannot_carry_it_is_rejected(backend, branch_id):
-    """Refused at HASH_INPUT: the network could never mine a V5 transaction under this branch."""
-    client = ZcashCommandSender(backend)
-    trusted_input, prevout_txid = _trusted_v5_prevout(client)
-    tx_bytes = _build_transparent_tx_v5(
+def _legacy_payment(prevout_txid: bytes, branch_id: int) -> bytes:
+    return _build_transparent_tx_v5(
         locktime=0,
         expiry=0,
         branch_id=branch_id,
@@ -623,6 +589,32 @@ def test_sign_tx_v5_branch_that_cannot_carry_it_is_rejected(backend, branch_id):
                  "script": bytes.fromhex("76a914ca3ba17907dde979bf4e88f5c1be0ddf0847b25d88ac"), "sequence": 0}],
         outputs=[{"value": 81_628_565, "script": bytes.fromhex("76a91431352ad6f20315d1233d6e6da7ec1d6958f2bf1988ac")}],
     )
+
+
+def test_legacy_continuation_requires_the_reviewed_branch(backend, scenario_navigator):
+    client = ZcashCommandSender(backend)
+    trusted_input, prevout_txid = _trusted_v5_prevout(client)
+    tx = _legacy_payment(prevout_txid, UNDEFINED_NU8_ADJACENT_BRANCH_ID)
+    client.hash_input(transaction=tx, trusted_inputs=[trusted_input])
+    with client.hash_sign_header(locktime=0, expiry=0, sighash_type=1):
+        scenario_navigator.review_approve("test_sign_tx_v5_nu8_trusted_input_and_tx")
+
+    # Both IDs select NU8 rules. The signing round must still match the exact reviewed ID.
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.exchange_raw("e04400800d" + _V5_VERSION_AND_GROUP + struct.pack("<I", NU8_BRANCH_ID).hex() + "01")
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+
+
+@pytest.mark.parametrize(
+    "branch_id",
+    [SPROUT_BRANCH_ID, CANOPY_BRANCH_ID],
+    ids=["sprout", "canopy"],
+)
+def test_sign_tx_v5_branch_that_cannot_carry_it_is_rejected(backend, branch_id):
+    """Refused at HASH_INPUT: the network could never mine a V5 transaction under this branch."""
+    client = ZcashCommandSender(backend)
+    trusted_input, prevout_txid = _trusted_v5_prevout(client)
+    tx_bytes = _legacy_payment(prevout_txid, branch_id)
 
     with pytest.raises(ExceptionRAPDU) as e:
         client.hash_input(transaction=tx_bytes, trusted_inputs=[trusted_input])
