@@ -296,22 +296,32 @@ impl LegacyParser {
         let version = ok!(TxVersion::read(&mut *reader));
 
         let value = ok!(reader.read_u32_le());
-        let consensus_branch_id = ok!(BranchId::try_from(value));
+        if !matches!(version, TxVersion::V5 | TxVersion::V6) {
+            ok!(BranchId::try_from(value));
+        }
+        let branch = crate::tx::TransactionBranch::new(value);
+        if self.mode == LegacyParserMode::Signature
+            && ctx.tx_state.is_tx_parsed_once
+            && ctx.tx_info.branch_id != Some(branch)
+        {
+            return Err(ParserError::from_str(
+                "Consensus branch changed after review",
+            ));
+        }
         // Refuse a V5 transaction under a pre-NU5 branch. Previous transactions only lend an
         // output (a V4 branch does not enter its txid), so they are not checked.
-        if self.mode == LegacyParserMode::Signature && !version.valid_in_branch(consensus_branch_id)
-        {
+        if self.mode == LegacyParserMode::Signature && !version.valid_in_branch(branch.rules()) {
             return Err(ParserError::from_str(
                 "Transaction version not valid in its consensus branch",
             ));
         }
 
         info!(
-            "Transaction version: {:?}, consensus branch id: {:?}",
-            version, consensus_branch_id
+            "Transaction version: {:?}, consensus branch id: {:08x}",
+            version, value
         );
         ctx.tx_info.tx_version = Some(version);
-        ctx.tx_info.branch_id = Some(consensus_branch_id);
+        ctx.tx_info.branch_id = Some(branch);
 
         let input_count: usize = ok!(CompactSize::read_t(&mut *reader));
         info!("Input count: {}", input_count);

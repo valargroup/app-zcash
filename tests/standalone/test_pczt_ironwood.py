@@ -849,30 +849,6 @@ def test_pczt_v6_orchard_sign_replay_in_session_rejected(
     assert not e.value.data
 
 
-def test_pczt_ironwood_unknown_branch_id_rejected(
-    backend,
-):
-    """Unknown consensus_branch_id is rejected at PCZT header parsing."""
-    client = ZcashCommandSender(backend)
-
-    bad_global = PcztGlobal(
-        tx_version=_V6_TX_VERSION,
-        version_group_id=_V6_VERSION_GROUP_ID,
-        consensus_branch_id=0xDEADBEEF,
-    )
-
-    with pytest.raises(ExceptionRAPDU) as e:
-        with client.send_pczt(
-            pczt_global=bad_global,
-            transparent_inputs=[],
-            transparent_outputs=[],
-            ironwood_bundle=_valid_ironwood_bundle(),
-        ):
-            pytest.fail("Device accepted a PCZT with unknown branch ID")
-
-    assert e.value.status == Errors.SW_INVALID_TRANSACTION
-
-
 def test_pczt_ironwood_nu7_branch_id_signs(
     backend,
     scenario_navigator: NavigateWithScenario,
@@ -1021,9 +997,25 @@ def _transparent_input_300k() -> PcztTransparentInput:
     )
 
 
+# Reference digests from tests/bonsai-vectors. See tests/README.md for the synthetic branch.
+_NU8_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex("68230e5c89acf4862d30c4c0414e398eb5da5254ea28a042967738e875d5740f")
+_FUTURE_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex("72c32a71843f7ee43c3d81b943188f0cbc51cf07067f451456b2995e5c1a61a2")
+
+
+@pytest.mark.parametrize(
+    ("branch_id", "digest", "other_digest"),
+    [
+        (_NU8_BRANCH_ID, _NU8_V7_PQ_PAYMENT_SIGHASH, _FUTURE_V7_PQ_PAYMENT_SIGHASH),
+        (_UNDEFINED_NU8_ADJACENT_BRANCH_ID, _FUTURE_V7_PQ_PAYMENT_SIGHASH, _NU8_V7_PQ_PAYMENT_SIGHASH),
+    ],
+    ids=["nu8", "unknown"],
+)
 def test_pczt_v7_pq_payment_signs(
     backend,
     scenario_navigator: NavigateWithScenario,
+    branch_id: int,
+    digest: bytes,
+    other_digest: bytes,
 ):
     """A v7 payment to a PQ output signs over the ZIP 248 digest Common computes, not the v6 one."""
     client = ZcashCommandSender(backend)
@@ -1031,7 +1023,7 @@ def test_pczt_v7_pq_payment_signs(
     public_key, _, _ = unpack_get_public_key_response(client.get_public_key(path=_TRANSPARENT_INPUT_PATH).data)
 
     with client.send_pczt(
-        pczt_global=_v7_global(),
+        pczt_global=_v7_global(branch_id),
         transparent_inputs=[_transparent_input_300k()],
         transparent_outputs=[_TRANSPARENT_OUTPUT_299K],
         pq_outputs=[_V7_PQ_OUTPUT],
@@ -1040,14 +1032,15 @@ def test_pczt_v7_pq_payment_signs(
 
     response = client.pczt_sign_transparent(input_index=0).data
     assert response[-1] == 0x01  # SIGHASH_ALL
-    assert _ecdsa_signature_is_valid(public_key, response[:-1], _NU8_V7_PQ_PAYMENT_SIGHASH)
+    assert _ecdsa_signature_is_valid(public_key, response[:-1], digest)
+    assert not _ecdsa_signature_is_valid(public_key, response[:-1], other_digest)
     assert not _ecdsa_signature_is_valid(public_key, response[:-1], _NU8_TRANSPARENT_ONLY_SIGHASH)
 
 
 @pytest.mark.parametrize(
     ("branch_id", "pczt_version"),
-    [(_NU7_BRANCH_ID, None), (_NU8_BRANCH_ID, 2)],
-    ids=["v7_under_nu7", "v7_in_pczt_v2"],
+    [(_NU7_BRANCH_ID, None), (_NU8_BRANCH_ID, 2), (_UNDEFINED_NU8_ADJACENT_BRANCH_ID, 2)],
+    ids=["v7_under_nu7", "v7_in_pczt_v2", "unknown_in_pczt_v2"],
 )
 def test_pczt_v7_header_rejected(backend, branch_id: int, pczt_version: int | None):
     """v7 exists from NU8 on, and only in PCZT version 3."""
@@ -1184,6 +1177,7 @@ def test_pczt_pq_outputs_on_v6_rejected(backend):
 
 
 # Computed by tests/sighash-vectors from the fixtures `export_fixtures.py` exports.
+_FUTURE_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex("74dd4a8f174cb574a4dde50dc4c1dc82f6355ebca527787b1056d2e4d31ad724")
 _NU8_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex("98d70fe031e0bd02415ae2f3c0835830988cb73e838a97ea14fd7c59e34cf935")
 _NU7_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex("453e146d4ebe8317491faa8cab286fbdeaa8388af35c1bde784577c0a727e6da")
 _NU6_3_IRONWOOD_PAYMENT_SIGHASH = bytes.fromhex("fa9992a4f6d6e0f05967b48fc4d97a9969bbd13c278a541b0b5cb155900d2d8c")
@@ -1191,7 +1185,6 @@ _NU8_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("8bec2dfb59f844a2e23fedfc92b27d63b
 _NU7_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("171b5d729963183df435f2c7aed7a5d02ac35c9944c511eecd3f581e4f5062f8")
 _NU6_3_TRANSPARENT_ONLY_SIGHASH = bytes.fromhex("a212a2e77ea2980f85a57ac2c820284349f1f39a602ad8170321c2be2ccab86a")
 # V7 payments built from the transparent_only fixture by tests/bonsai-vectors.
-_NU8_V7_PQ_PAYMENT_SIGHASH = bytes.fromhex("68230e5c89acf4862d30c4c0414e398eb5da5254ea28a042967738e875d5740f")
 _NU8_V7_LEGACY_ONLY_SIGHASH = bytes.fromhex("44cc0ac5cc6abd843c10d646269a3973a2de6e8086a3b27cd3c42bf8647c9c9a")
 _NU8_V7_TWO_PACKETS_SIGHASH = bytes.fromhex("61724f81c5abfda42af81ef2c66d1879b5912111cd14d4316ade08c67b220e83")
 _NU8_V7_PQ_LIMIT_SIGHASH = bytes.fromhex("2fde91f3207852c8b56bee98e912e8ea84aa475d2bb3c717e6b013776a1295c6")
@@ -1283,11 +1276,12 @@ def _ecdsa_signature_is_valid(public_key: bytes, signature: bytes, digest: bytes
 @pytest.mark.parametrize(
     ("branch_id", "digest", "other_digest"),
     [
+        (_UNDEFINED_NU8_ADJACENT_BRANCH_ID, _FUTURE_IRONWOOD_PAYMENT_SIGHASH, _NU8_IRONWOOD_PAYMENT_SIGHASH),
         (_NU8_BRANCH_ID, _NU8_IRONWOOD_PAYMENT_SIGHASH, _NU7_IRONWOOD_PAYMENT_SIGHASH),
         (_NU7_BRANCH_ID, _NU7_IRONWOOD_PAYMENT_SIGHASH, _NU6_3_IRONWOOD_PAYMENT_SIGHASH),
         (_NU6_3_BRANCH_ID, _NU6_3_IRONWOOD_PAYMENT_SIGHASH, _NU7_IRONWOOD_PAYMENT_SIGHASH),
     ],
-    ids=["nu8", "nu7", "nu6_3"],
+    ids=["unknown", "nu8", "nu7", "nu6_3"],
 )
 def test_pczt_ironwood_spend_authorization_commits_to_the_branch(
     backend,
@@ -1318,35 +1312,6 @@ def test_pczt_ironwood_spend_authorization_commits_to_the_branch(
     assert not check_orchard_spendauth_signature_validity(bundle.actions[0].rk, signature, other_digest)
 
 
-@pytest.mark.parametrize(
-    "branch_id",
-    [_UNDEFINED_ADJACENT_BRANCH_ID, _UNDEFINED_NU8_ADJACENT_BRANCH_ID],
-    ids=["next_to_nu7", "next_to_nu8"],
-)
-def test_pczt_ironwood_undefined_adjacent_branch_id_rejected(
-    backend,
-    branch_id: int,
-):
-    client = ZcashCommandSender(backend)
-
-    bad_global = PcztGlobal(
-        tx_version=_V6_TX_VERSION,
-        version_group_id=_V6_VERSION_GROUP_ID,
-        consensus_branch_id=branch_id,
-    )
-
-    with pytest.raises(ExceptionRAPDU) as e:
-        with client.send_pczt(
-            pczt_global=bad_global,
-            transparent_inputs=[],
-            transparent_outputs=[],
-            ironwood_bundle=_valid_ironwood_bundle(),
-        ):
-            pytest.fail("Device accepted a PCZT with an undefined branch ID")
-
-    assert e.value.status == Errors.SW_INVALID_TRANSACTION
-
-
 _SPROUT_BRANCH_ID = 0
 _NU5_BRANCH_ID = 0xC2D6D0B4
 _CANOPY_BRANCH_ID = 0xE9FF75A6
@@ -1355,12 +1320,14 @@ _CANOPY_BRANCH_ID = 0xE9FF75A6
 @pytest.mark.parametrize(
     ("tx_version", "version_group_id", "branch_id"),
     [
+        (_V6_TX_VERSION, 0x26A7270A, _UNDEFINED_ADJACENT_BRANCH_ID),
+        (8, _V6_VERSION_GROUP_ID, _UNDEFINED_NU8_ADJACENT_BRANCH_ID),
         (_V6_TX_VERSION, _V6_VERSION_GROUP_ID, _NU5_BRANCH_ID),
         (_V6_TX_VERSION, _V6_VERSION_GROUP_ID, _SPROUT_BRANCH_ID),
         (5, 0x26A7270A, _SPROUT_BRANCH_ID),
         (5, 0x26A7270A, _CANOPY_BRANCH_ID),
     ],
-    ids=["v6_under_nu5", "v6_under_sprout", "v5_under_sprout", "v5_under_canopy"],
+    ids=["wrong_group", "unknown_format", "v6_under_nu5", "v6_under_sprout", "v5_under_sprout", "v5_under_canopy"],
 )
 def test_pczt_version_not_valid_in_its_branch_rejected(backend, tx_version, version_group_id, branch_id):
     """A version its branch cannot carry could never be mined, so it is refused at the header."""

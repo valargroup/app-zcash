@@ -30,6 +30,13 @@ fields it reads; the run command is in `sighash-vectors/src/main.rs`. `bonsai-ve
 same for v7 transactions that pay or spend PQ coins, with Zakura's Common crates, and prints the
 wallet's Bonsai keys for the Speculos seed.
 
+The synthetic branch `0x42e13093` exercises the same transactions under an ID unknown to the
+device. To reproduce its V6 and V7 digests, use isolated copies of the reference dependencies.
+In each generator's protocol crate (`zcash_protocol` and `zakura-protocol`, respectively),
+change only the NU8 branch value from `0x42e13092` to `0x42e13093` in `consensus.rs` and run
+the generator on the same fixtures. Use the resulting NU8 payment digests for the synthetic
+branch. Keep the firmware and its dependencies unchanged.
+
 ### Proving V7 payments signed by Speculos
 
 Build the host tool in release mode outside the device workspace as described in

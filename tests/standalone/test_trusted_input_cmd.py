@@ -239,6 +239,14 @@ def test_trusted_input_ironwood_v6(backend):
     assert idx == trusted_input_idx
     assert amount == 65_124_345_000
 
+    # Changing just the ID must change the txid even when both IDs select NU8 rules.
+    def txid_for(branch_id: int) -> bytes:
+        tx = TX_BYTES[:8] + branch_id.to_bytes(4, "little") + TX_BYTES[12:]
+        response = client.get_trusted_input(tx, trusted_input_idx).data
+        return unpack_trusted_input_response(response)[0]
+
+    assert txid_for(0x42E13093) != txid_for(0x42E13092)
+
 
 # The three v6/v5 Sapling-spend fixtures below are synthetic: no v6 transaction with a
 # Sapling spend is known on chain. Their expected txids come from an independent Python
@@ -401,6 +409,12 @@ def test_trusted_input_v4_nu6(backend):
     assert txid.hex() == "0dcd7781100e0c31c57ee63193c943460c4c7bfbbbe528c03f108903c49c6603"
     assert idx == trusted_input_idx
     assert amount == 9154416
+
+    # V4 has no branch commitment. Its trusted-input header still requires a known ID.
+    unknown = TX_BYTES[:8] + (0x42E13093).to_bytes(4, "little") + TX_BYTES[12:]
+    with pytest.raises(ExceptionRAPDU) as e:
+        client.get_trusted_input(unknown, trusted_input_idx, is_v4_nu6=True)
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
 
 
 def test_trusted_input_transparent_v5_old_1(backend):
