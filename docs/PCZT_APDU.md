@@ -582,8 +582,8 @@ and end the session. The command carries the post-quantum outputs of the transpa
 - output count `CompactSize`, at most `14` minus the number of legacy transparent and retained shielded outputs
 - per output:
   - 42 bytes: `value u64`, `format u8`, `scheme u8`, `commitment [u8; 32]`
-  - `key u8`: `0` for a payment, or `1` for an output that returns to one of this device's Bonsai
-    keys (the wallet's change), followed by that key: `account u32` and `index u32` big-endian, the
+  - `key u8`: `0` to omit key details, or `1` to supply one of this device's Bonsai
+    keys, followed by `account u32` and `index u32` big-endian, the
     key's public key (40 bytes) and its tag (32 bytes) from `INS_BONSAI_KEY`
 
 Outputs follow the count in the same packet and in later ones, each whole within one packet. Only
@@ -595,10 +595,15 @@ advance through every section and approve the final prompt. Rejecting any sectio
 
 An output that names a key is accepted only if its tag shows this device set up that public key
 for that account and index, and its commitment is the key's single-key script, as for
-`PCZT_PQ_INPUT`. Otherwise the session ends with `SW_INVALID_TRANSACTION`. The review shows it with
-the key's account beside its `tu` address, never hidden as change: ZIP 333 lets a signer present
-an output as change only when its key origin has scope 1, and wallets pay PQ change to an external
-key until internal keys are defined.
+`PCZT_PQ_INPUT`. Otherwise the session ends with `SW_INVALID_TRANSACTION`. A valid tag lets the
+review show the account beside the `tu` address.
+
+Under the [proposed ZIP 333 and ZIP 374 rules](https://github.com/zcash/zips/pull/1585), the
+app labels a PQ transparent output as change if its scheme and commitment match a verified PQ
+input at external scope 0, key index 0. The input proves ownership even when the output omits
+key details. A deliberate payment to that same receiver looks identical, so the review keeps
+the amount, account and address visible. With no matching input, even a tagged output appears
+as a payment.
 
 V7 reviews all pools together. The fee equals legacy and PQ inputs minus
 legacy and PQ outputs, plus each shielded pool's signed balance (spends

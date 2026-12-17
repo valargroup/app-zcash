@@ -4,11 +4,8 @@
 //! commitment to the script that spends it. The PQ outputs end the v7 PCZT after the optional shielded
 //! section and any PQ inputs.
 //!
-//! An output may name one of this device's Bonsai keys, with the tag the device returned when it
-//! set the key up. If the tag is good and the output pays that key's script, the output goes back
-//! to the device. The review still shows it, with the key's account beside its `tu` address: ZIP 333
-//! lets a signer present an output as change only when its key origin has scope 1, and wallets pay
-//! change to an external key (scope 0) until internal keys are defined.
+//! An optional setup tag proves ownership. The review labels a return as change only when
+//! this transaction spends the same authenticated external receiver at key index zero.
 
 use super::*;
 use crate::bonsai::{self, TAG_BYTES};
@@ -111,7 +108,7 @@ impl PcztParser {
         }
         let mut commitment = [0u8; PQ_COMMITMENT_SIZE];
         commitment.copy_from_slice(&output[10..]);
-        let own_account = match ok!(reader.read_u8()) {
+        let tagged_account = match ok!(reader.read_u8()) {
             NO_KEY => None,
             KEY => {
                 let (account, _, _) = read_pq_key(reader, &commitment)?;
@@ -119,6 +116,7 @@ impl PcztParser {
             }
             _ => return Err(ParserError::from_str("Bad PQ output key flag")),
         };
+        let change_account = self.pq_change_account(&commitment)?;
 
         ok!(ctx.hashers.pq_effects_hasher.update(&output));
 
@@ -134,11 +132,11 @@ impl PcztParser {
             is_change: false,
             memo: None,
             pool: TxPool::Transparent,
-            own_account,
-            address_kind: if own_account.is_some() {
-                OutputAddressKind::Owned
-            } else {
-                OutputAddressKind::Transparent
+            own_account: change_account.or(tagged_account),
+            address_kind: match (change_account, tagged_account) {
+                (Some(_), _) => OutputAddressKind::PqChange,
+                (None, Some(_)) => OutputAddressKind::Owned,
+                (None, None) => OutputAddressKind::Transparent,
             },
         });
         self.total_output_amount = self

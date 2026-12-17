@@ -33,22 +33,6 @@ def test_export_rejects_other_account_or_network_before_review(backend, path):
     assert error.value.status == Errors.SW_INVALID_TRANSACTION
 
 
-@pytest.fixture
-def review_pages(backend, monkeypatch):
-    pages = []
-    compare = backend.compare_screen_with_text
-
-    def capture(pattern):
-        events = backend.get_current_screen_content()["events"]
-        page = " ".join(" ".join(event["text"] for event in events).split())
-        if page and (not pages or pages[-1] != page):
-            pages.append(page)
-        return compare(pattern)
-
-    monkeypatch.setattr(backend, "compare_screen_with_text", capture)
-    return pages
-
-
 @pytest.mark.parametrize(
     ("account", "label", "viewing_key", "public_key"),
     [

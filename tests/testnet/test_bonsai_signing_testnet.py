@@ -269,7 +269,7 @@ def test_pq_signs_in_a_large_transaction(backend, scenario_navigator: NavigateWi
         assert len(sign_pq_input(client, key, index)) == 7812
 
 
-def test_pq_signs_32_inputs_with_change(backend, scenario_navigator: NavigateWithScenario):
+def test_pq_signs_32_inputs_with_change(backend, scenario_navigator: NavigateWithScenario, review_pages):
     """One approval covers every input, even when the highest index signs first."""
     client = ZcashCommandSender(backend)
     key = set_up_key(client, 0, 0)
@@ -280,8 +280,15 @@ def test_pq_signs_32_inputs_with_change(backend, scenario_navigator: NavigateWit
     paid = len(inputs) * PQ_COIN_VALUE - PQ_CHANGE_VALUE - vector["fee"]
     payment = PcztPqOutput(value=paid, commitment=bytes([42]) * 32)
 
+    review_pages.clear()
     with client.send_pczt(V7_GLOBAL, [], [], pq_inputs=inputs, pq_outputs=[payment, _pq_change(key, 0, 0)]):
         review_approve(scenario_navigator, None, compare=False)
+
+    review = " ".join(review_pages)
+    assert "Output #1 amount" in review
+    assert "Output #2 change" in review
+    assert "1st Account" in review
+    assert review.count("tutest1") == 2
 
     signatures = [""] * len(inputs)
     for position, index in enumerate(reversed(range(len(inputs))), start=1):
@@ -311,8 +318,56 @@ def test_pq_refuses_33_inputs_before_review(backend):
     assert e.value.status == Errors.SW_INVALID_TRANSACTION
 
 
+def test_pq_change_without_output_key(backend, scenario_navigator: NavigateWithScenario, review_pages):
+    """The second input proves the receiver and its account even without an output tag."""
+    client = ZcashCommandSender(backend)
+    first = set_up_key(client, 0, 0)
+    second = set_up_key(client, 1, 0)
+    inputs = [_pq_input(first), replace(_pq_input(second), account=1, prevout_index=2)]
+    output = PcztPqOutput(value=2 * PQ_COIN_VALUE - FEE, commitment=_commitment(second))
+    review_pages.clear()
+    with client.send_pczt(V7_GLOBAL, [], [], pq_inputs=inputs, pq_outputs=[output]):
+        review_approve(scenario_navigator, None, compare=False)
+
+    review = " ".join(review_pages)
+    assert "Output #1 change" in review
+    assert "2nd Account" in review
+    assert "tutest1" in review
+
+
+@pytest.mark.parametrize("legacy_only", [True, False], ids=["legacy-only", "spent-nonzero-index"])
+def test_owned_pq_payment(backend, scenario_navigator: NavigateWithScenario, review_pages, legacy_only):
+    """Ownership alone and spending a matching key at index one both leave a payment visible."""
+    client = ZcashCommandSender(backend)
+    index = 0 if legacy_only else 1
+    key = set_up_key(client, 0, index)
+    legacy = [_legacy_input()] if legacy_only else []
+    inputs = [] if legacy_only else [replace(_pq_input(key), index=index)]
+    value = LEGACY_VALUE if legacy_only else PQ_COIN_VALUE
+    output = replace(_pq_change(key, 0, index), value=value - FEE)
+    review_pages.clear()
+    with client.send_pczt(V7_GLOBAL, legacy, [], pq_inputs=inputs, pq_outputs=[output]):
+        review_approve(scenario_navigator, None, compare=False)
+
+    review = " ".join(review_pages)
+    assert "Output #1 amount" in review
+    assert "1st Account" in review
+    assert "Output #1 change" not in review
+
+
+def test_pq_change_checks_supplied_output_key(backend):
+    """A matching input cannot excuse a false output key origin."""
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    output = replace(_pq_change(key, 0, 1), value=PQ_COIN_VALUE - FEE)
+    with pytest.raises(ExceptionRAPDU) as error:
+        with client.send_pczt(V7_GLOBAL, [], [], pq_inputs=[_pq_input(key)], pq_outputs=[output]):
+            pass
+    assert error.value.status == Errors.SW_INVALID_TRANSACTION
+
+
 def test_pq_change_signs(backend, scenario_navigator: NavigateWithScenario):
-    """The change to key (0, 1) is shown with its account, beside the payment and the fee."""
+    """The return to key (0, 1) appears as an owned payment beside the recipient and fee."""
     client = ZcashCommandSender(backend)
     key = set_up_key(client, 0, 0)
     change_key = set_up_key(client, 0, 1)
@@ -327,7 +382,7 @@ def test_pq_change_signs(backend, scenario_navigator: NavigateWithScenario):
 
 
 def test_pq_change_output_to_another_account_signs(backend, scenario_navigator: NavigateWithScenario):
-    """Change to account 1 is shown with that account, so a spend from account 0 signs."""
+    """A payment to account 1 from account 0 shows the receiving account."""
     client = ZcashCommandSender(backend)
     key = set_up_key(client, 0, 0)
     other_account_key = set_up_key(client, 1, 0)
