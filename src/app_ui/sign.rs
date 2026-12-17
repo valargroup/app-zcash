@@ -206,7 +206,7 @@ pub fn ui_display_tx(
         .try_reserve_exact(displayed)
         .map_err(|_| AppSW::NotEnoughMemorySpace)?;
 
-    // Only internal change is hidden.
+    // Only display non-change outputs
     for (idx, output) in outputs
         .iter()
         .filter(|output| !output.is_change)
@@ -215,11 +215,7 @@ pub fn ui_display_tx(
         // Make it 1-based for display
         let idx = idx + 1;
         name_strs.push((
-            if output.address_kind == OutputAddressKind::PqChange {
-                try_format(format_args!("Output #{idx} change"))?
-            } else {
-                try_format(format_args!("Output #{idx} amount"))?
-            },
+            try_format(format_args!("Output #{idx} amount"))?,
             (output.address_kind != OutputAddressKind::Internal)
                 .then(|| try_format(format_args!("Output #{idx} address")))
                 .transpose()?,
@@ -260,7 +256,7 @@ pub fn ui_display_tx(
         .try_reserve_exact(2 * displayed + addresses + own_accounts + unverified + memos + 3)
         .map_err(|_| AppSW::NotEnoughMemorySpace)?;
 
-    // Use the same output order as the field labels above.
+    // Only display non-change outputs
     for (idx, output) in outputs
         .iter()
         .filter(|output| !output.is_change)

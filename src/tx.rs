@@ -159,9 +159,6 @@ pub enum OutputAddressKind {
     /// An address of one of the user's own seed accounts, proven by decryption or, for a PQ
     /// output, by its Bonsai key's setup tag. There is nothing to match.
     Owned,
-    /// A return to the spent external PQ receiver. A deliberate self-payment looks identical,
-    /// so the review still shows the amount, account and address.
-    PqChange,
     /// An internal address of one of the user's own seed accounts: change, or a note that decrypts
     /// under an internal viewing key. Wallets never show their user an internal address, so the
     /// review shows the output's account instead, and the output must carry one.
@@ -172,7 +169,6 @@ pub enum OutputAddressKind {
 pub struct TxOutput {
     pub amount: u64,
     pub address: String,
-    /// Internal change omitted from review. External PQ change remains visible.
     pub is_change: bool,
     pub memo: Option<TxOutputMemo>,
     pub pool: TxPool,

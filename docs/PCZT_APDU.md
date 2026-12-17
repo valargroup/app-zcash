@@ -587,7 +587,7 @@ and end the session. The command carries the post-quantum outputs of the transpa
     key's public key (40 bytes) and its tag (32 bytes) from `INS_BONSAI_KEY`
 
 Outputs follow the count in the same packet and in later ones, each whole within one packet. Only
-format `0` with scheme `1` (Bonsai) is accepted. Each output is shown on the review as a Revision 2
+format `0` with scheme `1` (Bonsai) is accepted. Each payment is shown on the review as a Revision 2
 `tu` unified address holding one PQ receiver (typecode `0x04`, data `scheme || commitment`), for the
 app's network. The last output runs the review, or the count itself if zero.
 Large V7 reviews can show the same fields in sections to fit device memory. The user must
@@ -599,11 +599,15 @@ for that account and index, and its commitment is the key's single-key script, a
 review show the account beside the `tu` address.
 
 Under the [proposed ZIP 333 and ZIP 374 rules](https://github.com/zcash/zips/pull/1585), the
-app labels a PQ transparent output as change if its scheme and commitment match a verified PQ
+app treats a PQ transparent output as change if its scheme and commitment match a verified PQ
 input at external scope 0, key index 0. The input proves ownership even when the output omits
-key details. A deliberate payment to that same receiver looks identical, so the review keeps
-the amount, account and address visible. With no matching input, even a tagged output appears
-as a payment.
+key details. With no matching input, even a tagged output appears as a payment.
+
+The review hides this change alongside a normal payment. A deliberate payment back to the same
+spent receiver is indistinguishable from change. When all outputs are change or the transaction
+spends shielded funds, the review shows the public amount and account. The app allows one
+transparent change output across legacy and PQ transparent receivers, refuses a combination
+with shielded change and checks the change account before signing each input.
 
 V7 reviews all pools together. The fee equals legacy and PQ inputs minus
 legacy and PQ outputs, plus each shielded pool's signed balance (spends

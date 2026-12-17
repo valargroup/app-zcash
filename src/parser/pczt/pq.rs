@@ -4,7 +4,7 @@
 //! commitment to the script that spends it. The PQ outputs end the v7 PCZT after the optional shielded
 //! section and any PQ inputs.
 //!
-//! An optional setup tag proves ownership. The review labels a return as change only when
+//! An optional setup tag proves ownership. A return qualifies as transparent change only when
 //! this transaction spends the same authenticated external receiver at key index zero.
 
 use super::*;
@@ -87,8 +87,8 @@ impl PcztParser {
         Ok(())
     }
 
-    /// Reads one 42-byte PQ output and the key it may name, hashes the output and adds it to the
-    /// review as a `tu` address, with the key's account when the output returns to this device.
+    /// Reads and hashes one PQ output. A payment is shown by its `tu` address, while a verified
+    /// return follows the same review and signing rules as legacy transparent change.
     #[inline(never)]
     pub(super) fn parse_pq_output(
         &mut self,
@@ -117,6 +117,27 @@ impl PcztParser {
             _ => return Err(ParserError::from_str("Bad PQ output key flag")),
         };
         let change_account = self.pq_change_account(&commitment)?;
+        if let Some(account) = change_account {
+            if ctx.tx_info.is_change_found {
+                return Err(ParserError::from_str("Multiple change outputs detected"));
+            }
+            ctx.tx_info.is_change_found = true;
+
+            // PQ outputs come last. Defer conflicts with shielded change until review so the
+            // response to this packet reveals nothing about shielded output recognition.
+            let hardened = account | !UNHARDENED_MASK;
+            if ctx.tx_info.outputs.iter().any(|output| output.is_change)
+                || ctx
+                    .tx_info
+                    .change_account
+                    .is_some_and(|old| old != hardened)
+            {
+                self.output_refused = true;
+            } else {
+                // Every signing path checks this account before releasing a signature.
+                ctx.tx_info.change_account = Some(hardened);
+            }
+        }
 
         ok!(ctx.hashers.pq_effects_hasher.update(&output));
 
@@ -125,18 +146,18 @@ impl PcztParser {
             "PCZT PQ output #{}: {} to {}",
             self.pq_output_parsed_count, value, &address
         );
-        // PQ coins are transparent value, so they count as a public destination on the review.
+        let own_account = change_account.or(tagged_account);
         ctx.tx_info.outputs.push(TxOutput {
             amount: value,
             address,
-            is_change: false,
+            is_change: change_account.is_some(),
             memo: None,
             pool: TxPool::Transparent,
-            own_account: change_account.or(tagged_account),
-            address_kind: match (change_account, tagged_account) {
-                (Some(_), _) => OutputAddressKind::PqChange,
-                (None, Some(_)) => OutputAddressKind::Owned,
-                (None, None) => OutputAddressKind::Transparent,
+            own_account,
+            address_kind: if own_account.is_some() {
+                OutputAddressKind::Owned
+            } else {
+                OutputAddressKind::Transparent
             },
         });
         self.total_output_amount = self

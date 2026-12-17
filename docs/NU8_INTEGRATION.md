@@ -26,7 +26,7 @@ If the cache is lost, repeat setup for the same seed, network, account and index
 1. Use V7 under NU8 and PCZT version 3. Send the header, legacy input section and legacy output section, including zero counts.
 2. For PQ transparent to Ironwood, send an empty Orchard section and every Ironwood action, including padding. For a transparent-only payment omit both shielded sections.
 3. Supply PQ inputs when present. Always finish with PQ outputs, even if the count is zero. The final packet starts one review. See the [PCZT wire format](PCZT_APDU.md) for packet boundaries and byte order.
-4. Check the recipient, amount, fee and all visible returns. The app labels a PQ transparent output as change only when the transaction spends the same external receiver at key index zero. The amount, account and address remain visible.
+4. Check the recipient, amount and fee. The app hides PQ transparent change only when the transaction spends the same external receiver at key index zero. Like other transparent change, it appears by amount and account when the transaction spends shielded funds or pays only itself.
 5. After approval, request each PQ input by index. Return the selected leaf's 16 siblings in order. Read chunks through the **empty reply** for each signature, even after collecting all 7,812 bytes. Verify the signature against that input's ZIP 248 digest with context `ZcashT`. Store by input index, independently of request order. See [Bonsai signing](BONSAI_APDU.md#signing).
 6. Complete dummy spends, proofs and binding signatures as required by the wallet library. Verify the final transaction against the reviewed effects. Persist the signed transaction before submission and reconcile an ambiguous receipt by transaction ID before attempting another payment.
 

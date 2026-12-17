@@ -600,7 +600,6 @@ fn push_own_account_output(
         ),
         (
             OutputAddressKind::Transparent
-            | OutputAddressKind::PqChange
             | OutputAddressKind::UserEntered
             | OutputAddressKind::ShieldedReceiverOnly,
             _,
