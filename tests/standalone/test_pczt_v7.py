@@ -343,6 +343,18 @@ def test_v7_orchard_deposit_refused(backend):
     assert error.value.status == Errors.SW_INVALID_TRANSACTION
 
 
+@pytest.mark.parametrize("pool", ["orchard", "ironwood"])
+def test_v7_shielded_and_pq_change_refused_at_review(backend, scenario_navigator, pool):
+    """PQ change arrives after the shielded actions. A conflict must still wait for review."""
+    client = ZcashCommandSender(backend)
+    key = set_up_key(client, 0, 0)
+    pq = pq_input(key)
+    bundle = withdrawal("orchard_change" if pool == "orchard" else "ironwood_restricted")
+    change = replace(pq.coin, value=pq.coin.value + bundle.value_balance - 265_000)
+    send = client.send_pczt(fixtures._v7_global(), [], [], **{f"{pool}_bundle": bundle}, pq_inputs=[pq], pq_outputs=[change])
+    fixtures.assert_output_refused_at_review(scenario_navigator, send)
+
+
 @pytest.mark.parametrize("with_change", [False, True])
 def test_v7_shield_32_pq_inputs(backend, scenario_navigator, with_change):
     """The Nano must have room to sign after reviewing the Ironwood deposit."""

@@ -47,6 +47,22 @@ impl PcztPqInput {
 }
 
 impl PcztParser {
+    /// Both sides accept only format 0 with Bonsai, and setup authenticates external keys only.
+    /// ZIP 333's initial restrictions require spending this exact receiver at key index zero.
+    pub(super) fn pq_change_account(
+        &self,
+        commitment: &[u8; 32],
+    ) -> Result<Option<u32>, ParserError> {
+        for input in &self.pq_inputs {
+            if input.index == 0
+                && super::pq::single_key_commitment(&input.public_key)? == *commitment
+            {
+                return Ok(Some(input.account));
+            }
+        }
+        Ok(None)
+    }
+
     /// Parses the PQ inputs of a v7 transaction: a compactSize count, then one input per entry,
     /// each whole within one APDU.
     pub fn parse_pq_inputs(
