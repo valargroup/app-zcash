@@ -469,6 +469,22 @@ u64 w2c_env_host_power(struct w2c_env* env, u64 lo, u64 hi) {
   return image.lo;
 }
 
+u64 w2c_env_host_select16(struct w2c_env* env, u32 table, u32 index) {
+  (void)env;
+  uint64_t entry[2];
+  pg_select16(table, index, entry);
+  high = entry[1];
+  return entry[0];
+}
+
+u64 w2c_env_host_fq2_mul(struct w2c_env* env, u64 a0, u64 a1, u64 b0, u64 b1) {
+  (void)env;
+  uint64_t product[2];
+  fq2_mul((uint64_t[2]){a0, a1}, (uint64_t[2]){b0, b1}, product);
+  high = product[1];
+  return product[0];
+}
+
 u64 w2c_env_host_high(struct w2c_env* env) {
   (void)env;
   return high;

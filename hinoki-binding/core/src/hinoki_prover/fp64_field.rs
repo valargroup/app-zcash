@@ -51,6 +51,7 @@ impl Fq {
 impl Add for Fq {
     type Output = Self;
 
+    #[inline(always)]
     fn add(self, rhs: Self) -> Self {
         let (sum, carry) = self.0.overflowing_add(rhs.0);
         Self(if carry || sum >= MODULUS {
@@ -64,6 +65,7 @@ impl Add for Fq {
 impl Sub for Fq {
     type Output = Self;
 
+    #[inline(always)]
     fn sub(self, rhs: Self) -> Self {
         let (difference, borrow) = self.0.overflowing_sub(rhs.0);
         Self(if borrow {
@@ -100,8 +102,10 @@ impl Fq2 {
         Self(coordinates.map(Fq::from_integer))
     }
 
+    #[inline(always)]
     pub(in crate::hinoki_prover) fn coordinates(self) -> [u128; 2] {
-        self.0.map(|value| u128::from(value.0))
+        let [a, b] = self.0;
+        [u128::from(a.0), u128::from(b.0)]
     }
 
     pub(in crate::hinoki_prover) fn scale(self, by: u128) -> Self {
@@ -110,9 +114,11 @@ impl Fq2 {
     }
 
     /// `self` when `bit` is 1 and zero when it is 0, without a branch on `bit`.
+    #[inline(always)]
     pub(in crate::hinoki_prover) fn masked(self, bit: u64) -> Self {
         let mask = 0u64.wrapping_sub(bit);
-        Self(self.0.map(|coordinate| Fq(coordinate.0 & mask)))
+        let [a, b] = self.0;
+        Self([Fq(a.0 & mask), Fq(b.0 & mask)])
     }
 
     pub(in crate::hinoki_prover) fn double(self) -> Self {
@@ -155,6 +161,7 @@ impl From<Fq> for Fq2 {
 impl Add for Fq2 {
     type Output = Self;
 
+    #[inline(always)]
     fn add(self, rhs: Self) -> Self {
         let [a, b] = self.0;
         let [c, d] = rhs.0;
@@ -165,6 +172,7 @@ impl Add for Fq2 {
 impl Sub for Fq2 {
     type Output = Self;
 
+    #[inline(always)]
     fn sub(self, rhs: Self) -> Self {
         let [a, b] = self.0;
         let [c, d] = rhs.0;
@@ -175,14 +183,12 @@ impl Sub for Fq2 {
 impl Mul for Fq2 {
     type Output = Self;
 
+    #[inline(always)]
     fn mul(self, rhs: Self) -> Self {
-        super::INTEGER_MULS.fetch_add(4, core::sync::atomic::Ordering::Relaxed);
-        let [a, b] = self.0.map(|value| u128::from(value.0));
-        let [c, d] = rhs.0.map(|value| u128::from(value.0));
-        Self([
-            Fq::sum_products::<1>(a * c, b * d),
-            Fq::sum_products::<0>(a * d, b * c),
-        ])
+        let [a, b] = self.0;
+        let [c, d] = rhs.0;
+        let [real, other] = crate::hinoki::fq2_mul([a.0, b.0], [c.0, d.0]);
+        Self([Fq(real), Fq(other)])
     }
 }
 

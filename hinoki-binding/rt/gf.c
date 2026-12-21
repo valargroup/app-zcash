@@ -90,3 +90,40 @@ gf_t gf_power(uint64_t lo, uint64_t hi) {
   }
   return r;
 }
+
+// The 128-bit product of two words. Returns the lower half and writes the upper to `top`.
+static inline uint64_t wide_mul(uint64_t a, uint64_t b, uint64_t* top) {
+  uint32_t a0 = (uint32_t)a, a1 = (uint32_t)(a >> 32);
+  uint32_t b0 = (uint32_t)b, b1 = (uint32_t)(b >> 32);
+  uint64_t low = (uint64_t)a0 * b0;
+  uint64_t x = (uint64_t)a1 * b0 + (low >> 32);
+  uint64_t y = (uint64_t)a0 * b1 + (uint32_t)x;
+  *top = (uint64_t)a1 * b1 + (x >> 32) + (y >> 32);
+  return y << 32 | (uint32_t)low;
+}
+
+// a * b + times * c * d modulo 2^64 - 59, reduced. 2^64 is 59 there.
+static uint64_t fq_sum(uint64_t a, uint64_t b, uint64_t c, uint64_t d, int times) {
+  uint64_t up, d_up, folded_up;
+  uint64_t low = wide_mul(a, b, &up), d_low = wide_mul(c, d, &d_up);
+  uint64_t low_carry = 0, up_carry = 0;
+  for (int i = 0; i < times; i++) {
+    low += d_low;
+    low_carry += low < d_low;
+    up += d_up;
+    up_carry += up < d_up;
+  }
+  uint64_t folded = wide_mul(up, 59, &folded_up);
+  low += folded;
+  low_carry += (low < folded) + folded_up + up_carry * 59;
+  uint64_t last = low_carry * 59;
+  low += last;
+  uint64_t over = (low < last) | (low >= 0 - (uint64_t)59);
+  return low + (59 & (0 - over));
+}
+
+void fq2_mul(const uint64_t a[2], const uint64_t b[2], uint64_t out[2]) {
+  uint64_t real = fq_sum(a[0], b[0], a[1], b[1], 2);
+  out[1] = fq_sum(a[0], b[1], a[1], b[0], 1);
+  out[0] = real;
+}

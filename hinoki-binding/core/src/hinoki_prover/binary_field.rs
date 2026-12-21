@@ -211,9 +211,10 @@ pub(super) struct ProductSum([u128; 3]);
 impl ProductSum {
     #[inline(always)]
     pub(super) fn add(&mut self, left: F128, right: F128) {
-        for (sum, product) in self.0.iter_mut().zip(product_parts(left, right)) {
-            *sum ^= product;
-        }
+        let [low, middle, high] = product_parts(left, right);
+        self.0[0] ^= low;
+        self.0[1] ^= middle;
+        self.0[2] ^= high;
     }
 
     #[inline]

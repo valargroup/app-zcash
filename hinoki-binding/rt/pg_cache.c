@@ -502,6 +502,25 @@ void pg_read_slow(uint32_t addr, void* out, uint32_t n) {
   }
 }
 
+void pg_select16(uint32_t table, uint32_t index, uint64_t out[2]) {
+  uint64_t lo = 0, hi = 0;
+  uint32_t pn = NONE;
+  const uint8_t* page = 0;
+  for (uint32_t i = 0; i < 16; i++, table += 16) {
+    if (table >> PG_BITS != pn) {
+      pn = table >> PG_BITS;
+      page = pg_page_r(pn);
+    }
+    uint64_t entry[2];
+    memcpy(entry, page + (table & (PG_SIZE - 1)), sizeof(entry));
+    uint64_t keep = 0 - (uint64_t)(((i ^ index) - 1u) >> 31);
+    lo |= entry[0] & keep;
+    hi |= entry[1] & keep;
+  }
+  out[0] = lo;
+  out[1] = hi;
+}
+
 void pg_write_slow(uint32_t addr, const void* in, uint32_t n) {
   const uint8_t* from = in;
   while (n > 0) {

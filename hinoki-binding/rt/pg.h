@@ -38,6 +38,10 @@ uint8_t* pg_slow(uint32_t pn, int write);
 void pg_read_slow(uint32_t addr, void* out, uint32_t n);
 void pg_write_slow(uint32_t addr, const void* in, uint32_t n);
 
+// Entry `index` of the 16-byte entries at `table`, which is aligned to 16 bytes and holds 16.
+// Reads every entry, so that neither the pages touched nor the time follows `index`.
+void pg_select16(uint32_t table, uint32_t index, uint64_t out[2]);
+
 // memory.fill, memory.copy and data segment loads.
 void pg_fill(uint32_t dest, uint8_t value, uint32_t n);
 void pg_copy(uint32_t dest, uint32_t src, uint32_t n);

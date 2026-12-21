@@ -876,6 +876,9 @@ impl<'a> Forest<'a> {
 /// which pages it reads.
 #[inline]
 fn select<const N: usize>(table: &[F; N], index: usize) -> F {
+    if N == 16 {
+        return F::from_bits(crate::hinoki::select16(table.as_ptr().cast(), index));
+    }
     let mut value = 0;
     for (i, entry) in table.iter().enumerate() {
         value |= entry.bits() & 0u128.wrapping_sub(u128::from(i == index));

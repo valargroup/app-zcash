@@ -122,7 +122,7 @@ extern "C" {
     fn host_stage(name: *const u8, len: u32);
     /// Takes the finished proof.
     fn host_proof(ptr: *const u8, len: u32);
-    /// A field multiply in GF(2^128), constant time. Like the two imports after it, it returns
+    /// A field multiply in GF(2^128), constant time. Like the four imports after it, it returns
     /// the lower half of its result and keeps the upper half for `host_high`: a result written
     /// to memory would go through the page cache and be read straight back.
     fn host_f128_mul(a_lo: u64, a_hi: u64, b_lo: u64, b_hi: u64) -> u64;
@@ -130,7 +130,11 @@ extern "C" {
     fn host_clmul64(a: u64, b: u64) -> u64;
     /// The field's generator raised to the exponent `lo + 2^64 * hi`, which is public.
     fn host_power(lo: u64, hi: u64) -> u64;
-    /// The upper half of the last result of the three imports above.
+    /// Entry `index` of 16, read without `index` choosing which entries are touched.
+    fn host_select16(table: *const u128, index: u32) -> u64;
+    /// A product in the quadratic extension of the 64-bit field, constant time.
+    fn host_fq2_mul(a0: u64, a1: u64, b0: u64, b1: u64) -> u64;
+    /// The upper half of the last result of the five imports above.
     fn host_high() -> u64;
     /// Tells the page cache that `len` bytes at `ptr` hold nothing anyone will read.
     fn host_discard(ptr: u32, len: u32);
@@ -174,6 +178,21 @@ mod hinoki {
         with_high(unsafe {
             super::host_f128_mul(a as u64, (a >> 64) as u64, b as u64, (b >> 64) as u64)
         })
+    }
+
+    /// Entry `index` of `table`, read without `index` choosing which entries are touched.
+    #[inline(always)]
+    pub(crate) fn select16(table: *const u128, index: usize) -> u128 {
+        // SAFETY: callers pass a table of 16.
+        with_high(unsafe { super::host_select16(table, index as u32) })
+    }
+
+    /// A product in the quadratic extension of the 64-bit field.
+    #[inline(always)]
+    pub(crate) fn fq2_mul(a: [u64; 2], b: [u64; 2]) -> [u64; 2] {
+        // SAFETY: the import takes no pointers.
+        let value = with_high(unsafe { super::host_fq2_mul(a[0], a[1], b[0], b[1]) });
+        [value as u64, (value >> 64) as u64]
     }
 
     /// The generator raised to a public exponent, from a table in the device's flash. The
