@@ -1,0 +1,8 @@
+build/
+target*/
+__pycache__/
+*.o
+*.dSYM/
+# Written by sim/build.sh from the files beside them.
+data/binding_key.bin
+data/binding_steps.bin

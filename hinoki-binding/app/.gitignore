@@ -1,0 +1,9 @@
+build/
+bin/
+debug/
+obj/
+# Written by build.sh.
+src/gen/
+src/rt/
+icons/
+glyphs/

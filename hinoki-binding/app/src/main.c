@@ -1,0 +1,186 @@
+// The app's entry: a home screen, and one command that runs the binding prover.
+
+#include "glyphs.h"
+#include "io.h"
+#include "link.h"
+#include "nbgl_layout.h"
+#include "nbgl_use_case.h"
+#include "os.h"
+#include "os_io_legacy.h"
+#include "session.h"
+
+#ifdef HAVE_SE_TOUCH
+// Leaves the app when its one button is touched.
+static void on_touch(int token, uint8_t index) {
+  UNUSED(token);
+  UNUSED(index);
+  os_sched_exit(-1);
+}
+
+// Draws the home screen: the app's name and a button to leave. The SDK's own home screen takes
+// several kilobytes more flash, which the Flex build does not have.
+static void show_home(void) {
+  nbgl_layoutDescription_t description = {.tapTuneId = NBGL_NO_TUNE, .onActionCallback = on_touch};
+  nbgl_layout_t* layout = nbgl_layoutGet(&description);
+  nbgl_layoutAddText(layout, APPNAME, "Version " APPVERSION);
+  nbgl_layoutButton_t button = {
+      .text = "Quit", .style = BLACK_BACKGROUND, .onBottom = true, .tuneId = TUNE_TAP_CASUAL};
+  nbgl_layoutAddButton(layout, &button);
+  nbgl_layoutDraw(layout);
+  nbgl_refresh();
+}
+#else
+static const char* const info_types[] = {"Version"};
+static const char* const info_contents[] = {APPVERSION};
+static const nbgl_contentInfoList_t info_list = {
+    .nbInfos = 1,
+    .infoTypes = info_types,
+    .infoContents = info_contents,
+};
+
+// Leaves the app.
+static void quit(void) {
+  os_sched_exit(-1);
+}
+
+// Draws the SDK's home screen.
+static void show_home(void) {
+  nbgl_useCaseHomeAndSettings(APPNAME, &C_app_16px, NULL, INIT_HOME_PAGE, NULL, &info_list, NULL,
+                              quit);
+}
+#endif
+
+// The SDK's own version of this starts USB on its first call. This one also adds the link's
+// interface, before any event is read and so before the host can ask what interfaces there are.
+int io_recv_command(void) {
+  static bool started;
+  if (!started) {
+    started = true;
+    for (int i = 0; i < 3; i++) {
+      io_seproxyhal_io_heartbeat();
+    }
+    os_io_start();
+    link_register();
+  }
+  int status = 0;
+  while (status <= 0) {
+    status = io_legacy_apdu_rx(1);
+  }
+  return status;
+}
+
+#ifdef PROBE
+#include "chapoly.h"
+#include "rt/gf.h"
+#include "rt/pg.h"
+#include "rt/pg_cache.h"
+
+#define PROBE_INS 0x20
+#define FLASH_PAGE 512
+// Flash for the probe's writes: PROBE whole flash pages, the last of which is left alone. The
+// emulator refuses a write that ends where the app's flash ends.
+static const uint8_t N_probe[PROBE * FLASH_PAGE];
+#define PROBE_PAGES (PROBE - 1)
+
+// Repeats one of the device's own costs `times` times, for host/probe.py to time. A build with
+// PROBE set has this command, and no other build does.
+static void probe(uint8_t what, uint32_t times) {
+  static const uint32_t key[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+  static uint32_t round;
+  uint32_t nonce[3] = {0, 0, 0};
+  uint8_t tag[16];
+  gf_t x = {0x0123456789abcdefull, 0xfedcba9876543210ull};
+  uint8_t* flash = (uint8_t*)PIC(N_probe);
+  if (what == 10) {
+    pg_init();
+  }
+  for (uint32_t i = 0; i < times; i++, round++) {
+    uint8_t* page = flash + round % PROBE_PAGES * FLASH_PAGE;
+    G_io_apdu_buffer[0] = (uint8_t)round;
+    switch (what) {
+      case 1:  // Seal a page.
+        nonce[0] = round;
+        chapoly_seal(key, nonce, G_io_apdu_buffer, G_io_apdu_buffer, 256, tag);
+        break;
+      case 2:  // 64 field multiplies.
+        for (int j = 0; j < 64; j++) {
+          x = gf_mul(x, x);
+        }
+        break;
+      case 3:  // Write a whole flash page, from the app's own code so that each write differs.
+        nvm_write(page, (uint8_t*)PIC(app_main) + (round & 0xff) * 4, FLASH_PAGE);
+        break;
+      case 4:  // Write the first half of a flash page.
+        nvm_write(page, G_io_apdu_buffer, FLASH_PAGE / 2);
+        break;
+      case 5:  // Write the halves of a flash page in turn.
+        nvm_write(flash + round % (2 * PROBE_PAGES) * (FLASH_PAGE / 2), G_io_apdu_buffer,
+                  FLASH_PAGE / 2);
+        break;
+      case 6:  // Copy a page out of flash.
+        memmove(G_io_apdu_buffer, page, 256);
+        break;
+      case 8:  // A system call that does next to nothing.
+        os_flags();
+        break;
+      case 10:  // 256 word loads from two pages of the prover's memory that are in the cache.
+        for (uint32_t j = 0; j < 256; j++) {
+          x.lo += pg_load32(0x8000 + (j * 4 & 0x1fc));
+        }
+        break;
+      case 11:  // 64 field multiplies of zero, to set against the 64 of case 2.
+        x.lo = x.hi = 0;
+        for (int j = 0; j < 64; j++) {
+          x = gf_mul(x, x);
+        }
+        break;
+      case 12:  // 256 multiplies of two words into two.
+        for (uint32_t j = 0; j < 256; j++) {
+          x.lo += (uint64_t)((uint32_t)x.lo | 1) * (uint32_t)(x.hi + j);
+        }
+        break;
+      case 13:  // The same loop with the product cut to one word.
+        for (uint32_t j = 0; j < 256; j++) {
+          x.lo += (uint32_t)(((uint32_t)x.lo | 1) * (uint32_t)(x.hi + j));
+        }
+        break;
+    }
+  }
+  G_io_apdu_buffer[0] = (uint8_t)x.lo;
+}
+#endif
+
+// The SDK's entry for an app: serves commands until the user quits.
+void app_main(void) {
+  show_home();
+  session_wipe();
+  for (;;) {
+    int length = io_recv_command();
+    if (length < 4 || G_io_apdu_buffer[0] != SESSION_CLA) {
+      io_send_sw(0x6e00);
+      continue;
+    }
+#ifdef PROBE
+    if (G_io_apdu_buffer[1] == PROBE_INS) {
+      probe(G_io_apdu_buffer[2], G_io_apdu_buffer[3]);
+      io_send_sw(0x9000);
+      continue;
+    }
+#endif
+    if (G_io_apdu_buffer[1] != SESSION_INS_START) {
+      io_send_sw(0x6d00);
+      continue;
+    }
+    BEGIN_TRY {
+      TRY {
+        session_run();
+      }
+      CATCH_OTHER(e) {
+        session_failed(e);
+      }
+      FINALLY {
+      }
+    }
+    END_TRY;
+  }
+}

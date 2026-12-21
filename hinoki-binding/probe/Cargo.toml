@@ -1,0 +1,20 @@
+[package]
+name = "hinoki-probe"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+blake3 = { version = "1.8", default-features = false }
+pasta_curves = { version = "0.6", default-features = false, features = ["alloc", "bits", "serde"] }
+ff = { version = "0.14", default-features = false, features = ["alloc"] }
+ruzstd = { version = "0.8", default-features = false }
+hashbrown = { version = "0.15", default-features = false, features = ["default-hasher"] }
+serde = { version = "1", default-features = false, features = ["alloc", "derive", "rc"] }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+
+[profile.release]
+debug = 1
+opt-level = 3
+
+[workspace]

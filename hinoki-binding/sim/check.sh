@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Rebuilds both simulators, checks the proof, and prints the leak table and traffic totals.
+# BITS, SLOTS and CTR set the page bits, data slots and counter slots. The app's are the default.
+cd "$(dirname "$0")/.."
+(sim/trace.sh 2>&1 | tail -20) &
+bits=${BITS:-8} slots=${SLOTS:-99} counters=${CTR:-10}
+REBUILD=1 sim/build.sh "$bits" "$slots" "$counters" 32 > build/build-normal.log 2>&1 || tail -20 build/build-normal.log
+"build/sim-$bits-$slots-$counters-32" data | grep -E "^result|^accesses|^round trips|^public|^host time"
+# The host's weights for the ring switch, spoiled three ways: each must stop the prover.
+for which in slots derived second; do
+    SIM_BAD_WEIGHT=$which "build/sim-$bits-$slots-$counters-32" data 2>&1 | grep -q "^trap" \
+        && echo "spoiled weights ($which): stopped" || echo "spoiled weights ($which): NOT STOPPED"
+done
+wait
+grep -E "^\s{0,2}\S.* in +[0-9]+ out" build/fixed/trace-data.txt | awk '{n=""; for(i=1;i<=NF;i++){ if($(i+1)=="in"){v=$i; break} n=n" "$i }; printf "%s=%d  ", n, v} END {print ""}'

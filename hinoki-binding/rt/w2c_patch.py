@@ -1,0 +1,33 @@
+#!/usr/bin/env python3
+"""Route the generated C's memory accesses through the pager.
+
+    w2c_patch.py <prover.c from wasm2c> <patched output>
+
+wasm2c writes its load, store and bulk memory helpers into the generated file itself, so they
+can't be swapped with a compiler flag. This inserts `#include "pg_override.h"` after the
+originals are defined and before they are first used, and renames the three static bulk helpers
+that the override replaces with macros.
+"""
+import re
+import sys
+
+source = open(sys.argv[1]).read()
+
+first_use = "DEFINE_LOAD(i32_load, u32, u32, u32, FORCE_READ_INT)"
+assert source.count(first_use) == 1, "wasm2c's layout changed: first load definition"
+source = source.replace(first_use, '#include "pg_override.h"\n' + first_use)
+
+for name in ("memory_fill", "memory_copy"):
+    definition = f"static inline void {name}("
+    assert source.count(definition) == 1, f"wasm2c's layout changed: {name}"
+    source = source.replace(definition, f"static inline void w2c_unused_{name}(")
+
+# memory_init is unused by this module, and its body would expand the LOAD_DATA override with a
+# struct argument. Drop it.
+source, dropped = re.subn(
+    r"static inline void memory_init\(.*?\n}\n", "", source, count=1, flags=re.S
+)
+assert dropped == 1, "wasm2c's layout changed: memory_init"
+assert "memory_init(" not in source, "the module uses memory.init"
+
+open(sys.argv[2], "w").write(source)
