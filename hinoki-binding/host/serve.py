@@ -139,8 +139,8 @@ class Hid(Commands):
 
 
 class WebUsb(Hid):
-    """A Ledger on USB, over the SDK's WebUSB interface: the reports HID carries, on two bulk
-    endpoints, through libusb."""
+    """A Ledger on USB, over the SDK's WebUSB interface: the reports HID carries, on two
+    endpoints of their own, through libusb."""
 
     def __init__(self):
         import usb1

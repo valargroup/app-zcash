@@ -19,9 +19,7 @@
 //
 // Numbers are little-endian. A failed run answers with status 0x6f00 plus the reason.
 //
-// The commands come over HID or the SDK's WebUSB interface, whichever the host uses. WebUSB
-// carries the same 64-byte reports on two bulk endpoints, which do not wait for HID's
-// once-a-millisecond poll.
+// The commands come over HID or the SDK's WebUSB interface, whichever the host uses.
 
 #ifndef SESSION_H
 #define SESSION_H
