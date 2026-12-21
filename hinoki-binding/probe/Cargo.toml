@@ -10,7 +10,7 @@ publish = false
 # verifier a phone runs, all on the prover orchard depends on.
 orchard = { git = "https://github.com/valargroup/orchard.git", rev = "dbaed5873d36b00409696a6ed006b113e3c06532", features = ["hinoki-device-export"] }
 # The prover the core is built from, only to write the schedule as a paged device reads it.
-halo2_paged = { package = "halo2_proofs", git = "https://github.com/valargroup/halo2.git", rev = "7e0a3cbb8706ce890053967afd5dd2e862ceb40e", features = ["device-key", "device-prover"] }
+halo2_paged = { package = "halo2_proofs", git = "https://github.com/valargroup/halo2.git", rev = "e92847e39a1f19df61e665e88603396b3c3530cc", features = ["device-key", "device-prover"] }
 postcard = { version = "1.1", features = ["alloc"] }
 
 [profile.release]

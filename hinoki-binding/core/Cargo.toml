@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 # The prover. rt/prover_wasm.sh builds it with `--cfg hinoki_paged`.
-halo2_proofs = { git = "https://github.com/valargroup/halo2.git", rev = "7e0a3cbb8706ce890053967afd5dd2e862ceb40e", default-features = false, features = ["device-prover"] }
+halo2_proofs = { git = "https://github.com/valargroup/halo2.git", rev = "e92847e39a1f19df61e665e88603396b3c3530cc", default-features = false, features = ["device-prover"] }
 pasta_curves = { version = "0.6", default-features = false, features = ["alloc", "serde"] }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 dlmalloc = { version = "0.2", default-features = false, features = ["global"] }

@@ -113,13 +113,13 @@ Measured on 21 December, on a Mac. Each row has the copy on its statement and th
 | | The copy | The dependency |
 |---|---|---|
 | Lines of the prover in this repository | 22,064 in 44 files | none |
-| Prover's WebAssembly code at `z` | 294,663 bytes | 294,843 |
+| Prover's WebAssembly code at `z` | 294,663 bytes | 295,038 |
 | Flex app's flash, 81 data pages | 401,507 bytes | 403,043 |
-| Requests, Flex app in the emulator at 192, 192 | 314,586 | 316,322 |
-| Round trips, simulator at `z`, 99 data pages | 255,156 | 261,672 |
-| Paged accesses, the same run | 921 million | 913 million |
+| Requests, Flex app in the emulator at 192, 192 | 314,586 | 315,451 |
+| Round trips, simulator at `z`, 99 data pages | 255,156 | 261,628 |
+| Paged accesses, the same run | 921 million | 915 million |
 | Step stream | 325 KB | 422 KB |
-| Proof | 59,446 bytes, the Keystone run's | 59,446 to 59,894 bytes in three runs, by the device's random bytes, each verified |
+| Proof | 59,446 bytes, the Keystone run's | 59,542 bytes in the simulator and 59,606 in the emulator, by the device's random bytes, each verified |
 | Leak table at `z` | clean | clean |
 | Spoiled weights | stopped, three ways | stopped, three ways |
 
@@ -427,7 +427,7 @@ The check only holds while the host does not know the point. The device draws it
 
 ## Changes to the prover
 
-These were made in the copy and are now on the prover's own branch for a paged device, in the halo2 fork. What only suits such a device is behind `--cfg hinoki_paged`: the step stream, the host's weights, the powers from flash, the stored tree levels and the split weight tables. The rest, mostly the sums under a mask, is in every build of the prover, and what it costs a phone or a Keystone has not been measured. See Limits.
+These were made in the copy and are now on the prover's own branch for a paged device, in the halo2 fork. All of them are behind `--cfg hinoki_paged`. A build without the flag compiles the prover's code as it was, and on a Mac both of its provers time as they did before the branch. See Limits.
 
 None of these changes the proof. Most do two things at once: the prover was tuned for large CPU caches, with lookup tables indexed by witness bits and branches on them, which both leak and page badly.
 
@@ -555,7 +555,7 @@ A second review with the same two models went on 20 December, while the timed ru
 
 - **Six finished device runs, on one Flex, all of the copy.** The build with the prover as a dependency has run in the simulator and the emulator only. The sixth, on 20 December, had the store in the app's flash, read in place, the shorter word loads and stores, the prover built at `s` and the product in assembly. `FAST=1` has run only in the emulator. The two choices made free of branches in the BitZ bridge (see Page requests and secrets) are later and have run only in the simulator. No Nano S Plus has run any of it.
 - **The witness comes from a file**, for a made-up spending key. The device does not work it out from a key. A Keystone's firmware does, with orchard's `key-switch-device` feature. That synthesis measured 228 KB of WebAssembly code at `z`, and the Flex app has 6.5 KB of the SDK's 400 KB to spare.
-- **The prover's branch is not merged.** `core/Cargo.toml` names a commit on a branch of the halo2 fork. Most of its changes apply to every build of the prover, and five of them replace a loop that ran on several cores with one that does not. Their cost on a phone and on a Keystone has not been measured, and a paged build cannot run the prover's own tests, which need `std`. Only this prototype's simulator and emulator runs cover it.
+- **The prover's branch is not merged.** `core/Cargo.toml` names a commit on a branch of the halo2 fork. Its changes are all behind `--cfg hinoki_paged`, and a build without the flag compiles the prover as it was. But a paged build cannot run the prover's own tests, which need `std`. Only this prototype's simulator and emulator runs cover the paged code.
 - **The public files are not authenticated.** The key, step stream and witness are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.
 - **The page seal is this prototype's own ChaCha20-Poly1305** and needs review. The version written for speed matches OpenSSL on 302 pages and the version it replaced on 20,000. It has none of the protection against power analysis that the hardware AES has. Nor does the prover's own arithmetic on the witness.
 - **Nano S Plus and Flex builds only.** The Flex build has 20 KB of data pages. It took 314,598 requests in the emulator and the same on the device. In the BEEP stage it takes 29,000 requests where the Nano S Plus build takes 16,000. In the simulator that stage's page reads stay high up to 84 data pages and halve at 96, so what a coset's encoding keeps in use seems to lie between the two. Stax has the same RAM and should build the same way, but was not built. The Nano X has 28 KB of RAM and is out of scope.
