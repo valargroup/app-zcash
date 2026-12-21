@@ -1,6 +1,7 @@
 [package]
 name = "hinoki-core"
-version = "0.1.0"
+# No version: the Zcash app's changelog check takes a version line in any Cargo.toml for the
+# app's own.
 edition = "2021"
 publish = false
 
