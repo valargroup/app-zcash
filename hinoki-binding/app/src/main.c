@@ -2,11 +2,12 @@
 
 #include "glyphs.h"
 #include "io.h"
-#include "link.h"
 #include "nbgl_layout.h"
 #include "nbgl_use_case.h"
 #include "os.h"
+#include "os_io.h"
 #include "os_io_legacy.h"
+#include "os_io_seph_cmd.h"
 #include "session.h"
 
 #ifdef HAVE_SE_TOUCH
@@ -50,8 +51,14 @@ static void show_home(void) {
 }
 #endif
 
-// The SDK's own version of this starts USB on its first call. This one also adds the link's
-// interface, before any event is read and so before the host can ask what interfaces there are.
+// The SDK's one-event cache (io/src/os_io.c), which no header declares.
+extern unsigned char G_io_seph_buffer[OS_IO_SEPH_BUFFER_SIZE + 1];
+extern size_t G_io_seph_buffer_size;
+
+// Waits for a command as the SDK's own version does, with one system call fewer for each USB
+// packet. The SDK's receive asks for an event, is refused because the app has not ended its turn
+// with the USB chip, ends the turn and asks again. Ending the turn first saves the refused call.
+// An event the SDK has put aside meanwhile is taken first, and its turn is still open.
 int io_recv_command(void) {
   static bool started;
   if (!started) {
@@ -60,10 +67,19 @@ int io_recv_command(void) {
       io_seproxyhal_io_heartbeat();
     }
     os_io_start();
-    link_register();
   }
   int status = 0;
   while (status <= 0) {
+    if (G_io_seph_buffer_size == 0) {
+      os_io_seph_cmd_general_status();
+    }
+    if (G_io_seph_buffer_size == 0) {
+      int length =
+          os_io_seph_se_rx_event(G_io_seph_buffer, sizeof(G_io_seph_buffer), NULL, true, 0);
+      if (length > 0) {
+        G_io_seph_buffer_size = (size_t)length;
+      }
+    }
     status = io_legacy_apdu_rx(1);
   }
   return status;

@@ -19,11 +19,9 @@
 //
 // Numbers are little-endian. A failed run answers with status 0x6f00 plus the reason.
 //
-// A START whose P1 is not zero moves the run to the app's second USB interface (link.h): P1 and
-// P2 are the sizes for link_sizes. HID answers that START with an empty success, and from then
-// on each request is a message on the link and each answer a message back, with no command
-// around it. An answer of nothing is not sent. A failed run then sends its status as a message
-// with LINK_FAILED set in its length.
+// The commands come over HID or the SDK's WebUSB interface, whichever the host uses. WebUSB
+// carries the same 64-byte reports on two bulk endpoints, which do not wait for HID's
+// once-a-millisecond poll.
 
 #ifndef SESSION_H
 #define SESSION_H
@@ -47,8 +45,7 @@ enum {
 // Runs the prover to its end, answering the START command and every command after it.
 void session_run(void);
 
-// Tells the host that the run stopped with `status`, on whichever of HID and the link the run
-// was using.
+// Tells the host that the run stopped with `status`.
 void session_failed(uint16_t status);
 
 // Clears the store (PG_STORE_SLOTS), whose pages are the prover's memory as it is, not sealed.

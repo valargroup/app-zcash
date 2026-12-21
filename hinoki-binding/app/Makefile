@@ -27,7 +27,6 @@ VARIANT_VALUES = hinoki_binding
 
 ENABLE_NBGL_FOR_NANO_DEVICES = 1
 DISABLE_STANDARD_U2F    = 1
-DISABLE_STANDARD_WEBUSB = 1
 # The screens only format strings and small numbers. Leaving out the long formats saves flash,
 # which the Flex build has under a kilobyte of.
 DISABLE_STANDARD_SNPRINTF = 1

@@ -5,7 +5,6 @@
 #include "cx.h"
 #include "gf.h"
 #include "io.h"
-#include "link.h"
 #include "os.h"
 #include "os_io_legacy.h"
 #include "pg_cache.h"
@@ -15,9 +14,8 @@
 
 #define TAG_SIZE 16
 #define SEALED_SIZE (PG_SIZE + TAG_SIZE)
-// Reasons past the page cache's own: the host answered out of turn, or the device locked.
+// A reason past the page cache's own: the host answered out of turn.
 #define FATAL_HOST 5
-#define FATAL_LOCKED 6
 
 static w2c_prover instance;
 // The run's key for sealing pages (see seal.h).
@@ -25,13 +23,7 @@ static uint32_t page_key[16];
 // The request being built, and the bytes of the host's last answer that are still in use. Each
 // is at most a header and a sealed page.
 #define PAGE_HEADER 9
-// The two bytes before the request are its length, for when it goes over the link, and before
-// those is the room the link asks for.
-static uint8_t request_room[LINK_ROOM + 2 + PAGE_HEADER + SEALED_SIZE];
-#define message (request_room + LINK_ROOM)
-#define request (message + 2)
-// Whether this run's traffic goes over the link (see link.h) and not HID.
-static bool on_link;
+static uint8_t request[PAGE_HEADER + SEALED_SIZE];
 _Static_assert(PG_MAX_PAGES <= 1 << 24, "a page number is sent in three bytes");
 static uint8_t held[SEALED_SIZE];
 
@@ -52,46 +44,16 @@ static const uint8_t* answer;
 #define LOCK_DELAY_MS 120000
 static uint32_t asks;
 
-// Sends `length` bytes of `message` over the link and reads events until they are out and,
-// when `reply` is set, the host's answer is in. Returns the answer's length, 0 without `reply`,
-// and leaves `answer` at its bytes. A command on HID meanwhile ends the run.
-static uint32_t ask_link(uint32_t length, bool reply) {
-  link_send(message, (uint16_t)length, G_io_apdu_buffer, sizeof(G_io_apdu_buffer));
-  while (!link_sent() || (reply && !link_received())) {
-    if (link_event() > 0) {
-      on_link = false;
-      pg_fatal(FATAL_HOST);
-    }
-  }
-  if (!reply) {
-    return 0;
-  }
-  answer = G_io_apdu_buffer + 2;
-  return G_io_apdu_buffer[0] | G_io_apdu_buffer[1] << 8;
-}
-
-// Sends `length` bytes of `request` and waits for the host's answer. `reply` is whether the
-// answer has any bytes: on the link the host sends no empty answers, which saves a packet and a
-// wait for each. On HID every request is answered, by a CONTINUE command in the short form or,
-// for more than 255 bytes, the extended one. Returns the answer's length and leaves `answer` at
-// its bytes.
-static uint32_t ask(uint32_t length, bool reply) {
+// Sends `length` bytes of `request` and waits for the host's answer, a CONTINUE command in the
+// short form or, for more than 255 bytes, the extended one. Returns the answer's length and
+// leaves `answer` at its bytes.
+static uint32_t ask(uint32_t length) {
   // A run outlasts any auto-lock, and a locked device refuses the host's answers.
   if (++asks % LOCK_DELAY_EVERY == 0) {
     G_ux_params.ux_id = BOLOS_UX_DELAY_LOCK;
     G_ux_params.u.lock_delay.delay_ms = LOCK_DELAY_MS;
     G_ux_params.len = sizeof(G_ux_params.u.lock_delay);
     os_ux(&G_ux_params);
-  }
-  if (on_link) {
-    // The operating system turns HID commands away while the device is locked. The link's
-    // messages do not pass that check, so the app makes it.
-    if (os_global_pin_is_validated() != BOLOS_TRUE) {
-      pg_fatal(FATAL_LOCKED);
-    }
-    message[0] = (uint8_t)length;
-    message[1] = (uint8_t)(length >> 8);
-    return ask_link(2 + length, reply);
   }
   io_send_response_pointer(request, length, 0x9000);
   int received = io_recv_command();
@@ -115,7 +77,7 @@ _Static_assert(PG_SIZE % 16 == 0, "a page is a whole number of the seal's blocks
 
 // Writes the nonce a page is sealed under: its kind, number and version, so that the host's copy
 // of any other page, or an older copy of this one, fails to open. The seal is ChaCha20 and
-// HMAC-SHA256 (seal.h): the hardware AES costs a call into the operating system for every
+// keyed BLAKE3 (seal.h): the hardware AES costs a call into the operating system for every
 // block, which on a device came to 8 ms a page.
 static void page_nonce(const pgt_page_t* page, uint32_t nonce[3]) {
   nonce[0] = page->kind;
@@ -174,7 +136,7 @@ void pgt_exchange(const pgt_page_t* out, const pgt_page_t* in) {
     length += SEALED_SIZE;
   }
   pg_sealed();
-  uint32_t got = ask(length, in->kind != PGT_NONE);
+  uint32_t got = ask(length);
   if (in->kind != PGT_NONE) {
     page_nonce(in, nonce);
     if (got != SEALED_SIZE ||
@@ -246,7 +208,7 @@ u32 w2c_env_host_size(struct w2c_env* env, u32 file) {
   (void)env;
   request[0] = REQUEST_SIZE;
   request[1] = (uint8_t)file;
-  if (ask(2, true) != 4) {
+  if (ask(2) != 4) {
     pg_fatal(FATAL_HOST);
   }
   u32 size;
@@ -263,7 +225,7 @@ void w2c_env_host_read(struct w2c_env* env, u32 file, u32 offset, u32 ptr, u32 l
     memcpy(request + 2, &offset, 4);
     request[6] = (uint8_t)part;
     request[7] = (uint8_t)(part >> 8);
-    if (ask(8, true) != part) {
+    if (ask(8) != part) {
       pg_fatal(FATAL_HOST);
     }
     // Writing to the prover's memory can swap a page, which reuses the command buffer.
@@ -283,7 +245,7 @@ void w2c_env_host_stage(struct w2c_env* env, u32 name, u32 len) {
   pg_read_slow(name, held, len);
   request[0] = REQUEST_STAGE;
   memcpy(request + 1, held, len);
-  ask(1 + len, false);
+  ask(1 + len);
 }
 
 void w2c_env_host_proof(struct w2c_env* env, u32 ptr, u32 len) {
@@ -293,7 +255,7 @@ void w2c_env_host_proof(struct w2c_env* env, u32 ptr, u32 len) {
     pg_read_slow(ptr, held, part);
     request[0] = REQUEST_PROOF;
     memcpy(request + 1, held, part);
-    ask(1 + part, false);
+    ask(1 + part);
     ptr += part;
     len -= part;
   }
@@ -307,7 +269,7 @@ void w2c_env_host_weights(struct w2c_env* env, u32 ptr, u32 len) {
     request[0] = REQUEST_WEIGHTS;
     request[1] = len > part;
     memcpy(request + 2, held, part);
-    ask(2 + part, false);
+    ask(2 + part);
     ptr += part;
     len -= part;
   }
@@ -370,13 +332,6 @@ static uint32_t stack_used(void) {
 }
 
 void session_run(void) {
-  // A START with sizes for the link moves the run to it. HID has the answer to this command
-  // first, so the host knows where to listen.
-  on_link = G_io_apdu_buffer[2] != 0;
-  if (on_link) {
-    link_sizes(G_io_apdu_buffer[2], G_io_apdu_buffer[3]);
-    io_send_sw(0x9000);
-  }
   cx_trng_get_random_data((uint8_t*)page_key, sizeof(page_key));
   stack_paint();
   pg_init();
@@ -399,24 +354,10 @@ void session_run(void) {
   request[0] = REQUEST_DONE;
   memcpy(request + 1, report, sizeof(report));
   explicit_bzero(page_key, sizeof(page_key));
-  if (on_link) {
-    message[0] = 1 + sizeof(report);
-    message[1] = 0;
-    ask_link(3 + sizeof(report), false);
-  } else {
-    io_send_response_pointer(request, 1 + sizeof(report), 0x9000);
-  }
+  io_send_response_pointer(request, 1 + sizeof(report), 0x9000);
 }
 
 void session_failed(uint16_t status) {
   session_wipe();
-  if (on_link) {
-    message[0] = 2;
-    message[1] = LINK_FAILED >> 8;
-    message[2] = (uint8_t)(status >> 8);
-    message[3] = (uint8_t)status;
-    ask_link(4, false);
-  } else {
-    io_send_sw(status);
-  }
+  io_send_sw(status);
 }

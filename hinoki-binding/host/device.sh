@@ -6,8 +6,7 @@
 #
 # Needs venv/ with hidapi and ledgerblue, and build/gf_powers.h from sim/build.sh. The load
 # script removes an earlier copy of the app first. Set LOAD=0 to run the copy already installed,
-# LINK to the two sizes for the app's second USB interface (app/src/link.h, needs libusb1 in
-# venv/) to run over it, EARLY=1 to have swaps answered as they arrive (serve.py --early),
+# WEBUSB=1 to run over the SDK's WebUSB interface and not HID (needs libusb1 in venv/),
 # STOP_AFTER to a number of seconds to time that much and stop, and PROBE=1 to time the device's
 # own costs first (host/probe.py, for a build with PROBE set).
 set -uo pipefail
@@ -36,8 +35,8 @@ wait_for() {
         wait_for "Hinoki binding" || exit 1
     fi
     echo "[$(date +%H:%M:%S)] running the prover"
-    caffeinate -i $py host/serve.py data --hid --proof "build/proof-$run.bin" --expect build/proof-sim.bin \
-        ${LINK:+--link "$LINK"} ${EARLY:+--early} ${STOP_AFTER:+--stop-after "$STOP_AFTER"}
+    caffeinate -i $py host/serve.py data $([ "${WEBUSB:-0}" = 1 ] && echo --webusb || echo --hid) --proof "build/proof-$run.bin" --expect build/proof-sim.bin \
+        ${STOP_AFTER:+--stop-after "$STOP_AFTER"}
     status=$?
     echo "[$(date +%H:%M:%S)] finished with status $status"
 } 2>&1 | tee "build/device-$run.log"
