@@ -2,7 +2,7 @@
 
 A Ledger Nano S Plus has 40 KB of RAM. The low-memory Hinoki prover needs several megabytes. This prototype runs the prover on the Ledger anyway by keeping 25 KB of the prover's memory in RAM and parking the rest on the host, one encrypted 256-byte page at a time.
 
-It produces the same 59,446-byte proof as the Keystone run, byte for byte, in Ledger's emulator (Speculos), as a Nano S Plus app and as a Flex app. A real Flex has produced it too: in 4 hours 58 minutes with the first device build, in 92 minutes 30 seconds on 20 December with the build that halves the requests and moves them over a second USB interface, in 86 minutes 15 seconds later that day with a faster seal and less paged arithmetic, and in 61 minutes 48 seconds that evening with 256 KB of the app's own flash as a store for pages. Changes made since that run have only run in the emulator. It is not safe to ship. See Limits.
+It produces the same 59,446-byte proof as the Keystone run, byte for byte, in Ledger's emulator (Speculos), as a Nano S Plus app and as a Flex app. A real Flex has produced it too: in 4 hours 58 minutes with the first device build, in 92 minutes 30 seconds on 20 December with the build that halves the requests and moves them over a second USB interface, in 86 minutes 15 seconds later that day with a faster seal and less paged arithmetic, in 61 minutes 48 seconds that evening with 256 KB of the app's own flash as a store for pages, and in 56 minutes 22 seconds in the run after it with the prover's Rust built a step further for speed. The one change made since that run has only run in the emulator. It is not safe to ship. See Limits.
 
 ## How it works
 
@@ -115,13 +115,13 @@ Measured with the Nano S Plus build in Speculos, unless marked otherwise.
 | Bytes moved | 69 MB to the device, 41 MB from it |
 | USB reports | 2,131,814 64-byte HID reports (computed from the message sizes) |
 | Prover memory | 8.9 MB at its peak, held by the host as 31,505 sealed pages |
-| Time on a device | Not measured for the Nano S Plus. On a Flex, 86 minutes 15 seconds for the build that fits the SDK's 400 KB, and 61 minutes 48 seconds for one with a store in flash |
+| Time on a device | Not measured for the Nano S Plus. On a Flex, 86 minutes 15 seconds for the build that fits the SDK's 400 KB, and 56 minutes 22 seconds for one with a store in flash and the prover built at `s` |
 
 No Nano S Plus has been timed. The Flex build has the smaller cache and takes 314,598 requests. See On a Ledger Flex. At the end of an emulator run `host/serve.py` prints an estimate from the rates of the first device run over HID, which the second USB interface has since beaten.
 
 ### On a Ledger Flex
 
-Four full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte:
+Five full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte:
 
 | Run | Build | Requests | Time |
 |---|---|---|---|
@@ -129,29 +129,30 @@ Four full runs, all on one Flex (OS 1.7.2), each ending with the proof the devic
 | 20 December, 14:03 | `build/flex-next`: the seal in the app, the second USB interface, half the requests | 312,232 | 92 minutes 30 seconds |
 | 20 December, 15:51 | `build/flex-probe`: a faster seal, products returned in registers, `-O2` for three files, no empty answers | 314,598 | 86 minutes 15 seconds |
 | 20 December, 18:08 | `build/flex-store1024`: a 256 KB store in the app's flash, one system call fewer for each packet in | 199,568 | 61 minutes 48 seconds |
+| 20 December, 19:12 | `build/flex-s-store1024`: the prover's Rust at `s`, the store read in place, shorter word loads and stores | 196,159 | 56 minutes 22 seconds |
 
-The split of the last three, as `host/serve.py` timed them:
+The split of the last four, as `host/serve.py` timed them:
 
-| | Fourth run | Third run | Second run |
-|---|---|---|---|
-| Packets into the device | 19.3 minutes, 1.50 ms a packet | 37.1 minutes, 1.67 ms | 37.2 minutes, 1.62 ms |
-| Waiting for the device's next request | 39.1 minutes, 11.74 ms a request | 42.6 minutes, 8.12 ms | 48.6 minutes, 9.34 ms |
-| Packets out of it | 3.3 minutes, 0.66 ms a packet | 6.4 minutes, 0.64 ms | 6.5 minutes, 0.65 ms |
+| | Fifth run | Fourth run | Third run | Second run |
+|---|---|---|---|---|
+| Packets into the device | 18.9 minutes, 1.50 ms a packet | 19.3 minutes, 1.50 ms a packet | 37.1 minutes, 1.67 ms | 37.2 minutes, 1.62 ms |
+| Waiting for the device's next request | 34.1 minutes, 10.43 ms a request | 39.1 minutes, 11.74 ms a request | 42.6 minutes, 8.12 ms | 48.6 minutes, 9.34 ms |
+| Packets out of it | 3.3 minutes, 0.66 ms a packet | 3.3 minutes, 0.66 ms a packet | 6.4 minutes, 0.64 ms | 6.5 minutes, 0.65 ms |
 
-The third run's six minutes all came off the wait, which is where its four changes went. A packet in cost more on average only because the two-byte answers, the cheapest packets, were gone. The fourth run's 24.5 minutes came mostly off the packets: the store kept 115,000 requests from being made. Its wait holds the flash writes, 124,079 of them, and still fell. No run locked the device. The stack went 5,408 bytes deep in the third run and 5,520 in the fourth.
+The third run's six minutes all came off the wait, which is where its four changes went. A packet in cost more on average only because the two-byte answers, the cheapest packets, were gone. The fourth run's 24.5 minutes came mostly off the packets: the store kept 115,000 requests from being made. Its wait holds the flash writes, 124,079 of them, and still fell. The fifth run's 5 minutes 26 seconds came off the wait, which is where its three changes went: the device's own work between requests. It wrote flash 111,792 times. No run locked the device. The stack went 5,408 bytes deep in the third run, 5,520 in the fourth and 5,704 in the fifth.
 
-| Stage | Fourth run: requests | Minutes | Of them waiting | Third run: requests | Minutes | Of them waiting |
+| Stage | Fifth run: requests | Minutes | Of them waiting | Fourth run: requests | Minutes | Of them waiting |
 |---|---|---|---|---|---|---|
-| Key decode, witness, Pallas reductions | 23,581 | 5.6 | 3.3 | 30,225 | 6.7 | 3.2 |
-| Commit | 18,248 | 4.8 | 2.8 | 35,147 | 8.0 | 3.1 |
-| Bit sumcheck | 16,635 | 5.1 | 3.2 | 27,105 | 7.2 | 3.5 |
-| Opening: BitZ reduction | 71,949 | 26.3 | 18.0 | 112,847 | 35.6 | 19.4 |
-| Opening: masked binary claim | 13,378 | 3.3 | 1.7 | 19,608 | 4.5 | 1.8 |
-| Opening: ring switch | 49,420 | 13.3 | 7.3 | 57,811 | 15.6 | 7.6 |
-| Opening: BEEP proof | 4,688 | 3.1 | 2.6 | 29,395 | 8.1 | 3.8 |
-| fp64 opening, encoding | 548 | 0.1 | 0.1 | 864 | 0.2 | 0.1 |
+| Key decode, witness, Pallas reductions | 23,309 | 5.2 | 2.8 | 23,581 | 5.6 | 3.3 |
+| Commit | 21,684 | 4.5 | 2.5 | 18,248 | 4.8 | 2.8 |
+| Bit sumcheck | 15,558 | 4.2 | 2.3 | 16,635 | 5.1 | 3.2 |
+| Opening: BitZ reduction | 69,083 | 24.2 | 16.3 | 71,949 | 26.3 | 18.0 |
+| Opening: masked binary claim | 12,782 | 3.0 | 1.5 | 13,378 | 3.3 | 1.7 |
+| Opening: ring switch | 48,871 | 12.8 | 6.7 | 49,420 | 13.3 | 7.3 |
+| Opening: BEEP proof | 3,288 | 2.1 | 1.7 | 4,688 | 3.1 | 2.6 |
+| fp64 opening, encoding | 522 | 0.1 | 0.1 | 548 | 0.1 | 0.1 |
 
-One hour is 1 minute 48 seconds away. The wait is now 63 percent of a run, and most of it is the prover's own work, which no change to paging or USB reaches. See The prover built for size or for speed for what is built for that.
+The fifth run is 3 minutes 38 seconds inside one hour. The wait is three fifths of it, and most of that is the prover's own work, which no change to paging or USB reaches. See The prover built for size or for speed.
 
 The second run in more detail. On 20 December the Flex ran the build in `build/flex-next` over the second USB interface, with 64-byte receives and 192-byte sends, and found the proof it expected, byte for byte. The run took 92 minutes 30 seconds for 312,232 requests. The device did not lock, and its stack went 5,348 bytes deep.
 
@@ -469,7 +470,7 @@ In the simulator, each with Binaryen's size pass after it, and the same proof an
 | 3, dependencies at `z` | 574,826 | 513 million | 2.6 s | |
 | 3 | 582,861 | 443 million | 2.0 s | 819,299 |
 
-The CPU time is a Mac's and only ranks them. At the Flex's 0.59 µs a paged load (measured), the accesses alone come to 9.0 minutes of a run at `z`, 6.6 at `s` and 4.4 at 3 (worked out). `CORE_OPT=s app/build.sh ...` builds the prover's own code at `s` and its dependencies at 3, which costs 70 KB of flash. With a 256 KB store and the `PROBE` command that is 746,595 bytes, which this Flex has room for. Level 3 does not fit beside a store on it. No device has timed either yet.
+The CPU time is a Mac's and only ranks them. At the Flex's 0.59 µs a paged load (measured), the accesses alone come to 9.0 minutes of a run at `z`, 6.6 at `s` and 4.4 at 3 (worked out). `CORE_OPT=s app/build.sh ...` builds the prover's own code at `s` and its dependencies at 3, which costs 70 KB of flash. With a 256 KB store and the `PROBE` command that is 746,595 bytes, which this Flex has room for. Level 3 does not fit beside a store on it. The fifth device run had the `s` build and took 5 minutes 26 seconds less than the fourth. The store read in place and the shorter word loads were in the same build, so what the level alone gave is not measured.
 
 
 ## Ideas tried and dropped
@@ -486,6 +487,7 @@ The CPU time is a Mac's and only ranks them. At the Flex's 0.59 µs a paged load
 - **The chip's own multiplier for the field.** `cx_bn_gf2_n_mul` multiplies in GF(2^128) on the chip's arithmetic unit and gives the same products as `rt/gf.c`. It takes four system calls a product. On the Flex a product took 1.56 ms that way (measured), against 0.025 ms in software.
 - **A USB chip that keeps listening.** If the chip, asked for 192 bytes, went on taking packets until it had them, the app need not ask again after each one, which would save a system call for two packets in three. The app was told to count on that for one timed test on the Flex, and the run stalled at its second request. The chip waits to be asked for each packet. The switch is gone.
 - **A store with two places for a page.** The store has one slot for each page number. Giving each page a choice of two, with the one used longer ago replaced, is the usual cure when pages push each other out of a small store. It did nothing here: 107,082 pages fetched where there were 109,969, and 133,188 flash writes where there were 111,801, because neighbours no longer share a flash page (simulator). Keeping neighbours together gave 109,574 and 112,080. The store runs out of room, not out of luck with page numbers.
+- **The two commands for a packet in one system call.** For each packet from the host the app tells the USB chip twice: that its turn is over, and to take the next packet. Sent together they would save one of the three system calls a packet costs, about two minutes of a run by the measured 0.177 ms a call. The emulator stops at the first such send, in either order, so it was not tried on a device.
 - **A field multiply from short multiplies.** Each 32-bit carry-less product is sixteen long multiplies. Taking its upper half by reversing the bits, as BearSSL's `ctmul32` does, needs twice as many short ones. That pays only on a core whose long multiply is slow, and the Flex's is not: a long multiply timed no slower than a short one in the same loop (measured). Not built.
 - **Turning the reverse walk round.** Listing each slot's terms flattens the derived wires and does not finish. Keeping their sums in host-assigned registers was modelled at 140,000 to 340,000 page misses a walk, against about 80,000 for the walk as it was. The host does the walk now.
 
@@ -520,7 +522,7 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **Four finished device runs, on one Flex.** The fourth, on 20 December, had the store in the app's flash and the leaner USB loop. Reading the store in place, the shorter word loads and stores, the multiply in assembly and the prover built at `s` or with `FAST=1` are later and have run only in the emulator. No Nano S Plus has run any of it.
+- **Five finished device runs, on one Flex.** The fifth, on 20 December, had the store in the app's flash, read in place, the shorter word loads and stores and the prover built at `s`. The multiply in assembly is later, and it and `FAST=1` have run only in the emulator. No Nano S Plus has run any of it.
 - **The weight check's point is not secret here.** It is derived from the prover's blinding seed, and in this prototype that seed sits in the witness file, which the host serves. A host that read the file could work the point out and pass wrong weights. A product draws the seed on the device for each proof, and the point with it.
 - **The witness comes from a file.** The device does not derive it from a key yet. This is the same shortcut the Keystone benchmark takes.
 - **The public files are not authenticated.** The key, step stream and witness are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.
@@ -530,5 +532,5 @@ A second review with the same two models went on 20 December, while the timed ru
 - **The second USB interface is not behind the lock.** The SDK turns HID commands away while the device is locked. Messages on the new interface do not pass that check. The app puts the lock off during a run, so this has not come up, but a product would have to decide it.
 - **The app holds off the auto-lock** for as long as a run lasts, and shows only its home screen meanwhile. A product needs a screen that says what the device is doing, and a decision on leaving a device unlocked for hours.
 - **Stack overflow** is caught only by the SDK's canary. The Nano S Plus build's stack region is 6,608 bytes and the emulator run used 5,304 of them. The Flex build's is 7,200 bytes. The build that ran on the Flex for 92 minutes had 7,232 and used 5,348 there. A Flex build with a store has 7,360 and used 5,488 in the emulator, or 5,624 with the prover built for speed.
-- **The store in flash has one device run**, keeps pages unsealed, and wears flash whose endurance is not known. See A store in the app's flash.
+- **The store in flash has two device runs**, keeps pages unsealed, and wears flash whose endurance is not known. See A store in the app's flash.
 - **A version counter that runs out stops the run.** A data page can be written out 32,512 times, and 128 pages can pass 127 times. In the simulator a run's busiest page is written out 501 times with the Flex's cache, and 71 pages pass 127.
