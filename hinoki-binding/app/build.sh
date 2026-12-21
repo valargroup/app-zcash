@@ -21,20 +21,9 @@ shift || true
 image=ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest
 
 level=${CORE_OPT:-z}
-quoted=\"$level\"
-case $level in [0-9]) quoted=$level ;; esac
-deps=()
-if [ "$level" != z ]; then
-    deps=(--config 'profile.release.package."*".opt-level=3')
-fi
-(cd core && cargo +1.97.1 build --release --config "profile.release.opt-level=$quoted" ${deps[@]+"${deps[@]}"} \
-    --target wasm32-unknown-unknown --target-dir "target-$level" 2>&1 | grep -E "^error|Finished" || true)
 gen=app/src/gen
 mkdir -p "$gen" app/src/rt build/dev
-# Binaryen's size pass with its inlining off takes 10 KB off the app, which has 400 KB of flash.
-wasm-opt -Oz -fimfs=0 -aimfs=0 -ocimfs=0 --enable-bulk-memory --enable-sign-ext --enable-mutable-globals \
-    --enable-nontrapping-float-to-int \
-    "core/target-$level/wasm32-unknown-unknown/release/hinoki_core.wasm" -o build/dev/prover.wasm
+cp "$(rt/prover_wasm.sh "$level" "$level")" build/dev/prover.wasm
 wasm2c build/dev/prover.wasm -o build/dev/prover.c --module-name=prover
 python3 rt/w2c_patch.py build/dev/prover.c "$gen/prover-paged.inc"
 cp build/dev/prover.h "$gen/"

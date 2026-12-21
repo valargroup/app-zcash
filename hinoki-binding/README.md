@@ -29,7 +29,7 @@ A build can also keep pages in the app's own flash, between RAM and the host (`P
 ## Layout
 
 - `core/` is the prover as a `wasm32` library. `core/src/hinoki_prover` is the Keystone port. The changes made for the Ledger are marked `// Ledger:`.
-- `rt/` is the paged memory (`pg_cache.c`), the hooks that point `wasm2c`'s loads and stores at it, and the native field arithmetic (`gf.c`).
+- `rt/` is the paged memory (`pg_cache.c`), the hooks that point `wasm2c`'s loads and stores at it, and the native field arithmetic (`gf.c`). `rt/prover_wasm.sh` builds the prover's WebAssembly as a device gets it, for the app, the simulator and the leak check alike.
 - `app/` is the Ledger app. `app/src/session.h` describes the protocol.
 - `host/serve.py` is the host side. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs the app in the emulator, and `host/device.sh` loads it on a Ledger and runs it there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_link.py` adds a stand-in for the second USB interface to the emulator.
 - `sim/` runs the same paged prover on the Mac with counters and a miss profile. `sim/trace.sh` checks whether page requests follow secrets, and `sim/diverge.py` finds the first access that does. `sim/check.sh` runs that and the proof check after a rebuild. `sim/profile.sh` prints where a stage's page misses come from. `sim/model.c` replays a page trace under other cache sizes and policies. `sim/public.py` compares the pages moved by runs under different secrets, to find the ones whose contents are public.
@@ -367,6 +367,10 @@ The host sees which page the device asks for and when. `sim/trace.sh` runs the p
 
 Every stage now agrees across all five runs. The first version differed in ten of seventeen stages.
 
+The check runs on the prover as a device build gets it: the same Rust level and the same size pass, `z` unless `CORE_OPT` says otherwise. Run it with the device build's `CORE_OPT`. What a compiler makes of a choice between two values differs by level, so a clean table at one level says nothing about another.
+
+Until 20 December the check ran on the simulator's build, at level 3, and was clean there, while every device build was at `z` or `s`. At those levels the BitZ stage differed. Two choices in `pcs/bitz`, both in code the port had unchanged, had become a branch or a read from one of two addresses: the last step of `Canonical::double`, and the sign of a coefficient in `pallas_bridge`. Each follows a value the verifier has too, a pad weight or a column the proof announces, so neither told the host a secret. But the check cannot tell such a difference from a real one, and one could have hidden behind them. Both are now free of branches, and the table is clean at `z` and at `s`. The proof and the page requests did not change, and the run makes 1.2 million more paged accesses of 668 million. The device runs so far were of builds without these two changes.
+
 This is a test, not a proof. It covers the inputs it was run with. Two things it holds fixed are public in a real run: the challenges, and the seed of the BEEP mixer, which the proof publishes.
 
 ## The host's weights
@@ -522,7 +526,7 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **Five finished device runs, on one Flex.** The fifth, on 20 December, had the store in the app's flash, read in place, the shorter word loads and stores and the prover built at `s`. The multiply in assembly is later, and it and `FAST=1` have run only in the emulator. No Nano S Plus has run any of it.
+- **Five finished device runs, on one Flex.** The fifth, on 20 December, had the store in the app's flash, read in place, the shorter word loads and stores and the prover built at `s`. The multiply in assembly is later, and it and `FAST=1` have run only in the emulator. The two choices made free of branches in the BitZ bridge (see Page requests and secrets) are later still and have run only in the simulator. No Nano S Plus has run any of it.
 - **The weight check's point is not secret here.** It is derived from the prover's blinding seed, and in this prototype that seed sits in the witness file, which the host serves. A host that read the file could work the point out and pass wrong weights. A product draws the seed on the device for each proof, and the point with it.
 - **The witness comes from a file.** The device does not derive it from a key yet. This is the same shortcut the Keystone benchmark takes.
 - **The public files are not authenticated.** The key, step stream and witness are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.

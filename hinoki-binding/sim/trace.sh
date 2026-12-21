@@ -4,6 +4,10 @@
 #
 #   sim/trace.sh
 #
+# CORE_OPT is the level the device build has, z unless given (see app/build.sh). What a compiler
+# makes of a choice between two values differs by level: a choice that is a select at level 3
+# can be a read from one of two addresses at `s`. So the check is only good for the level it ran at.
+#
 # Builds the prover with challenges that ignore its messages (`fixed-challenges`), then runs it
 # on witnesses that differ only in the blinding seed, and on valid witnesses for other spending
 # keys (data/key1, data/key2). For each stage it compares two hashes across the runs: one of
@@ -19,9 +23,8 @@ export RUSTFLAGS=
 out=build/fixed
 mkdir -p "$out"
 
-(cd core && cargo +1.97.1 build --release --target wasm32-unknown-unknown \
-    --features fixed-challenges --target-dir target-fixed 2>&1 | grep -E "^error|Finished")
-wasm2c core/target-fixed/wasm32-unknown-unknown/release/hinoki_core.wasm -o "$out/prover.c" \
+level=${CORE_OPT:-z}
+wasm2c "$(rt/prover_wasm.sh "$level" "$level-fixed" --features fixed-challenges)" -o "$out/prover.c" \
     --module-name=prover
 python3 rt/w2c_patch.py "$out/prover.c" "$out/prover_paged.c"
 python3 rt/gf_tables.py build/gf_powers.h

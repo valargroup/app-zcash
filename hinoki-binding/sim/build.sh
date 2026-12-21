@@ -3,7 +3,9 @@
 #
 #   sim/build.sh [page bits] [data slots] [counter slots] [lookaside entries]
 #
-# STORE=<pages> adds a store of that many pages (see the store in rt/pg_cache.c).
+# STORE=<pages> adds a store of that many pages (see the store in rt/pg_cache.c). CORE_OPT=<z, s,
+# 2 or 3> takes the prover as a device build at that level gets it (see rt/prover_wasm.sh).
+# Without it the prover is built at level 3 with no size pass, which is quicker to build and run.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # In the Zcash app's repository cargo also reads the app's settings, whose flags need a nightly
@@ -18,9 +20,14 @@ pow2=1
 while [ "$pow2" -lt "$slots" ]; do pow2=$((pow2 * 2)); done
 
 mkdir -p build
-if [ ! -f build/prover.c ] || [ core/target/wasm32-unknown-unknown/release/hinoki_core.wasm -nt build/prover.c ] || [ "${REBUILD:-}" = 1 ]; then
+wasm=core/target/wasm32-unknown-unknown/release/hinoki_core.wasm
+if [ -n "${CORE_OPT:-}" ]; then
+    wasm=$(rt/prover_wasm.sh "$CORE_OPT" "$CORE_OPT")
+elif [ ! -f build/prover.c ] || [ "${REBUILD:-}" = 1 ]; then
     (cd core && cargo +1.97.1 build --release --target wasm32-unknown-unknown)
-    wasm2c core/target/wasm32-unknown-unknown/release/hinoki_core.wasm -o build/prover.c --module-name=prover
+fi
+if [ ! -f build/prover.c ] || [ "$wasm" -nt build/prover.c ] || [ "${REBUILD:-}" = 1 ]; then
+    wasm2c "$wasm" -o build/prover.c --module-name=prover
     python3 rt/w2c_patch.py build/prover.c build/prover_paged.c
 fi
 
