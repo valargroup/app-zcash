@@ -331,7 +331,7 @@ impl Opening<'_> {
             layout.circuit?,
             prover,
         )?;
-        let mut coefficients = zeros(layout.gkr_words());
+        let mut coefficients = vec![F::ZERO; layout.gkr_words()];
         coefficients.append(&mut claim.mask_weights);
         claim.mask_weights = coefficients;
         Some(Some(claim))

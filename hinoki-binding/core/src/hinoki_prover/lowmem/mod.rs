@@ -68,10 +68,7 @@ impl LiveMap {
 
     #[inline]
     fn home(&self, key: u32) -> usize {
-        // Ledger: keys in walk order, not scattered, so neighbouring keys share a page. The
-        // derived wires (top bit set) start half way along.
-        let derived = (key >> 31) as usize * (self.keys.len() / 2);
-        (key as usize).wrapping_add(derived) & (self.keys.len() - 1)
+        (key.wrapping_mul(0x9E37_79B1) as usize) & (self.keys.len() - 1)
     }
 
     /// Add `value` to the accumulator for `key`.

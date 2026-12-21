@@ -91,9 +91,6 @@ impl Mul for Fq {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(in crate::hinoki_prover) struct Fq2([Fq; 2]);
 
-// SAFETY: Ledger: two u64 residues, both zero for the field's zero.
-unsafe impl crate::hinoki_shim::ZeroBytes for Fq2 {}
-
 impl Fq2 {
     pub(in crate::hinoki_prover) const ZERO: Self = Self([Fq::ZERO; 2]);
     pub(in crate::hinoki_prover) const ONE: Self = Self([Fq::ONE, Fq::ZERO]);

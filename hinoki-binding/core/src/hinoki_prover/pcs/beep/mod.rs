@@ -697,29 +697,17 @@ impl<'a> Transcript<'a> {
     }
 }
 
-/// Scale `weights` by the first of `gamma` and add each of `rows` scaled by one of the rest.
-/// With `fold`, the weights are first bound at it, as by [`bind_low`], in the same pass.
-fn batch_weights(weights: &mut Vec<F>, fold: Option<F>, gamma: &[F], rows: &mut [Row]) {
+fn batch_weights(weights: &mut [F], gamma: &[F], rows: &mut [Row]) {
     let (&weight, coefficients) = gamma.split_first().unwrap();
     assert_eq!(coefficients.len(), rows.len());
-    let len = if fold.is_some() {
-        weights.len() / 2
-    } else {
-        weights.len()
-    };
-    for i in 0..len {
-        let entry = match fold {
-            Some(x) => interpolate(weights[2 * i], weights[2 * i + 1], x),
-            None => weights[i],
-        };
+    for entry in weights.iter_mut() {
         let mut sum = ProductSum::default();
-        sum.add(weight, entry);
+        sum.add(weight, *entry);
         for (&coefficient, row) in coefficients.iter().zip(rows.iter_mut()) {
             sum.add(coefficient, row.next().unwrap());
         }
-        weights[i] = sum.sum();
+        *entry = sum.sum();
     }
-    weights.truncate(len);
 }
 
 fn bind_low(values: &mut Vec<F>, x: F) {
@@ -730,10 +718,6 @@ fn bind_low(values: &mut Vec<F>, x: F) {
 }
 
 struct Witness<'a> {
-    /// The committed message, until the first fold binds it into `message`.
-    ///
-    /// Ledger: read where it is. A copy to bind in place is one more pass over it.
-    committed: Option<&'a [F]>,
     message: Vec<F>,
     initial: &'a Oracle,
     switched: Option<Oracle>,
@@ -742,23 +726,6 @@ struct Witness<'a> {
 impl Witness<'_> {
     fn oracle(&self) -> &Oracle {
         self.switched.as_ref().unwrap_or(self.initial)
-    }
-
-    fn message(&self) -> &[F] {
-        self.committed.unwrap_or(&self.message)
-    }
-
-    /// [`bind_low`] on the message.
-    fn bind(&mut self, x: F) {
-        match self.committed.take() {
-            Some(committed) => {
-                self.message = committed
-                    .chunks_exact(2)
-                    .map(|pair| interpolate(pair[0], pair[1], x))
-                    .collect();
-            }
-            None => bind_low(&mut self.message, x),
-        }
     }
 }
 
@@ -809,7 +776,7 @@ fn prove_or_verify(
     transcript.work(initial.batch_work, Work::Batch)?;
     let gamma = transcript.points(pins.len() + 1);
     let mut claim = gamma[0] * target + dot(&gamma[1..], &pin_claims);
-    batch_weights(&mut weights, None, &gamma, &mut pins);
+    batch_weights(&mut weights, &gamma, &mut pins);
 
     for (level, geometry) in policy.levels.iter().enumerate() {
         let security = policy.security(&params, level);
@@ -834,7 +801,7 @@ fn prove_or_verify(
             // the original read the message once for each point and once more for this.
             let mut coefficients: [ProductSum; 2] = Default::default();
             let deep_evaluations = transcript.fields(2 * deep_points.len(), || {
-                let message = witness.as_ref().unwrap().message();
+                let message = &witness.as_ref().unwrap().message;
                 let mut rows = deep_weights();
                 let mut sums: Vec<[ProductSum; 2]> =
                     rows.iter().map(|_| Default::default()).collect();
@@ -862,8 +829,9 @@ fn prove_or_verify(
             // The constant term and quadratic coefficient determine the
             // linear term through h(0) + h(1) = claim.
             claim = polynomial[0] + x * (claim + (x + F::ONE) * polynomial[1]);
+            bind_low(&mut weights, x);
             if let Some(state) = &mut witness {
-                state.bind(x);
+                bind_low(&mut state.message, x);
             }
 
             transcript.work(security.batch_work, Work::Batch)?;
@@ -872,12 +840,12 @@ fn prove_or_verify(
             for (pair, &coeff) in deep_evaluations.chunks_exact(2).zip(&gamma[1..]) {
                 claim += coeff * interpolate(pair[0], pair[1], x);
             }
-            batch_weights(&mut weights, Some(x), &gamma, &mut deep_weights());
+            batch_weights(&mut weights, &gamma, &mut deep_weights());
         }
 
         let (next, final_message) = if level + 1 == policy.levels.len() {
             let message =
-                transcript.fields(1 << log, || witness.as_ref().unwrap().message().to_vec())?;
+                transcript.fields(1 << log, || witness.as_ref().unwrap().message.clone())?;
             if dot(&weights, &message) != claim {
                 return None;
             }
@@ -886,14 +854,14 @@ fn prove_or_verify(
             let new_params = policy.params(level + 1, log);
             let new_security = policy.security(&new_params, level + 1);
             let new_oracle = match &witness {
-                Some(state) => Some(commit(new_params, state.message())?),
+                Some(state) => Some(commit(new_params, &state.message)?),
                 None => None,
             };
             let new_root = transcript.hashes(1, || vec![new_oracle.as_ref().unwrap().root()])?[0];
             let pins = transcript.points(new_security.binding_samples(log));
             let pin_claims = transcript.fields(pins.len(), || {
                 let mut rows: Vec<_> = pins.iter().map(|&z| Row::basis(&basis, log, z)).collect();
-                dots(witness.as_ref().unwrap().message(), &mut rows)
+                dots(&witness.as_ref().unwrap().message, &mut rows)
             })?;
             (
                 Some((
@@ -960,7 +928,7 @@ fn prove_or_verify(
             + dot(pin_coefficients, &pin_claims)
             + dot(query_coefficients, &folded_queries);
         let mut pins: Vec<_> = pins.iter().map(|&z| Row::basis(&basis, log, z)).collect();
-        batch_weights(&mut weights, None, &gamma[..1 + pins.len()], &mut pins);
+        batch_weights(&mut weights, &gamma[..1 + pins.len()], &mut pins);
         for (&coeff, i) in query_coefficients.iter().zip(indices) {
             for (weight, value) in
                 weights
@@ -989,8 +957,7 @@ pub(super) fn prove(
         .is_some()
         .then(Instant::now);
     let witness = Witness {
-        committed: Some(message),
-        message: Vec::new(),
+        message: message.to_vec(),
         initial: oracle,
         switched: None,
     };
