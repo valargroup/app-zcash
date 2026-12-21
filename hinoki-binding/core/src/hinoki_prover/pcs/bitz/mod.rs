@@ -341,11 +341,10 @@ fn pallas_bridge(
         let start = layout.column_start() + 64 * i;
         let mut coefficient = weight;
         for j in 0..layout.column_bits {
-            let signed = if (masked >> j) & 1 == 0 {
-                coefficient
-            } else {
-                -coefficient
-            };
+            // Ledger: the sign is applied by arithmetic. The column is in the proof, so a
+            // branch on its bits told the host nothing, but at `z` the pages touched followed
+            // it (see `Canonical::double`).
+            let signed = coefficient - Fp::from((masked >> j) & 1) * coefficient.double();
             visit(start + j, Canonical::new(signed));
             coefficient = coefficient.double();
         }

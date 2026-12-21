@@ -104,13 +104,19 @@ impl Canonical {
         });
         debug_assert_eq!(carry, 0);
         let mut borrow = false;
-        let reduced = crate::hinoki_shim::std::array::from_fn(|i| {
+        let reduced: [u64; 4] = crate::hinoki_shim::std::array::from_fn(|i| {
             let (difference, first) = doubled[i].overflowing_sub(modulus.0[i]);
             let (difference, second) = difference.overflowing_sub(u64::from(borrow));
             borrow = first || second;
             difference
         });
-        Self(if borrow { doubled } else { reduced })
+        // Ledger: chosen word by word, under a mask the compiler cannot see through. The value
+        // is one the verifier has too. But a choice between the two arrays became a read from
+        // one address or the other at `s` and `z`, which the leak check cannot tell from a secret.
+        let mask = core::hint::black_box(0u64.wrapping_sub(u64::from(borrow)));
+        Self(crate::hinoki_shim::std::array::from_fn(|i| {
+            reduced[i] ^ ((reduced[i] ^ doubled[i]) & mask)
+        }))
     }
 }
 
