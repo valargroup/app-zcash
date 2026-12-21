@@ -3,7 +3,8 @@
 //
 //   sim <data directory> [proof output]
 //
-// The host side here is a plain array, so this measures the paging, not the transport.
+// The host side here is a plain array, so this measures the paging, not the transport. The
+// device's random bytes are a fixed stream, so a run repeats: SIM_SEED gives another one.
 
 #include <execinfo.h>
 #include <stdarg.h>
@@ -441,10 +442,31 @@ void w2c_env_host_weights(struct w2c_env* env, u32 ptr, u32 len) {
   }
 }
 
-// The upper half of the last product or power, which the prover takes with host_high.
+// The device's random number generator: a fixed stream (splitmix64) from SIM_SEED.
+u32 w2c_env_host_random(struct w2c_env* env, u32 ptr, u32 len) {
+  (void)env;
+  static uint64_t state;
+  static int seeded;
+  if (!seeded) {
+    const char* seed = getenv("SIM_SEED");
+    state = seed ? strtoull(seed, NULL, 0) : 0x17;
+    seeded = 1;
+  }
+  for (u32 i = 0; i < len; i++) {
+    uint64_t word = state += 0x9e3779b97f4a7c15ull;
+    word = (word ^ word >> 30) * 0xbf58476d1ce4e5b9ull;
+    word = (word ^ word >> 27) * 0x94d049bb133111ebull;
+    uint8_t byte = (uint8_t)(word ^ word >> 31);
+    pg_write_slow(ptr + i, &byte, 1);
+  }
+  return 1;
+}
+
+// The upper half of the last product or power, which the prover takes with
+// halo2_hinoki_paged_high.
 static uint64_t high;
 
-u64 w2c_env_host_clmul64(struct w2c_env* env, u64 a, u64 b) {
+u64 w2c_env_halo2_hinoki_paged_clmul64(struct w2c_env* env, u64 a, u64 b) {
   (void)env;
   uint64_t product[2];
   gf_clmul64(a, b, product);
@@ -453,7 +475,8 @@ u64 w2c_env_host_clmul64(struct w2c_env* env, u64 a, u64 b) {
   return product[0];
 }
 
-u64 w2c_env_host_f128_mul(struct w2c_env* env, u64 a_lo, u64 a_hi, u64 b_lo, u64 b_hi) {
+u64 w2c_env_halo2_hinoki_paged_f128_mul(struct w2c_env* env, u64 a_lo, u64 a_hi, u64 b_lo,
+                                        u64 b_hi) {
   (void)env;
   gf_t product = gf_mul((gf_t){a_lo, a_hi}, (gf_t){b_lo, b_hi});
   field_muls++;
@@ -461,7 +484,7 @@ u64 w2c_env_host_f128_mul(struct w2c_env* env, u64 a_lo, u64 a_hi, u64 b_lo, u64
   return product.lo;
 }
 
-u64 w2c_env_host_power(struct w2c_env* env, u64 lo, u64 hi) {
+u64 w2c_env_halo2_hinoki_paged_power(struct w2c_env* env, u64 lo, u64 hi) {
   (void)env;
   gf_t image = gf_power(lo, hi);
   word_images++;
@@ -469,7 +492,7 @@ u64 w2c_env_host_power(struct w2c_env* env, u64 lo, u64 hi) {
   return image.lo;
 }
 
-u64 w2c_env_host_high(struct w2c_env* env) {
+u64 w2c_env_halo2_hinoki_paged_high(struct w2c_env* env) {
   (void)env;
   return high;
 }
@@ -550,7 +573,7 @@ int main(int argc, char** argv) {
   u32 result = w2c_prover_prove(&instance);
   struct timespec end;
   clock_gettime(CLOCK_MONOTONIC, &end);
-  printf("\nresult %d (1 = the expected proof, byte for byte)\n", (int)result);
+  printf("\nresult %d (1 = proved: probe verify checks the proof)\n", (int)result);
   if (touches) {
     fclose(touches);
   }

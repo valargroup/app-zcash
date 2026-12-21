@@ -2,7 +2,7 @@
 """Drive the Ledger app's binding prover and hold its memory for it.
 
     serve.py <data directory> [--port 9999 | --hid] [--link 64,64 [--early]] [--proof out.bin]
-             [--expect proof.bin] [--weights build/weights] [--stop-after seconds]
+             [--weights build/weights] [--stop-after seconds]
 
 Talks to Speculos's APDU port, or with --hid to a Ledger on USB. With --link the run's traffic
 goes over the app's second USB interface, and the two numbers are the sizes app/src/link.h
@@ -283,7 +283,6 @@ def main():
     parser.add_argument("--early", action="store_true", help="with --link: answer a swap as it arrives")
     parser.add_argument("--stop-after", type=float, help="seconds of running to time, then stop")
     parser.add_argument("--proof")
-    parser.add_argument("--expect")
     parser.add_argument("--weights", default="build/weights")
     args = parser.parse_args()
 
@@ -443,12 +442,10 @@ def main():
 
     elapsed = time.time() - start
     trips = sum(counts[k] for k in ("page", "read", "other"))
-    print(f"\nresult {result} (1 = the device found the proof it expected, byte for byte)")
+    print(f"\nresult {result} (1 = proved: probe verify checks the proof)")
     print(f"proof {len(proof)} bytes")
     if args.proof:
         open(args.proof, "wb").write(proof)
-    if args.expect:
-        print("matches the expected proof file:", proof == open(args.expect, "rb").read())
     print(f"requests {trips}: page swaps {counts['page']} (in {counts['page in']}, out {counts['page out']}), file reads {counts['read']}")
     print(f"device counters: page ins {ins}, page outs {outs}, data trips {data_trips}, counter trips {counter_trips}")
     if any(store):

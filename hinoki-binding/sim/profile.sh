@@ -19,7 +19,7 @@ for line in sys.stdin:
         name=re.sub(r'0x([0-9A-F]{2})',lambda k:chr(int(k.group(1),16)),name)
         if not name.startswith('_'): name='_'+name
         d=subprocess.run(['rustfilt'],input=name,capture_output=True,text=True).stdout.strip()
-        d=d.replace('hinoki_core::hinoki_prover::','')
+        d=d.replace('halo2_proofs::plonk::hinoki::','')
         print(f'{m.group(1):>10}  {d[:150]}')
     else: print(line[:150])
 "; done

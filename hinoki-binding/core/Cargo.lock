@@ -166,12 +166,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
-name = "foldhash"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
-
-[[package]]
 name = "funty"
 version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -189,12 +183,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "hashbrown"
-version = "0.15.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
+name = "halo2_proofs"
+version = "0.4.2"
+source = "git+https://github.com/valargroup/halo2.git?rev=7e0a3cbb8706ce890053967afd5dd2e862ceb40e#7e0a3cbb8706ce890053967afd5dd2e862ceb40e"
 dependencies = [
- "foldhash",
+ "blake3",
+ "ff",
+ "group",
+ "pasta_curves",
+ "postcard",
+ "rand",
+ "rand_core",
+ "ruzstd",
+ "serde",
+ "spin",
 ]
 
 [[package]]
@@ -210,14 +212,19 @@ dependencies = [
 name = "hinoki-core"
 version = "0.0.0"
 dependencies = [
- "blake3",
  "dlmalloc",
- "ff",
- "hashbrown",
+ "halo2_proofs",
  "pasta_curves",
  "postcard",
- "ruzstd",
- "serde",
+]
+
+[[package]]
+name = "lazy_static"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+dependencies = [
+ "spin",
 ]
 
 [[package]]
@@ -264,6 +271,7 @@ dependencies = [
  "ff",
  "group",
  "hex",
+ "lazy_static",
  "rand",
  "serde",
  "static_assertions",
@@ -368,6 +376,12 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
 
 [[package]]
 name = "static_assertions"

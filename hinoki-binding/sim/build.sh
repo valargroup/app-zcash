@@ -24,7 +24,9 @@ wasm=core/target/wasm32-unknown-unknown/release/hinoki_core.wasm
 if [ -n "${CORE_OPT:-}" ]; then
     wasm=$(rt/prover_wasm.sh "$CORE_OPT" "$CORE_OPT")
 elif [ ! -f build/prover.c ] || [ "${REBUILD:-}" = 1 ]; then
-    (cd core && cargo +1.97.1 build --release --target wasm32-unknown-unknown)
+    # The flags of rt/prover_wasm.sh.
+    (cd core && RUSTFLAGS="--cfg hinoki_paged -C link-arg=--import-undefined" \
+        cargo +1.97.1 build --release --target wasm32-unknown-unknown)
 fi
 if [ ! -f build/prover.c ] || [ "$wasm" -nt build/prover.c ] || [ "${REBUILD:-}" = 1 ]; then
     wasm2c "$wasm" -o build/prover.c --module-name=prover
@@ -32,20 +34,10 @@ if [ ! -f build/prover.c ] || [ "$wasm" -nt build/prover.c ] || [ "${REBUILD:-}"
 fi
 
 python3 rt/gf_tables.py build/gf_powers.h
-# The host's part of the ring switch, for the page server and the probe. See host/weights.c.
+# The host's part of the ring switch, for the page server. See host/weights.c.
 clang -O2 -I rt -I build -DWEIGHTS_MAIN host/weights.c rt/gf.c -o build/weights
 
-# The key as the device reads it: postcard, not zstd. A device has no room to unpack zstd's
-# window, and the key is public, so the host unpacks it.
-if [ ! -f data/binding_key.bin ]; then
-    zstd -d -q data/binding_key_split.zst -o data/binding_key.bin
-fi
-# The schedule as the device reads it: a stream of steps, not zstd frames. Unpacking a frame
-# takes 40 to 100 KB, which the device would page out and back in.
-if [ ! -f data/binding_steps.bin ]; then
-    (cd probe && cargo +1.97.1 build --release 2>&1 | grep -E "^error|Finished")
-    probe/target/release/hinoki-probe data --expand | tail -2
-fi
+sim/data.sh
 
 # The generated C depends only on the page size and the lookaside size, and takes a minute or
 # two to compile, so its object is kept.

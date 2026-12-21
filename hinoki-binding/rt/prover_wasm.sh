@@ -7,11 +7,13 @@
 # dependencies are built at 3. Binaryen's size pass follows, with its inlining off, which takes
 # 10 KB off the app. The app, the simulator and the leak check take the prover from here, so
 # that what is checked is what a device runs. <name> keeps builds with different arguments apart.
+# FIXED_CHALLENGES=1 builds the prover with challenges that ignore its messages, for sim/trace.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# In the Zcash app's repository cargo also reads the app's settings, whose flags need a nightly
-# compiler. An empty RUSTFLAGS takes their place.
-export RUSTFLAGS=
+# The prover's build for a device that pages its memory, with the field arithmetic it links
+# (halo2_hinoki_paged_*) as imports. In the Zcash app's repository cargo would otherwise read
+# the app's settings, whose flags need a nightly compiler.
+export RUSTFLAGS="--cfg hinoki_paged -C link-arg=--import-undefined${FIXED_CHALLENGES:+ --cfg hinoki_fixed_challenges}"
 
 level=$1
 name=$2

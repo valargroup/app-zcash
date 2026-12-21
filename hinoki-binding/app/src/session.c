@@ -215,7 +215,8 @@ void wasm_rt_free_memory(wasm_rt_memory_t* memory) {
   (void)memory;
 }
 
-static wasm_rt_funcref_t table_entries[32];
+// The prover's indirect calls, which include the hooks it takes from `prove` in the core.
+static wasm_rt_funcref_t table_entries[40];
 
 void wasm_rt_allocate_funcref_table(wasm_rt_funcref_table_t* table, uint32_t elements,
                                     uint32_t max_elements) {
@@ -305,10 +306,25 @@ void w2c_env_host_weights(struct w2c_env* env, u32 ptr, u32 len) {
   }
 }
 
-// The upper half of the last product or power, which the prover takes with host_high.
+// The prover's blinding and its check of the host's weights are seeded from here.
+u32 w2c_env_host_random(struct w2c_env* env, u32 ptr, u32 len) {
+  (void)env;
+  while (len > 0) {
+    u32 part = len < sizeof(held) ? len : sizeof(held);
+    cx_trng_get_random_data(held, part);
+    pg_write_slow(ptr, held, part);
+    ptr += part;
+    len -= part;
+  }
+  explicit_bzero(held, sizeof(held));
+  return 1;
+}
+
+// The upper half of the last product or power, which the prover takes with
+// halo2_hinoki_paged_high.
 static uint64_t high;
 
-u64 w2c_env_host_clmul64(struct w2c_env* env, u64 a, u64 b) {
+u64 w2c_env_halo2_hinoki_paged_clmul64(struct w2c_env* env, u64 a, u64 b) {
   (void)env;
   uint64_t product[2];
   gf_clmul64(a, b, product);
@@ -316,21 +332,22 @@ u64 w2c_env_host_clmul64(struct w2c_env* env, u64 a, u64 b) {
   return product[0];
 }
 
-u64 w2c_env_host_f128_mul(struct w2c_env* env, u64 a_lo, u64 a_hi, u64 b_lo, u64 b_hi) {
+u64 w2c_env_halo2_hinoki_paged_f128_mul(struct w2c_env* env, u64 a_lo, u64 a_hi, u64 b_lo,
+                                        u64 b_hi) {
   (void)env;
   gf_t product = gf_mul((gf_t){a_lo, a_hi}, (gf_t){b_lo, b_hi});
   high = product.hi;
   return product.lo;
 }
 
-u64 w2c_env_host_power(struct w2c_env* env, u64 lo, u64 hi) {
+u64 w2c_env_halo2_hinoki_paged_power(struct w2c_env* env, u64 lo, u64 hi) {
   (void)env;
   gf_t image = gf_power(lo, hi);
   high = image.hi;
   return image.lo;
 }
 
-u64 w2c_env_host_high(struct w2c_env* env) {
+u64 w2c_env_halo2_hinoki_paged_high(struct w2c_env* env) {
   (void)env;
   return high;
 }
