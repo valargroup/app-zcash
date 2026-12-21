@@ -2,7 +2,6 @@
 
 #include <string.h>
 
-#include "chapoly.h"
 #include "cx.h"
 #include "gf.h"
 #include "io.h"
@@ -11,16 +10,18 @@
 #include "os_io_legacy.h"
 #include "pg_cache.h"
 #include "prover.h"
+#include "seal.h"
 #include "ux.h"
 
 #define TAG_SIZE 16
 #define SEALED_SIZE (PG_SIZE + TAG_SIZE)
-// A reason past the page cache's own: the host answered out of turn.
+// Reasons past the page cache's own: the host answered out of turn, or the device locked.
 #define FATAL_HOST 5
+#define FATAL_LOCKED 6
 
 static w2c_prover instance;
-// The run's key for sealing pages.
-static uint32_t page_key[8];
+// The run's key for sealing pages (see seal.h).
+static uint32_t page_key[16];
 // The request being built, and the bytes of the host's last answer that are still in use. Each
 // is at most a header and a sealed page.
 #define PAGE_HEADER 9
@@ -83,6 +84,11 @@ static uint32_t ask(uint32_t length, bool reply) {
     os_ux(&G_ux_params);
   }
   if (on_link) {
+    // The operating system turns HID commands away while the device is locked. The link's
+    // messages do not pass that check, so the app makes it.
+    if (os_global_pin_is_validated() != BOLOS_TRUE) {
+      pg_fatal(FATAL_LOCKED);
+    }
     message[0] = (uint8_t)length;
     message[1] = (uint8_t)(length >> 8);
     return ask_link(2 + length, reply);
@@ -108,9 +114,9 @@ static uint32_t ask(uint32_t length, bool reply) {
 _Static_assert(PG_SIZE % 16 == 0, "a page is a whole number of the seal's blocks");
 
 // Writes the nonce a page is sealed under: its kind, number and version, so that the host's copy
-// of any other page, or an older copy of this one, fails to open. The seal runs inside the app:
-// the hardware AES costs a call into the operating system for every block, which on a device
-// came to 8 ms a page.
+// of any other page, or an older copy of this one, fails to open. The seal is ChaCha20 and
+// HMAC-SHA256 (seal.h): the hardware AES costs a call into the operating system for every
+// block, which on a device came to 8 ms a page.
 static void page_nonce(const pgt_page_t* page, uint32_t nonce[3]) {
   nonce[0] = page->kind;
   nonce[1] = page->number;
@@ -161,8 +167,10 @@ void pgt_exchange(const pgt_page_t* out, const pgt_page_t* in) {
   uint32_t nonce[3];
   if (out->kind != PGT_NONE) {
     page_nonce(out, nonce);
-    chapoly_seal(page_key, nonce, out->data, request + PAGE_HEADER, PG_SIZE,
-                 request + PAGE_HEADER + PG_SIZE);
+    if (!seal_page(page_key, nonce, out->data, request + PAGE_HEADER, PG_SIZE,
+                   request + PAGE_HEADER + PG_SIZE)) {
+      pg_fatal(PG_FATAL_SEAL);
+    }
     length += SEALED_SIZE;
   }
   pg_sealed();
@@ -170,7 +178,7 @@ void pgt_exchange(const pgt_page_t* out, const pgt_page_t* in) {
   if (in->kind != PGT_NONE) {
     page_nonce(in, nonce);
     if (got != SEALED_SIZE ||
-        !chapoly_open(page_key, nonce, answer, answer + PG_SIZE, in->data, PG_SIZE)) {
+        !open_page(page_key, nonce, answer, answer + PG_SIZE, in->data, PG_SIZE)) {
       pg_fatal(PG_FATAL_SEAL);
     }
   }

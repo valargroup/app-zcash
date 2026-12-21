@@ -8,9 +8,9 @@ It produces the same 59,446-byte proof as the Keystone run, byte for byte, in Le
 
 The prover is the Keystone `no_std` port, compiled to WebAssembly and then to C with `wasm2c`. Every memory access in the generated C goes through a small page cache instead of a flat array. On a miss the app asks the host for the page and, if it needs the room, hands a page back.
 
-The host is not trusted with the pages. Each page leaves the device sealed with ChaCha20-Poly1305 under a key drawn at the start of the run. The nonce is the page's kind, number and version counter, so the host cannot swap two pages or return an old copy. The counters live in pages of their own, sealed the same way, with a 16-bit root counter for each kept in RAM. A counter is one byte. The few pages written out more than 127 times are kept in a small table in RAM (see Less work for each access and each packet).
+The host is not trusted with the pages. Each page leaves the device sealed, encrypted with ChaCha20 and then given a tag with keyed BLAKE3, under keys drawn at the start of the run. The nonce is the page's kind, number and version counter, so the host cannot swap two pages or return an old copy. The counters live in pages of their own, sealed the same way, with a 16-bit root counter for each kept in RAM. A counter is one byte. The few pages written out more than 127 times are kept in a small table in RAM (see Less work for each access and each packet).
 
-The seal is computed inside the app (`app/src/chapoly.c`). The first seal used the hardware AES, which takes a call into the operating system for every 16-byte block. On a real Flex those calls came to 9 ms a page, more than everything else the device did between two requests.
+The seal is Ledger's own code: ChaCha20 and BLAKE3 from the SDK's cryptography library (`lib_cxng`), compiled into the app because the operating system exports neither (`app/src/seal.c`). The first seal used the hardware AES, which takes a call into the operating system for every 16-byte block. On a real Flex those calls came to 9 ms a page, more than everything else the device did between two requests. The SDK's ChaCha20-Poly1305 is not used either, because its Poly1305 makes seven bignum system calls for each 16-byte block. The operating system's HMAC-SHA256 took 3.0 ms a page (see On a Ledger Flex).
 
 When the prover frees a buffer, the allocator tells the page cache. Those pages are not written out, and are not fetched when the memory is used again.
 
@@ -182,8 +182,13 @@ The device's own costs, timed on the same Flex on 20 December with a `PROBE` bui
 
 | | Time |
 |---|---|
-| Seal one 256-byte page | 0.222 ms |
+| Seal one 256-byte page with the app's own ChaCha20-Poly1305, which the 86-minute run used | 0.222 ms |
 | The same with the seal written for size, which the 92-minute run used | 0.667 ms |
+| Seal one page with the SDK's ChaCha20 and keyed BLAKE3, the seal now, timed on 21 December | 0.420 ms |
+| The SDK's ChaCha20 over one page | 0.136 ms |
+| The SDK's keyed BLAKE3 of one page and its nonce | 0.227 ms |
+| The operating system's BLAKE2b of a key, one page and its nonce | 0.621 ms |
+| The operating system's HMAC-SHA256 of one page and its nonce | 3.011 ms |
 | A field multiply | 0.0245 ms |
 | A field multiply of zero by zero | 0.0246 ms |
 | A multiply of two words into two, in a loop | 0.00014 ms |
@@ -445,7 +450,7 @@ These came out of the review under Ideas not tried. None changes the proof, or t
 
 Four more were built on 20 December while the timed run went, after a second review (see Ideas not tried). They are in `build/flex-fast`, and with the `PROBE` command in `build/flex-probe`, which the Flex ran in 86 minutes 15 seconds. Together they took 6 minutes off the wait. What each is worth alone is not measured, except that the seal went from 0.667 ms a page to 0.222.
 
-- **A seal written for speed.** `app/src/chapoly.c` was written for size. ChaCha20 now keeps its state in sixteen locals with the double round written out, and Poly1305 writes its 25 products out. It is the same construction: the new seal and the old one agree on 20,000 random pages, and each rejects a changed tag or page. It costs 1 KB of flash.
+- **A seal written for speed.** The app's own seal, since replaced by the SDK's ChaCha20 and keyed BLAKE3, was written for size. ChaCha20 now keeps its state in sixteen locals with the double round written out, and Poly1305 writes its 25 products out. It is the same construction: the new seal and the old one agree on 20,000 random pages, and each rejects a changed tag or page. It costs 1 KB of flash.
 - **Products come back in registers.** A field product, a carry-less product and a generator power each wrote 16 bytes to a buffer on the prover's stack, which is paged memory. They now return the lower half, and the prover takes the upper half with a second call (`host_high`). The simulator's run makes 443 million paged accesses where it made 527 million, and the build is 6 KB smaller. Page round trips moved from 246,819 to 248,115.
 - **The seal, the page cache and the field arithmetic are built for speed** (`-O2`), and the rest of the app for size as before. With the change above the Flex build is 402,019 bytes of 409,600.
 - **No empty answers.** A swap that only hands a page over, a stage name, a part of the proof and a part of the weights need no answer, and each got two bytes that took a packet and a wait. On the link the host sends none and the app does not wait. HID answers every command as before. The emulator's link run took 2,246,558 packets where it took 2,288,385, with 2,366 more requests.
@@ -519,7 +524,7 @@ A second review with the same two models went on 20 December, while the timed ru
 
 - **An isochronous endpoint into the device.** A full-speed bulk packet is 64 bytes, so a sealed page is five packets and five exchanges with the USB chip. An isochronous packet can be up to 1,023 bytes, one each millisecond. The SDK names the endpoint type. Whether the USB chip's firmware sets one up, and passes a packet longer than 64 bytes, is not known, and a lost packet is not sent again. A packet that comes before the app has asked the chip for it is lost too, where a bulk packet waits, so the host would need a signal from the device before each one. Estimated at 4 to 9 minutes before that signal's cost.
 - **More data pages from the app's own buffers.** The USB stack and the app hold seven buffers of about 300 bytes. In the simulator the Flex's count only falls from about 94 data pages up: 270,822 round trips at 81, 260,379 at 94 and 256,379 at 96. That takes 3.4 to 3.9 KB.
-- **A lighter cipher for the seal** (Ascon-128a). The faster ChaCha20 seals a page in 0.22 ms on the Flex (measured), so all of a run's seals are under two minutes and there is little left to take.
+- **A lighter cipher for the seal** (Ascon-128a). The seal takes 0.42 ms a page on the Flex (measured), so all of a run's seals are under three minutes and there is little left to take.
 - **The prover compiled for ARM, not through WebAssembly.** One reviewer counted 69 percent of page touches on the WebAssembly stack, which is paged memory like the rest. Native code would keep its stack in RAM, which the Flex has little of. A large change, estimated at 10 to 16 minutes. A replay of the trace agrees on the touches and not on the gain: the stack is 71 percent of touches but only 8,405 of 251,881 page fetches, because it holds about 11 of the 81 data pages and those stay in RAM.
 - **The key as a flat, pinned stream.** Decoding the key takes 12,023 requests. The host could send it already laid out, with its digest fixed in the app.
 - **No weights for derived wires.** 3.4 MB of the 10.2 MB the device reads are the weights of derived wires. A different form of the weight check might not need them.
@@ -531,10 +536,10 @@ A second review with the same two models went on 20 December, while the timed ru
 - **The weight check's point is not secret here.** It is derived from the prover's blinding seed, and in this prototype that seed sits in the witness file, which the host serves. A host that read the file could work the point out and pass wrong weights. A product draws the seed on the device for each proof, and the point with it.
 - **The witness comes from a file.** The device does not derive it from a key yet. This is the same shortcut the Keystone benchmark takes.
 - **The public files are not authenticated.** The key, step stream and witness are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.
-- **The page seal is this prototype's own ChaCha20-Poly1305** and needs review. The version written for speed matches OpenSSL on 302 pages and the version it replaced on 20,000. It has none of the protection against power analysis that the hardware AES has. Nor does the prover's own arithmetic on the witness.
+- **The page seal puts Ledger's ChaCha20 and keyed BLAKE3 together as encrypt then MAC**, and that composition needs review. The tag covers the nonce and the encrypted page, and is checked before the page is decrypted. Neither has the protection against power analysis that the hardware AES has. Nor does the prover's own arithmetic on the witness.
 - **Nano S Plus and Flex builds only.** The Flex build has 20 KB of data pages. It took 314,598 requests in the emulator and the same on the device. In the BEEP stage it takes 29,000 requests where the Nano S Plus build takes 16,000. In the simulator that stage's page reads stay high up to 84 data pages and halve at 96, so what a coset's encoding keeps in use seems to lie between the two. Stax has the same RAM and should build the same way, but was not built. The Nano X has 28 KB of RAM and is out of scope.
 - **The Flex's home screen is two lines and a Quit button.** The SDK's home screen and its settings pages took 20 KB of flash, and with them the build had 564 bytes left before the second USB interface went in. Without them, and with the products returned in registers since, it has 7.1 KB to spare, and the Nano S Plus build 6.1 KB.
-- **The second USB interface is not behind the lock.** The SDK turns HID commands away while the device is locked. Messages on the new interface do not pass that check. The app puts the lock off during a run, so this has not come up, but a product would have to decide it.
+- **The second USB interface checks the lock itself.** The SDK turns HID commands away while the device is locked, and messages on the new interface do not pass that check. So the app asks the operating system before each request on the interface and stops the run if the device is locked. That is a system call a request, about 0.18 ms.
 - **The app holds off the auto-lock** for as long as a run lasts, and shows only its home screen meanwhile. A product needs a screen that says what the device is doing, and a decision on leaving a device unlocked for hours.
 - **Stack overflow** is caught only by the SDK's canary. The Nano S Plus build's stack region is 6,608 bytes and the emulator run used 5,304 of them. The Flex build's is 7,200 bytes. The build that ran on the Flex for 92 minutes had 7,232 and used 5,348 there. A Flex build with a store has 7,360 and used 5,488 in the emulator, or 5,624 with the prover built for speed.
 - **The store in flash has three device runs**, keeps pages unsealed, and wears flash whose endurance is not known. See A store in the app's flash.

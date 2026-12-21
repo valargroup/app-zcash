@@ -70,7 +70,11 @@ int io_recv_command(void) {
 }
 
 #ifdef PROBE
-#include "chapoly.h"
+#include "lcx_blake2.h"
+#include "lcx_blake3.h"
+#include "lcx_chacha.h"
+#include "lcx_hmac.h"
+#include "seal.h"
 #include "rt/gf.h"
 #include "rt/pg.h"
 #include "rt/pg_cache.h"
@@ -85,7 +89,7 @@ static const uint8_t N_probe[PROBE * FLASH_PAGE];
 // Repeats one of the device's own costs `times` times, for host/probe.py to time. A build with
 // PROBE set has this command, and no other build does.
 static void probe(uint8_t what, uint32_t times) {
-  static const uint32_t key[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+  static const uint32_t key[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
   static uint32_t round;
   uint32_t nonce[3] = {0, 0, 0};
   uint8_t tag[16];
@@ -100,7 +104,7 @@ static void probe(uint8_t what, uint32_t times) {
     switch (what) {
       case 1:  // Seal a page.
         nonce[0] = round;
-        chapoly_seal(key, nonce, G_io_apdu_buffer, G_io_apdu_buffer, 256, tag);
+        (void)seal_page(key, nonce, G_io_apdu_buffer, G_io_apdu_buffer, 256, tag);
         break;
       case 2:  // 64 field multiplies.
         for (int j = 0; j < 64; j++) {
@@ -144,6 +148,51 @@ static void probe(uint8_t what, uint32_t times) {
           x.lo += (uint32_t)(((uint32_t)x.lo | 1) * (uint32_t)(x.hi + j));
         }
         break;
+      case 15: {  // The seal's cipher alone: ChaCha20 over a page.
+        cx_chacha_context_t chacha;
+        uint8_t iv[16] = {0};
+        iv[4] = (uint8_t)round;
+        cx_chacha_init(&chacha, 20);
+        if (cx_chacha_set_key(&chacha, (const uint8_t*)key, 32) != CX_OK ||
+            cx_chacha_start(&chacha, iv, sizeof(iv)) != CX_OK ||
+            cx_chacha_update(&chacha, G_io_apdu_buffer, G_io_apdu_buffer, 256) != CX_OK) {
+          THROW(0x6f10);
+        }
+        break;
+      }
+      case 16: {  // The operating system's HMAC-SHA256 of a nonce and a page.
+        cx_hmac_sha256_t hmac;
+        uint8_t mac[32];
+        size_t size = sizeof(mac);
+        if (cx_hmac_sha256_init_no_throw(&hmac, (const uint8_t*)key, 32) != CX_OK ||
+            cx_hmac_update((cx_hmac_t*)&hmac, (const uint8_t*)nonce, 12) != CX_OK ||
+            cx_hmac_update((cx_hmac_t*)&hmac, G_io_apdu_buffer, 256) != CX_OK ||
+            cx_hmac_final((cx_hmac_t*)&hmac, mac, &size) != CX_OK) {
+          THROW(0x6f10);
+        }
+        break;
+      }
+      case 17: {  // The seal's MAC alone: keyed BLAKE3 of a nonce and a page.
+        cx_blake3_t blake3;
+        if (cx_blake3_init(&blake3, SEAL_BLAKE3_KEYED, (const uint8_t*)key, NULL, 0) != CX_OK ||
+            cx_blake3_update(&blake3, nonce, 12) != CX_OK ||
+            cx_blake3_update(&blake3, G_io_apdu_buffer, 256) != CX_OK ||
+            cx_blake3_final(&blake3, tag, 16) != CX_OK) {
+          THROW(0x6f10);
+        }
+        break;
+      }
+      case 18: {  // The operating system's BLAKE2b of a key, a nonce and a page.
+        cx_blake2b_t blake2b;
+        if (cx_blake2b_init2_no_throw(&blake2b, 128, NULL, 0, NULL, 0) != CX_OK ||
+            cx_blake2b_update(&blake2b, (const uint8_t*)key, 32) != CX_OK ||
+            cx_blake2b_update(&blake2b, (const uint8_t*)nonce, 12) != CX_OK ||
+            cx_blake2b_update(&blake2b, G_io_apdu_buffer, 256) != CX_OK) {
+          THROW(0x6f10);
+        }
+        cx_blake2b_final(&blake2b, tag);
+        break;
+      }
     }
   }
   G_io_apdu_buffer[0] = (uint8_t)x.lo;

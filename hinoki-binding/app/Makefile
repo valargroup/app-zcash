@@ -64,12 +64,17 @@ endif
 
 APP_STACK_MIN_SIZE = $(STACK_MIN)
 
+# The page seal is the SDK's ChaCha20 and keyed BLAKE3 (app/src/seal.h), which the operating
+# system does not export.
+DEFINES += HAVE_CHACHA HAVE_BLAKE3
+APP_SOURCE_FILES += $(addprefix $(BOLOS_SDK)/lib_cxng/src/,cx_chacha.c cx_blake3.c cx_blake3_ref.c)
+
 include $(BOLOS_SDK)/Makefile.standard_app
 
 CFLAGS += -Oz
 # The seal runs for every page that crosses USB, the page cache for every memory access and the
-# field arithmetic for every product, so those three are built for speed.
-%chapoly.o %pg_cache.o %gf.o: CFLAGS += -O2
+# field arithmetic for every product, so those are built for speed.
+%cx_chacha.o %cx_blake3.o %cx_blake3_ref.o %pg_cache.o %gf.o: CFLAGS += -O2
 # FAST=1 builds the generated prover for speed too. Like a store, that takes more flash than the
 # SDK allows an app (see FLASH in build.sh).
 ifeq ($(FAST),1)

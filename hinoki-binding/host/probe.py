@@ -14,6 +14,10 @@ from serve import Hid, Tcp
 
 COSTS = [
     (1, 32, "seal one 256-byte page"),
+    (15, 32, "ChaCha20 over one page"),
+    (16, 32, "HMAC-SHA256 of one page and its nonce"),
+    (17, 32, "keyed BLAKE3 of one page and its nonce"),
+    (18, 32, "BLAKE2b of a key, one page and its nonce"),
     (2, 8, "64 field multiplies"),
     (11, 8, "64 field multiplies of zero"),
     (12, 255, "256 multiplies of two words into two"),
