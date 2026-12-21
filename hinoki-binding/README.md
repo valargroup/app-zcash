@@ -2,7 +2,7 @@
 
 A Ledger Nano S Plus has 40 KB of RAM. The low-memory Hinoki prover needs several megabytes. This prototype runs the prover on the Ledger anyway by keeping 25 KB of the prover's memory in RAM and parking the rest on the host, one encrypted 256-byte page at a time.
 
-It produces the same 59,446-byte proof as the Keystone run, byte for byte, in Ledger's emulator (Speculos), as a Nano S Plus app and as a Flex app. A real Flex has produced it too: in 4 hours 58 minutes with the first device build, in 92 minutes 30 seconds on 20 December with the build that halves the requests and moves them over a second USB interface, in 86 minutes 15 seconds later that day with a faster seal and less paged arithmetic, in 61 minutes 48 seconds that evening with 256 KB of the app's own flash as a store for pages, and in 56 minutes 22 seconds in the run after it with the prover's Rust built a step further for speed, and in 53 minutes 9 seconds in a sixth run with the 32-bit carry-less product in assembly. The changes made since that run have only run in the simulator. It is not safe to ship. See Limits.
+It produces the same 59,446-byte proof as the Keystone run, byte for byte, in Ledger's emulator (Speculos), as a Nano S Plus app and as a Flex app. A real Flex has produced it too: in 4 hours 58 minutes with the first device build, in 92 minutes 30 seconds on 20 December with the build that halves the requests and moves them over a second USB interface, in 86 minutes 15 seconds later that day with a faster seal and less paged arithmetic, in 61 minutes 48 seconds that evening with 256 KB of the app's own flash as a store for pages, and in 56 minutes 22 seconds in the run after it with the prover's Rust built a step further for speed, and in 53 minutes 9 seconds in a sixth run with the 32-bit carry-less product in assembly. On 21 December a build with no store in flash, under the SDK's 400 KB, and with a seal made of Ledger's own code took 78 minutes 52 seconds. The build here differs from that one: it uses the SDK's WebUSB and not a USB interface of its own, and has only run in the emulator. It is not safe to ship. See Limits.
 
 ## How it works
 
@@ -22,16 +22,16 @@ The ring switch needs a weight for every wire of the circuit. The weights are pu
 
 A sealed 256-byte page does not fit the 255 bytes of a short APDU, or the 272-byte buffer of the operating system's USB stack. So the app brings the SDK's own USB stack (`DISABLE_OS_IO_STACK_USE`) with a 320-byte buffer, and the host sends long answers as extended APDUs.
 
-The app also has a second USB interface for a run's traffic (`app/src/link.c`), because HID reports are the largest part of what is left of a run on a real device. The 92-minute and 86-minute runs on the Flex went over it. See The second USB interface.
+A run's commands come over HID or over the SDK's WebUSB interface, whichever the host uses. WebUSB carries the same APDUs in the same 64-byte reports, through the same lock check, on two bulk endpoints that do not wait for HID's once-a-millisecond poll. See USB transport.
 
-A build can also keep pages in the app's own flash, between RAM and the host (`PG_STORE_SLOTS`). The fastest device run so far is such a build. See A store in the app's flash.
+A build can also keep pages in the app's own flash, between RAM and the host (`PG_STORE_SLOTS`). The fastest device run so far is such a build. Its pages in flash are not sealed. See A store in the app's flash.
 
 ## Layout
 
 - `core/` is the prover as a `wasm32` library. `core/src/hinoki_prover` is the Keystone port. The changes made for the Ledger are marked `// Ledger:`.
 - `rt/` is the paged memory (`pg_cache.c`), the hooks that point `wasm2c`'s loads and stores at it, and the native field arithmetic (`gf.c`). `rt/prover_wasm.sh` builds the prover's WebAssembly as a device gets it, for the app, the simulator and the leak check alike.
 - `app/` is the Ledger app. `app/src/session.h` describes the protocol.
-- `host/serve.py` is the host side. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs the app in the emulator, and `host/device.sh` loads it on a Ledger and runs it there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_link.py` adds a stand-in for the second USB interface to the emulator.
+- `host/serve.py` is the host side. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs the app in the emulator, and `host/device.sh` loads it on a Ledger and runs it there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_webusb.py` has the emulator serve WebUSB's endpoints.
 - `sim/` runs the same paged prover on the Mac with counters and a miss profile. `sim/trace.sh` checks whether page requests follow secrets, and `sim/diverge.py` finds the first access that does. `sim/check.sh` runs that and the proof check after a rebuild. `sim/profile.sh` prints where a stage's page misses come from. `sim/model.c` replays a page trace under other cache sizes and policies. `sim/public.py` compares the pages moved by runs under different secrets, to find the ones whose contents are public.
 - `probe/` runs the prover natively. `probe … --expand` writes the step stream.
 - `data/` holds the key, schedule frames and witness from the Keystone run, the step stream, and two more witnesses under other spending keys.
@@ -69,8 +69,10 @@ app/build.sh flex PG_SLOTS=81 PG_SLOTS_POW2=128 PG_COUNTER_SLOTS=10
 To run on a Ledger, copy `host/`, `rt/gf.c`, `rt/gf.h`, `build/gf_powers.h`, `data/`, the expected proof and the app's `app.apdu` and `app.elf` to the machine it is plugged into. That machine needs a `venv/` with `hidapi` and `ledgerblue`. Then someone at the device unlocks it, approves the install and opens "Hinoki binding".
 
 ```bash
-host/device.sh build/flex flex
+WEBUSB=1 host/device.sh build/flex flex
 ```
+
+Without `WEBUSB=1` the run goes over HID. WebUSB also needs `libusb1` in `venv/`. `host/speculos.sh` takes `WEBUSB=1` too.
 
 The script waits for each of those steps, and prints what the USB link measured at the end. A locked device refuses commands before the app sees them, and a run is far longer than any auto-lock. So every 64 requests the app asks the operating system to put the lock off (`BOLOS_UX_DELAY_LOCK`), by 2 minutes (30 seconds in the builds up to the 92-minute run). If the device locks anyway, the server tries the same command again until it is unlocked, and the run carries on.
 
@@ -109,30 +111,33 @@ Measured with the Nano S Plus build in Speculos, unless marked otherwise.
 | | |
 |---|---|
 | Proof | 59,446 bytes, identical to the expected proof |
-| RAM | 34,344 bytes of statics (25,344 of them the cache's data pages) and a 6,608-byte stack region, of which the run used 5,304 |
-| Flash | 403,542 of 409,600 bytes |
-| Requests to the host | 293,051: 255,158 page swaps, 37,650 stream reads and the rest setup |
-| Bytes moved | 69 MB to the device, 41 MB from it |
-| USB reports | 2,131,814 64-byte HID reports (computed from the message sizes) |
-| Prover memory | 8.9 MB at its peak, held by the host as 31,505 sealed pages |
-| Time on a device | Not measured for the Nano S Plus. On a Flex, 86 minutes 15 seconds for the build that fits the SDK's 400 KB, and 53 minutes 9 seconds for one with a store in flash, the prover built at `s` and the carry-less product in assembly |
+| RAM | 34,360 bytes of statics (25,344 of them the cache's data pages) and a 6,592-byte stack region, of which the run used 6,112 |
+| Flash | 406,102 of 409,600 bytes |
+| Requests to the host | 305,773: 267,880 page swaps, 37,650 stream reads and the rest setup |
+| Bytes moved | 72 MB to the device, 42 MB from it |
+| USB reports | 2,219,398 of 64 bytes (computed from the message sizes) |
+| Prover memory | WebAssembly memory grows to 9.4 MB, 1 MB of it a stack region that is mostly unused. The host ends up holding 33,531 sealed pages |
+| Time on a device | Not measured for the Nano S Plus. On a Flex, 78 minutes 52 seconds for a build that fits the SDK's 400 KB, and 53 minutes 9 seconds for one with a store in flash, the prover built at `s` and the carry-less product in assembly |
 
-No Nano S Plus has been timed. The Flex build has the smaller cache and takes 314,598 requests. See On a Ledger Flex. At the end of an emulator run `host/serve.py` prints an estimate from the rates of the first device run over HID, which the second USB interface has since beaten.
+No Nano S Plus has been timed. The Flex build has the smaller cache and takes 325,529 requests. It is 405,091 bytes of flash and uses 6,112 of its 7,200 bytes of stack. See On a Ledger Flex. At the end of an emulator run over HID `host/serve.py` prints an estimate from the rates of the first device run.
 
 ### On a Ledger Flex
 
-Six full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte:
+Seven full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte:
 
 | Run | Build | Requests | Time |
 |---|---|---|---|
 | 19 to 20 December, over HID | `build/flex`: the hardware AES seal, the first step stream | 608,118 | 4 hours 58 minutes |
-| 20 December, 14:03 | `build/flex-next`: the seal in the app, the second USB interface, half the requests | 312,232 | 92 minutes 30 seconds |
+| 20 December, 14:03 | `build/flex-next`: the seal in the app, a USB interface of the app's own, half the requests | 312,232 | 92 minutes 30 seconds |
 | 20 December, 15:51 | `build/flex-probe`: a faster seal, products returned in registers, `-O2` for three files, no empty answers | 314,598 | 86 minutes 15 seconds |
 | 20 December, 18:08 | `build/flex-store1024`: a 256 KB store in the app's flash, one system call fewer for each packet in | 199,568 | 61 minutes 48 seconds |
 | 20 December, 19:12 | `build/flex-s-store1024`: the prover's Rust at `s`, the store read in place, shorter word loads and stores | 196,159 | 56 minutes 22 seconds |
 | 20 December, 20:11 | `build/flex-s-asm-store1024`: the 32-bit carry-less product in assembly | 196,159 | 53 minutes 9 seconds |
+| 21 December, 11:52 | `build/flex-blake3-probe`: no store, the prover at `z`, the seal from the SDK's ChaCha20 and BLAKE3, a lock check for each request | 314,586 | 78 minutes 52 seconds |
 
-The split of the last four, as `host/serve.py` timed them:
+The second to the sixth went over the app's own USB interface, and so did the seventh. That interface is gone: see USB transport.
+
+The split of the second to the fifth, as `host/serve.py` timed them:
 
 | | Fifth run | Fourth run | Third run | Second run |
 |---|---|---|---|---|
@@ -153,9 +158,11 @@ The third run's six minutes all came off the wait, which is where its four chang
 | Opening: BEEP proof | 3,288 | 2.1 | 1.7 | 4,688 | 3.1 | 2.6 |
 | fp64 opening, encoding | 522 | 0.1 | 0.1 | 548 | 0.1 | 0.1 |
 
+The seventh run has neither of the parts that are hardest to defend, a store of unsealed pages and a seal of our own. It took 7 minutes 23 seconds less than the third for the same requests. Packets into the device took 33.1 minutes at 1.49 ms each, the wait 39.0 minutes at 7.45 ms a request, and packets out 6.5 minutes. One system call fewer for each packet, the shorter word loads and the product in assembly, all later than the third run, more than paid for the dearer seal and the lock check. The stack went 6,648 bytes deep of 7,200.
+
 The sixth run is 6 minutes 51 seconds inside one hour. The wait is 58 percent of it, and most of that is the prover's own work, which no change to paging or USB reaches. See The prover built for size or for speed.
 
-The second run in more detail. On 20 December the Flex ran the build in `build/flex-next` over the second USB interface, with 64-byte receives and 192-byte sends, and found the proof it expected, byte for byte. The run took 92 minutes 30 seconds for 312,232 requests. The device did not lock, and its stack went 5,348 bytes deep.
+The second run in more detail. On 20 December the Flex ran the build in `build/flex-next` over the app's own USB interface, with 64-byte receives and 192-byte sends, and found the proof it expected, byte for byte. The run took 92 minutes 30 seconds for 312,232 requests. The device did not lock, and its stack went 5,348 bytes deep.
 
 `host/serve.py` times each exchange from the host's side:
 
@@ -235,7 +242,7 @@ Two cautions about that split. The 4.83 ms includes the first report of the devi
 | Opening: BEEP proof | 59,168 | 31 |
 | fp64 opening, encoding | 1,203 | 1 |
 
-A HID report takes about two USB frames of a millisecond each. That fits a device that needs a little over a millisecond for each packet and then waits for the host's next poll, which HID allows once a millisecond. The second USB interface has no such poll.
+A HID report takes about two USB frames of a millisecond each. That fits a device that needs a little over a millisecond for each packet and then waits for the host's next poll, which HID allows once a millisecond. A bulk endpoint has no such poll.
 
 Locking, as seen on the device:
 
@@ -244,66 +251,32 @@ Locking, as seen on the device:
 - One run went silent after a lock and an unlock, with the app still open. A USB reset from the host brought it back. The cause is not known. It happened again on 20 December, in the second of two lock and unlock cycles that day, and the reset cleared it again.
 - The builds up to the 92-minute run put the lock off 30 seconds at a time, and only while requests come. When the host stops, the device locks 30 seconds later. Both locks on 20 December came that way, between one timed test and the next. The 92-minute run that followed was not locked once. The app now puts the lock off 2 minutes at a time, and the 86-minute run with that was not locked either.
 
-### The second USB interface
+### USB transport
 
-HID reports were two of the five hours of the finished run on the Flex, at about 2 ms for each 64 bytes. With the AES seal gone and the requests halved, they are the largest part of what is left. Two things about HID could explain the 2 ms. The host may offer or ask for a report only once a millisecond. And the secure element and the USB chip make one exchange for every report.
+A HID report took about 2 ms on the Flex for each 64 bytes, and reports are the largest part of a run over HID. The host may offer or ask for a report only once a millisecond, and the secure element and the USB chip make one exchange for every report.
 
-So the app adds a second interface with two bulk endpoints (`app/src/link.c`). The host may retry a bulk packet at once. A message there is a two-byte length and then its bytes, with no command around it. A run moves to it when the START command carries two sizes:
+The device runs of 20 and 21 December moved a run's traffic to a USB interface of the app's own, with two bulk endpoints and messages that were not APDUs. It is gone. Ledger's rules make APDUs the only way into an app, and its messages did not pass the SDK's lock check until the app made one itself. The SDK's WebUSB interface has the same two endpoints and is on by default. It carries the APDUs that HID carries, in the same framing and through the same lock check. The app had it turned off.
 
-- `gather` is how many bytes the app asks the USB chip to collect from the host in one exchange.
-- `hand` is how many bytes the app hands the USB chip to send in one exchange.
+What the app's own interface showed about bulk endpoints on the Flex, each timed for the first 90 seconds of a run on 20 December:
 
-With both at 64, every exchange is one packet, as on HID. The SDK's commands take up to 255 bytes. Whether the USB chip's firmware gathers several packets into one receive, or splits a longer send into packets, is not documented. If it does, a page moves in two or three exchanges and not five.
+| | Requests in 90 s | A packet into the device | A packet out of it |
+|---|---|---|---|
+| HID, the finished run | | 1.86 ms | 2.18 ms |
+| Bulk, 64 bytes a send | 7,536 | 1.49 ms | 1.60 ms |
+| Bulk, 192 bytes a send, which the chip splits | 8,354 | 1.46 ms | 0.63 ms |
 
-Each piece the app hands the USB chip goes in one system call. The chip's command is six bytes and then the piece, and the SDK's `USBD_LL_Transmit` sends those as two calls. `app/src/link.c` writes the six bytes in front of the piece, over bytes it has already sent, and makes one.
+- A request with nothing to seal or work out waited 1.64 ms, where it waited 4.83 ms on HID.
+- The USB chip hands the app one packet at a time, however many bytes it asks for.
+- A send of 255 bytes failed 33 seconds in.
+- Answering a swap while the page it hands over was still arriving gained nothing. The secure element takes one packet at a time, whichever way it is going.
 
-The emulator only serves HID, so `host/speculos_link.py` stands in for the USB chip on the new endpoints. Four full runs of an earlier Flex build each gave the expected proof:
+The SDK's WebUSB sends 64 bytes at a time, so the second row is the one to expect of it. No device has timed it yet. From that row a run without the store is estimated at about 97 minutes, where one over the app's own interface took 79.
 
-| Run | Sizes | The stand-in |
-|---|---|---|
-| HID, with the new interface present | none | not used |
-| Link | 64, 64 | one packet for each exchange |
-| Link | 192, 192 | gathers and splits |
-| Link | 192, 255 | splits, but hands over one packet however many the app asked for |
-
-```bash
-LINK=192,192 host/speculos.sh flex
-```
-
-`LINK_GATHER=0` makes the stand-in hand over one packet at a time. Of the builds as they are now, the Flex build ran over HID and at 64 and 192 without gathering, and the Nano S Plus build over HID. These runs check the app's and the host's side of the framing. They say nothing about a real USB chip, or about time.
-
-`serve.py --early` answers a swap while it arrives. A swap's first packet names the page the app wants, so the host sends that page while the page the app hands over is still coming. 104,452 of the Flex build's 274,339 swaps carry a page each way. The app needed no change, because it listens while it sends. In the emulator the Flex build ran this way at 64 and 64 and at 192 and 255, and the Nano S Plus build at 192 and 192, and each gave the expected proof. On the Flex it gained nothing: see the table below.
-
-On the Flex each setting was timed for the first 90 seconds of a run, on 20 December, with the build as it is now:
-
-| Sizes | Requests in 90 s | A packet into the device | A packet out of it | |
-|---|---|---|---|---|
-| HID, the finished run | | 1.86 ms | 2.18 ms | |
-| 64, 64 | 7,536 | 1.49 ms | 1.60 ms | |
-| 192, 64 | 7,550 | 1.47 ms | 1.60 ms | The chip hands over one packet at a time anyway |
-| 64, 192 | 8,354 | 1.46 ms | 0.63 ms | The chip splits a send into packets |
-| 64, 255 | | | | The link failed 33 seconds in and the device was back on its dashboard |
-| 64, 64 with `--early` | 7,537 | 1.14 ms | 2.07 ms | Time moves from sending to receiving |
-| 192, 64 with `--early` | 7,552 | 1.14 ms | 2.07 ms | The same |
+The emulator serves HID. WebUSB is the same reports on endpoint 3 and not 2, and `host/speculos_webusb.py` moves them there. The Flex build gives the expected proof that way:
 
 ```bash
-LOAD=0 LINK=64,192 STOP_AFTER=90 host/device.sh build/flex-next flex-link-64-192
+WEBUSB=1 host/speculos.sh flex
 ```
-
-What they show:
-
-- A bulk packet is quicker than a HID report, by a fifth into the device and a quarter out of it. A request with nothing to seal or work out waits 1.64 ms, where it waited 4.83 ms on HID.
-- The USB chip does not gather. Asked for 192 bytes, it hands over 64.
-- The chip does split a send of 192 bytes. The page's first packet then comes 1.7 ms later, and each packet after it takes 0.63 ms and not 1.60. That is about 2 ms off each page sent, and 11 percent more requests in the 90 seconds.
-- A send of 255 bytes fails. Whether the limit is the chip's or the system call's, and where between 193 and 255 it lies, is not known.
-- Answering a swap early gains nothing. The secure element takes one packet at a time, whichever way it is going.
-- By these figures a packet costs about 0.7 ms for the exchange and 0.8 ms for its 64 bytes. That split is worked out from the 192-byte send and is not measured directly.
-
-The full run that followed used 64 and 192, and its rates held for the 92 minutes: 1.62 ms a packet in and 0.65 ms out. See On a Ledger Flex.
-
-The host side needs `libusb1` in `venv/`.
-
-A link run of the Flex build takes 2,288,385 packets where HID takes 2,291,096 reports, so one packet for each exchange gains only what a bulk packet gains over a report. With 192 and 255, the page swaps take 57 percent of the exchanges they take at 64 (worked out from the message sizes).
 
 ### A store in the app's flash
 
@@ -326,7 +299,7 @@ In the simulator, with the Flex's RAM:
 | 512 KB | 69 and 14 | 84,535 | 56,195 | 3,346 | 113,885 | 127,073 |
 | 1 MB | 61 and 14 | 67,439 | 44,208 | 2,131 | 119,410 | 105,506 |
 
-As Flex apps in the emulator, over the second USB interface. Each gave the expected proof:
+As Flex apps in the emulator, over the app's own USB interface of the time. Each gave the expected proof:
 
 | Store | App size | Requests | To the device | From it | USB packets |
 |---|---|---|---|---|---|
@@ -433,8 +406,8 @@ The prover often builds a table, then reads it for a round's sums, then reads it
 - **Bit sumcheck.** The dense tables are written once, and the round over them is summed while they are written. Six rounds are proved from the packed witness before the tables are made, where the original had five, which halves them. The swapped copy of the witness and the table of interval weights are gone: both are worked out when wanted.
 - **Product sumcheck.** The table of right values is built after the second challenge, at a quarter of the size it had after the first.
 - **BitZ congruences and fingerprints.** Their terms are public and quick to work out, so they are produced in one pass and not kept as lists of megabytes.
-- **GKR.** The row masks are laid out so that the rows a pass reads together sit together. Each layer's first rounds are proved straight from the packed rows, and a table is made only once it is down to 256 rows, with the round over it summed as it is filled. The layer of sixteen-leaf products is proved that way too, so the largest table the forest kept is never made. The auxiliary lanes bind a challenge and sum the next round in one pass, and take their equality table as two small factors. The auxiliary trees' large levels are written in one pass, and none is read back to make the next.
-- **BEEP.** Row weights are worked out when read and not tabulated. A pad is drawn again from its place in the stream and not read back from 32 KB of them. The message is read where it is, and its polynomial comes from the pass that gives the evaluations.
+- **GKR.** The row masks are laid out so that the rows a pass reads together sit together. Each layer's first rounds are proved straight from the packed rows, and a table is made only once it is down to 256 rows. The auxiliary lanes bind a challenge and sum the next round in one pass, and take their equality table as two small factors. The auxiliary trees' large levels are written in one pass, and none is read back to make the next.
+- **BEEP.** Row weights are worked out when read and not tabulated. A pad is drawn again from its place in the stream and not read back from 32 KB of them. A fold's polynomial comes from the pass that gives the evaluations.
 - **Commitment.** A table that was paged out as it was built, and back in for each use, is worked out an entry at a time.
 
 The price is device arithmetic: more of a round is worked out from the source each time. Two of the changes, the GKR rounds from packed rows and the sixth packed round of the bit sumcheck, took 40,000 page round trips off and raised the prover's memory accesses from 455 million to 527 million (simulator counts). What that costs in time on a device is not measured.
@@ -446,7 +419,7 @@ These came out of the review under Ideas not tried. None changes the proof, or t
 - **One-byte version counters.** A counter was two bytes, so a counter page covered 128 data pages. With the Flex's cache only 71 of a run's 31,393 data pages are written out more than 127 times. A counter is now one byte that goes round after 127, and the pages whose counters have gone round are in a 128-entry table in RAM with their number of turns. A counter page covers 256 data pages, and 10 of them in RAM do better than 16 did. The cache's own tables shrank too, and a page is opened straight into its slot and not through a buffer on the stack. Together that gave the Flex 81 data pages where it had 72, and the Nano S Plus 99 where it had 96. In the emulator the Flex build went from 328,325 requests to 312,232 and the Nano S Plus build from 306,576 to 291,832. Stack use fell from 5,860 bytes to 5,348.
 - **Loads and stores by the word.** A Ledger app is compiled for a core without unaligned access, so a copy to or from a byte pointer moves one byte at a time. A 64-bit load was eight byte reads. The device build makes 1.00 billion paged accesses, and 931 million of them are words at word-aligned addresses. Those now move as words. The 0.8 million word accesses that are not aligned take the slow path, and bytes and halfwords move as before. It costs no flash. The time saved is not measured.
 - **A wider power table.** `gf_power` took 15 multiplies for the lower word of an exponent. With a six-bit window it takes 10, for 3.6 KB of flash. That is 5 million of a run's 27 million field multiplies. Only 1,641 of the 1,004,544 exponents have an upper word, which takes a multiply for each bit set.
-- **One system call for each piece sent, and answering a swap while it arrives.** Both are on the second USB interface. See The second USB interface.
+- **Small field operations kept out of paged memory.** At the smallest build size the compiler left short operations as calls, whose arguments and results went through the prover's paged stack. One was called 13 million times. Sums, masks and coordinates in the 64-bit field's extension are now always inlined, the product accumulator no longer goes through an iterator, and that field's product and the masked read of a 16-entry table are native calls. The simulator's run went from 921 million paged accesses to 591 million. At the measured 0.42 µs a load that is over two minutes, and what it saves on a device is not measured.
 
 Four more were built on 20 December while the timed run went, after a second review (see Ideas not tried). They are in `build/flex-fast`, and with the `PROBE` command in `build/flex-probe`, which the Flex ran in 86 minutes 15 seconds. Together they took 6 minutes off the wait. What each is worth alone is not measured, except that the seal went from 0.667 ms a page to 0.222.
 
@@ -493,13 +466,14 @@ The CPU time is a Mac's and only ranks them. At the Flex's 0.59 µs a paged load
 - **The hardware AES in one call.** The SDK's whole-buffer AES (`cx_aes_iv_no_throw`) is library code that makes the same system call for every block (`lib_cxng/src/cx_aes.c`). There is no call that takes a page.
 - **Freeing the half a fold leaves behind.** Each sumcheck round halves its tables with `truncate`, which frees nothing, so pages of the dead half still in the cache are sealed and sent when they are evicted. Telling the cache about them took 520 of 132,000 page sends away and added 374 round trips (simulator, 96 data pages). A dropped page still shares its round trip with the fetch that replaces it, and marking it dropped touches counter pages.
 - **Reading the files further ahead.** The device reads its files in parts of 272 bytes, in 37,650 requests. A larger part needs a buffer in RAM, and a kilobyte of buffer is four data pages. The other way is for the host to send the next parts unasked. The step stream and the two weight files are read in turn, with page swaps between, so some of what is sent ahead is thrown away. Modelled on a run's own read order, one or two parts ahead halve the requests and waste 2,900 to 5,700 parts. At the HID rates that saves about a minute of a run.
-- **Asking for a whole answer at once.** On the second USB interface the app asks for an answer's first packet alone, because that packet says how long the answer is. It could ask for 192 bytes from the start. The Flex's USB chip hands over one packet whatever is asked for, so there is nothing to gain.
+- **Asking for a whole answer at once.** On its own USB interface the app asked for an answer's first packet alone, because that packet says how long the answer is. It could have asked for 192 bytes from the start. The Flex's USB chip hands over one packet whatever is asked for, so there is nothing to gain.
 - **The chip's own multiplier for the field.** `cx_bn_gf2_n_mul` multiplies in GF(2^128) on the chip's arithmetic unit and gives the same products as `rt/gf.c`. It takes four system calls a product. On the Flex a product took 1.56 ms that way (measured), against 0.025 ms in software.
 - **A USB chip that keeps listening.** If the chip, asked for 192 bytes, went on taking packets until it had them, the app need not ask again after each one, which would save a system call for two packets in three. The app was told to count on that for one timed test on the Flex, and the run stalled at its second request. The chip waits to be asked for each packet. The switch is gone.
 - **A store with two places for a page.** The store has one slot for each page number. Giving each page a choice of two, with the one used longer ago replaced, is the usual cure when pages push each other out of a small store. It did nothing here: 107,082 pages fetched where there were 109,969, and 133,188 flash writes where there were 111,801, because neighbours no longer share a flash page (simulator). Keeping neighbours together gave 109,574 and 112,080. The store runs out of room, not out of luck with page numbers.
 - **The two commands for a packet in one system call.** For each packet from the host the app tells the USB chip twice: that its turn is over, and to take the next packet. Sent together they would save one of the three system calls a packet costs, about two minutes of a run by the measured 0.177 ms a call. The emulator stops at the first such send, in either order, so it was not tried on a device.
 - **A field multiply from short multiplies.** Each 32-bit carry-less product is sixteen long multiplies. Taking its upper half by reversing the bits, as BearSSL's `ctmul32` does, needs twice as many short ones. That pays only on a core whose long multiply is slow, and the Flex's is not: a long multiply timed no slower than a short one in the same loop (measured). Not built.
 - **Turning the reverse walk round.** Listing each slot's terms flattens the derived wires and does not finish. Keeping their sums in host-assigned registers was modelled at 140,000 to 340,000 page misses a walk, against about 80,000 for the walk as it was. The host does the walk now.
+- **Changes to the prover that did not pay.** Seven were taken out on 21 December, after each was left out in turn on the build without a store. Moving the prover's memory by a few bytes shifts a run by up to 2,500 round trips on its own, and six were inside that. The seventh proved the sixteen-leaf product layer from the packed rows, for 8,700 round trips. It gives a wrong claim on tables of fewer than sixteen rows a lane, and the cause was not found. Prices from a build with a store do not carry over: the two-pass coset encoding is worth nothing there and 42,000 round trips without one.
 
 ## Ideas not tried
 
@@ -508,12 +482,12 @@ The CPU time is a Mac's and only ranks them. At the Flex's 0.59 µs a paged load
 - **Two rounds for each pass over the auxiliary GKR lanes.** A round reads every page of a lane, and binding its challenge reads them again. The next round's sums could be taken during the first read, as polynomials in the challenge to come, so that two rounds need one pass. With the 72 data pages the Flex build had, the rounds over these lanes are 37,000 of the BitZ stage's 119,000 page misses (`SLOTS=72 CTR=16 sim/profile.sh BitZ`), so this is worth several percent of requests, not the 2 percent first estimated.
 - **Not storing the BitZ factors.** `bitz::reduce` is another 28,000 of those misses. The factors of the large checks are public and are written out, read back to build the trees, and read again after GKR. They could be worked out again each time, for more generator powers.
 - **A wider power table again.** A run takes 1,004,544 generator powers, each 10 multiplies with the six-bit window: 10 million of its 21.8 million products. The exponents are random 64-bit numbers (half of them have their top bit set, measured in the simulator), so none is short. An eight-bit window takes 7 multiplies for 28 KB more flash, which is 3 million products and about 74 seconds at the measured 24.5 µs. A ten-bit window takes 6 for 112 KB. The store wants the same flash.
-- **Fetching the next page along.** Three in four misses are for the page after one fetched a moment before. The 512-byte result says little about this, because it also halved the number of pages held.
+- **Fetching the next page along.** Three in four misses are for the page after one fetched a moment before. A replay of the Flex build's trace, with the next page fetched after a miss that follows such a miss, takes the swaps from 269,354 to 190,542 for 5 percent more pages. At the measured rates that is 4 to 6 minutes. The replay gives today's cache 269,354 swaps where the simulator counts 270,325.
 
 The ideas below came out of a review on 20 December with two outside models. The counts are from the simulator. The times are estimates. Five more from that review are built (see Less work for each access and each packet), and two were measured and dropped.
 
 - **Streams in place of requests.** A sealed page is 272 bytes and takes five 64-byte packets, and every request waits for its answer. Packed end to end, the pages, files and proof of the Flex build with 72 data pages were about 1.86 million packets against 2.40 million. That needs the host to send pages before they are asked for, so it has to know the order. The file reads alone are worth about a minute: see Ideas tried and dropped.
-- **A host that follows the proof.** The order of page requests depends on the verifier's challenges and on nothing secret. A host that is given each proof message as it is made could run the prover's own code on a made-up witness and know the coming requests. It could then push pages, pack them, and advise the device which page to evict and which dirty page will never be read again. A wrong hint costs time or stops the run, since a dropped page has no sealed copy under its counter. One reviewer's replay of the Flex build, when it had 72 data pages, with that knowledge took the page swaps from 290,432 to 243,970 and the pages sealed or opened from 399,025 to 302,308. Advice learned from one witness does not carry to another, because the challenges differ.
+- **A host that follows the proof.** The order of page requests depends on the verifier's challenges and on nothing secret. A host that is given each proof message as it is made could run the prover's own code on a made-up witness and know the coming requests. It could then push pages, pack them, and advise the device which page to evict and which dirty page will never be read again. A wrong hint costs time or stops the run, since a dropped page has no sealed copy under its counter. One reviewer's replay of the Flex build, when it had 72 data pages, with that knowledge took the page swaps from 290,432 to 243,970 and the pages sealed or opened from 399,025 to 302,308. Advice learned from one witness does not carry to another, because the challenges differ. The replay of 21 December, with the best eviction and two pages for each exchange, takes the swaps from 269,354 to 137,976. At the measured rates that is about 14 minutes over WebUSB and 19 over HID.
 - **Leaf hashes kept by the host.** The binary commitment hashes every leaf with its own secret 32-byte salt (`commit_salted`), so a leaf hash tells the host nothing. The device could send the leaf hashes in the clear, keep only the root, and check the paths the host returns when it opens rows. A wrong path gives a proof that does not verify.
 - **Public pages.** `sim/public.py` runs the prover with fixed challenges under three spending keys and three blinding seeds. 41,486 of 132,911 pages sent had the same bytes in every run, and 73,868 of 201,215 fetches brought such pages back. They need a tag and no cipher, and the host could supply them from its own copy. The allocator mixes public and secret buffers on one page, so this needs a separate arena for public tables.
 - **Native BLAKE3.** The hash is 8 KB of flash as converted Rust. In C it would be a fraction of that, and the larger tables and faster loops above need the room.
@@ -532,15 +506,15 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **Six finished device runs, on one Flex.** The sixth, on 20 December, had the store in the app's flash, read in place, the shorter word loads and stores, the prover built at `s` and the product in assembly. `FAST=1` has run only in the emulator. The two choices made free of branches in the BitZ bridge (see Page requests and secrets) are later and have run only in the simulator. No Nano S Plus has run any of it.
+- **Seven finished device runs, on one Flex.** None is of the build here. WebUSB, the field operations kept out of paged memory and the seven changes taken out are later than the seventh run and have run only in the simulator and the emulator. `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
 - **The weight check's point is not secret here.** It is derived from the prover's blinding seed, and in this prototype that seed sits in the witness file, which the host serves. A host that read the file could work the point out and pass wrong weights. A product draws the seed on the device for each proof, and the point with it.
 - **The witness comes from a file.** The device does not derive it from a key yet. This is the same shortcut the Keystone benchmark takes.
 - **The public files are not authenticated.** The key, step stream and witness are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.
 - **The page seal puts Ledger's ChaCha20 and keyed BLAKE3 together as encrypt then MAC**, and that composition needs review. The tag covers the nonce and the encrypted page, and is checked before the page is decrypted. Neither has the protection against power analysis that the hardware AES has. Nor does the prover's own arithmetic on the witness.
 - **Nano S Plus and Flex builds only.** The Flex build has 20 KB of data pages. It took 314,598 requests in the emulator and the same on the device. In the BEEP stage it takes 29,000 requests where the Nano S Plus build takes 16,000. In the simulator that stage's page reads stay high up to 84 data pages and halve at 96, so what a coset's encoding keeps in use seems to lie between the two. Stax has the same RAM and should build the same way, but was not built. The Nano X has 28 KB of RAM and is out of scope.
-- **The Flex's home screen is two lines and a Quit button.** The SDK's home screen and its settings pages took 20 KB of flash, and with them the build had 564 bytes left before the second USB interface went in. Without them, and with the products returned in registers since, it has 7.1 KB to spare, and the Nano S Plus build 6.1 KB.
-- **The second USB interface checks the lock itself.** The SDK turns HID commands away while the device is locked, and messages on the new interface do not pass that check. So the app asks the operating system before each request on the interface and stops the run if the device is locked. That is a system call a request, about 0.18 ms.
+- **The Flex's home screen is two lines and a Quit button.** The SDK's home screen and its settings pages took 20 KB of flash, and with them the build had 564 bytes left. Without them the build here has 4.5 KB to spare.
+- **Ledger's build image cannot build this.** It has no `wasm-opt`, `wasm2c` or Rust target for WebAssembly, and the generated C is not in the repository.
 - **The app holds off the auto-lock** for as long as a run lasts, and shows only its home screen meanwhile. A product needs a screen that says what the device is doing, and a decision on leaving a device unlocked for hours.
-- **Stack overflow** is caught only by the SDK's canary. The Nano S Plus build's stack region is 6,608 bytes and the emulator run used 5,304 of them. The Flex build's is 7,200 bytes. The build that ran on the Flex for 92 minutes had 7,232 and used 5,348 there. A Flex build with a store has 7,360 and used 5,488 in the emulator, or 5,624 with the prover built for speed.
+- **Stack overflow** is caught only by the SDK's canary. In the emulator the Nano S Plus build uses 6,112 bytes of a 6,592-byte stack region, and the Flex build 6,112 of 7,200. BLAKE3 keeps about 500 bytes of state on the stack while it tags a page.
 - **The store in flash has three device runs**, keeps pages unsealed, and wears flash whose endurance is not known. See A store in the app's flash.
 - **A version counter that runs out stops the run.** A data page can be written out 32,512 times, and 128 pages can pass 127 times. In the simulator a run's busiest page is written out 501 times with the Flex's cache, and 71 pages pass 127.
