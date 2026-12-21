@@ -2,7 +2,7 @@
 
 A Ledger Nano S Plus has 40 KB of RAM. The low-memory Hinoki prover needs several megabytes. This prototype runs the prover on the Ledger anyway by keeping 25 KB of the prover's memory in RAM and parking the rest on the host, one encrypted 256-byte page at a time.
 
-It produces the same 59,446-byte proof as the Keystone run, byte for byte, in Ledger's emulator (Speculos), as a Nano S Plus app and as a Flex app. A real Flex has produced it too: in 4 hours 58 minutes with the first device build, in 92 minutes 30 seconds on 20 December with the build that halves the requests and moves them over a second USB interface, in 86 minutes 15 seconds later that day with a faster seal and less paged arithmetic, in 61 minutes 48 seconds that evening with 256 KB of the app's own flash as a store for pages, and in 56 minutes 22 seconds in the run after it with the prover's Rust built a step further for speed. The one change made since that run has only run in the emulator. It is not safe to ship. See Limits.
+It produces the same 59,446-byte proof as the Keystone run, byte for byte, in Ledger's emulator (Speculos), as a Nano S Plus app and as a Flex app. A real Flex has produced it too: in 4 hours 58 minutes with the first device build, in 92 minutes 30 seconds on 20 December with the build that halves the requests and moves them over a second USB interface, in 86 minutes 15 seconds later that day with a faster seal and less paged arithmetic, in 61 minutes 48 seconds that evening with 256 KB of the app's own flash as a store for pages, and in 56 minutes 22 seconds in the run after it with the prover's Rust built a step further for speed, and in 53 minutes 9 seconds in a sixth run with the 32-bit carry-less product in assembly. The changes made since that run have only run in the simulator. It is not safe to ship. See Limits.
 
 ## How it works
 
@@ -115,13 +115,13 @@ Measured with the Nano S Plus build in Speculos, unless marked otherwise.
 | Bytes moved | 69 MB to the device, 41 MB from it |
 | USB reports | 2,131,814 64-byte HID reports (computed from the message sizes) |
 | Prover memory | 8.9 MB at its peak, held by the host as 31,505 sealed pages |
-| Time on a device | Not measured for the Nano S Plus. On a Flex, 86 minutes 15 seconds for the build that fits the SDK's 400 KB, and 56 minutes 22 seconds for one with a store in flash and the prover built at `s` |
+| Time on a device | Not measured for the Nano S Plus. On a Flex, 86 minutes 15 seconds for the build that fits the SDK's 400 KB, and 53 minutes 9 seconds for one with a store in flash, the prover built at `s` and the carry-less product in assembly |
 
 No Nano S Plus has been timed. The Flex build has the smaller cache and takes 314,598 requests. See On a Ledger Flex. At the end of an emulator run `host/serve.py` prints an estimate from the rates of the first device run over HID, which the second USB interface has since beaten.
 
 ### On a Ledger Flex
 
-Five full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte:
+Six full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte:
 
 | Run | Build | Requests | Time |
 |---|---|---|---|
@@ -130,6 +130,7 @@ Five full runs, all on one Flex (OS 1.7.2), each ending with the proof the devic
 | 20 December, 15:51 | `build/flex-probe`: a faster seal, products returned in registers, `-O2` for three files, no empty answers | 314,598 | 86 minutes 15 seconds |
 | 20 December, 18:08 | `build/flex-store1024`: a 256 KB store in the app's flash, one system call fewer for each packet in | 199,568 | 61 minutes 48 seconds |
 | 20 December, 19:12 | `build/flex-s-store1024`: the prover's Rust at `s`, the store read in place, shorter word loads and stores | 196,159 | 56 minutes 22 seconds |
+| 20 December, 20:11 | `build/flex-s-asm-store1024`: the 32-bit carry-less product in assembly | 196,159 | 53 minutes 9 seconds |
 
 The split of the last four, as `host/serve.py` timed them:
 
@@ -139,7 +140,7 @@ The split of the last four, as `host/serve.py` timed them:
 | Waiting for the device's next request | 34.1 minutes, 10.43 ms a request | 39.1 minutes, 11.74 ms a request | 42.6 minutes, 8.12 ms | 48.6 minutes, 9.34 ms |
 | Packets out of it | 3.3 minutes, 0.66 ms a packet | 3.3 minutes, 0.66 ms a packet | 6.4 minutes, 0.64 ms | 6.5 minutes, 0.65 ms |
 
-The third run's six minutes all came off the wait, which is where its four changes went. A packet in cost more on average only because the two-byte answers, the cheapest packets, were gone. The fourth run's 24.5 minutes came mostly off the packets: the store kept 115,000 requests from being made. Its wait holds the flash writes, 124,079 of them, and still fell. The fifth run's 5 minutes 26 seconds came off the wait, which is where its three changes went: the device's own work between requests. It wrote flash 111,792 times. No run locked the device. The stack went 5,408 bytes deep in the third run, 5,520 in the fourth and 5,704 in the fifth.
+The third run's six minutes all came off the wait, which is where its four changes went. A packet in cost more on average only because the two-byte answers, the cheapest packets, were gone. The fourth run's 24.5 minutes came mostly off the packets: the store kept 115,000 requests from being made. Its wait holds the flash writes, 124,079 of them, and still fell. The fifth run's 5 minutes 26 seconds came off the wait, which is where its three changes went: the device's own work between requests. It wrote flash 111,792 times. No run locked the device. The stack went 5,408 bytes deep in the third run, 5,520 in the fourth and 5,704 in the fifth. The sixth run changed one thing, the product in assembly, and took 3 minutes 12 seconds less, all of it wait: 30.9 minutes, at 9.45 ms a request. The BitZ reduction fell from 24.2 minutes to 22.1 and the ring switch from 12.8 to 12.1.
 
 | Stage | Fifth run: requests | Minutes | Of them waiting | Fourth run: requests | Minutes | Of them waiting |
 |---|---|---|---|---|---|---|
@@ -152,7 +153,7 @@ The third run's six minutes all came off the wait, which is where its four chang
 | Opening: BEEP proof | 3,288 | 2.1 | 1.7 | 4,688 | 3.1 | 2.6 |
 | fp64 opening, encoding | 522 | 0.1 | 0.1 | 548 | 0.1 | 0.1 |
 
-The fifth run is 3 minutes 38 seconds inside one hour. The wait is three fifths of it, and most of that is the prover's own work, which no change to paging or USB reaches. See The prover built for size or for speed.
+The sixth run is 6 minutes 51 seconds inside one hour. The wait is 58 percent of it, and most of that is the prover's own work, which no change to paging or USB reaches. See The prover built for size or for speed.
 
 The second run in more detail. On 20 December the Flex ran the build in `build/flex-next` over the second USB interface, with 64-byte receives and 192-byte sends, and found the proof it expected, byte for byte. The run took 92 minutes 30 seconds for 312,232 requests. The device did not lock, and its stack went 5,348 bytes deep.
 
@@ -456,7 +457,7 @@ Three more followed the device's own timings (see On a Ledger Flex), which put a
 - **One system call fewer for each packet in.** The SDK's receive asks for a USB event, is refused because the app has not ended its turn with the USB chip, ends the turn and asks again. With the call that asks the chip for the next packet, that is four system calls a packet. `link_event` ends the turn first and then asks once, which makes three. On the Flex, one install timed both ways for a minute each from the start of a run: 6,058 requests against 5,670, and 1.50 ms a packet in against 1.69 (measured). The switch that chose between them is gone.
 - **The prover built for speed.** `FAST=1` compiles the generated prover with `-O2`. It needs more than the SDK's 400 KB, like a store. The emulator says nothing about time, so what it gains is not known until a device runs it. Its stack went 5,696 bytes deep in the emulator with an 896-page store, 128 more than the build for size.
 - **Shorter word loads and stores.** A word load from a page in the lookaside table was 21 instructions on the device, and is 15. Four were the push, pop and stack adjustment that only a miss needs: the miss is now a function of its own that the load jumps to, so a hit touches no stack. The rest were the checks that the address is aligned and the word ends inside its page. A lookaside entry now holds its page's first address, an address that is not aligned keeps a low bit that no entry has, and a four-byte word at an aligned address always ends inside its page. A word store lost the same checks and still saves two registers. Checked in the emulator, where it changes no count. On the Flex a load took 0.42 µs where it took 0.59 (measured).
-- **The 32-bit carry-less product in assembly.** A field multiply is nine of these products, sixteen long multiplies each. The compiler's version of one is 107 instructions, 41 of them loads and stores on the stack, because the eight masked words and the running sums do not fit its registers. Written in Thumb-2 assembly (`bmul32` in `rt/gf.c`) it is 64 with nothing on the stack, and a whole field multiply is 742 instructions where it was 1,251. The simulator keeps the C. In the emulator the app with the assembly makes the same proof. Not yet timed on a device, where 21.8 million field multiplies at 24.5 µs were about 9 minutes of a run (an estimate from the measured multiply).
+- **The 32-bit carry-less product in assembly.** A field multiply is nine of these products, sixteen long multiplies each. The compiler's version of one is 107 instructions, 41 of them loads and stores on the stack, because the eight masked words and the running sums do not fit its registers. Written in Thumb-2 assembly (`bmul32` in `rt/gf.c`) it is 64 with nothing on the stack, and a whole field multiply is 742 instructions where it was 1,251. The simulator keeps the C. In the emulator the app with the assembly makes the same proof. On the Flex a field multiply takes 16.6 µs with it, where it took 24.5 (64 of them in 1.060 ms, measured). The sixth device run changed nothing else and took 3 minutes 12 seconds less than the fifth.
 
 ### The prover built for size or for speed
 
@@ -526,7 +527,7 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **Five finished device runs, on one Flex.** The fifth, on 20 December, had the store in the app's flash, read in place, the shorter word loads and stores and the prover built at `s`. The multiply in assembly is later, and it and `FAST=1` have run only in the emulator. The two choices made free of branches in the BitZ bridge (see Page requests and secrets) are later still and have run only in the simulator. No Nano S Plus has run any of it.
+- **Six finished device runs, on one Flex.** The sixth, on 20 December, had the store in the app's flash, read in place, the shorter word loads and stores, the prover built at `s` and the product in assembly. `FAST=1` has run only in the emulator. The two choices made free of branches in the BitZ bridge (see Page requests and secrets) are later and have run only in the simulator. No Nano S Plus has run any of it.
 - **The weight check's point is not secret here.** It is derived from the prover's blinding seed, and in this prototype that seed sits in the witness file, which the host serves. A host that read the file could work the point out and pass wrong weights. A product draws the seed on the device for each proof, and the point with it.
 - **The witness comes from a file.** The device does not derive it from a key yet. This is the same shortcut the Keystone benchmark takes.
 - **The public files are not authenticated.** The key, step stream and witness are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.
@@ -536,5 +537,5 @@ A second review with the same two models went on 20 December, while the timed ru
 - **The second USB interface is not behind the lock.** The SDK turns HID commands away while the device is locked. Messages on the new interface do not pass that check. The app puts the lock off during a run, so this has not come up, but a product would have to decide it.
 - **The app holds off the auto-lock** for as long as a run lasts, and shows only its home screen meanwhile. A product needs a screen that says what the device is doing, and a decision on leaving a device unlocked for hours.
 - **Stack overflow** is caught only by the SDK's canary. The Nano S Plus build's stack region is 6,608 bytes and the emulator run used 5,304 of them. The Flex build's is 7,200 bytes. The build that ran on the Flex for 92 minutes had 7,232 and used 5,348 there. A Flex build with a store has 7,360 and used 5,488 in the emulator, or 5,624 with the prover built for speed.
-- **The store in flash has two device runs**, keeps pages unsealed, and wears flash whose endurance is not known. See A store in the app's flash.
+- **The store in flash has three device runs**, keeps pages unsealed, and wears flash whose endurance is not known. See A store in the app's flash.
 - **A version counter that runs out stops the run.** A data page can be written out 32,512 times, and 128 pages can pass 127 times. In the simulator a run's busiest page is written out 501 times with the Flex's cache, and 71 pages pass 127.
