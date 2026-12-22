@@ -4,7 +4,7 @@ A Ledger Nano S Plus has 40 KB of RAM. The low-memory Hinoki prover needs severa
 
 The proof is orchard's key switch authorization, the one a Keystone makes. The app works out its witness from a spending key on the device, and orchard's verifier, which a phone runs, accepts the proof. That is so in Ledger's emulator (Speculos), as a Nano S Plus app and as a Flex app, both under the SDK's 400 KB. The build here takes only ordinary APDUs.
 
-A real Flex made this proof, witness and all, in 87 minutes 38 seconds on 22 December (measured), over the SDK's WebUSB interface with a small patch to it. Without the patch this version has not been timed. The version before it took 106 minutes 19 seconds that way and 85 minutes 43 seconds with the patch, for about the same number of requests. That version had an older copy of the prover, an older statement of about the same size and a witness read from a file, and most of the device times in this file are of it. It is not safe to ship. See Limits.
+A real Flex made this proof, witness and all, in 87 minutes 38 seconds on 22 December (measured), over the SDK's WebUSB interface with a patch that makes it faster. The patch is to Ledger's SDK, and is kept as a separate change on top of this one. With the SDK as it is, this version has not been timed. The version before it took 106 minutes 19 seconds that way and 85 minutes 43 seconds with the patch, for about the same number of requests. That version had an older copy of the prover, an older statement of about the same size and a witness read from a file, and most of the device times in this file are of it. It is not safe to ship. See Limits.
 
 ## How it works
 
@@ -26,7 +26,7 @@ The ring switch needs a weight for every wire of the circuit. The weights are pu
 
 A sealed 256-byte page does not fit the 255 bytes of a short APDU, or the 272-byte buffer of the operating system's USB stack. So the app brings the SDK's own USB stack (`DISABLE_OS_IO_STACK_USE`) with a 320-byte buffer, and the host sends long answers as extended APDUs.
 
-A run's commands come over HID or over the SDK's WebUSB interface, whichever the host uses. WebUSB carries the same APDUs in the same 64-byte reports, through the same lock check. On the Flex the two are equally fast. A patch to the SDK's WebUSB code takes 20 minutes off a run. See USB transport.
+A run's commands come over HID or over the SDK's WebUSB interface, whichever the host uses. WebUSB carries the same APDUs in the same 64-byte reports, through the same lock check. On the Flex the two are equally fast. See USB transport.
 
 If the link drops, a run carries on where it was, as long as the app stays open. The host asks the app to send its last request again (`SESSION_INS_REPEAT`) and answers that. The device never goes back a step. It sends again the bytes it sent before, sealed as they were. A run whose app was closed, or whose device lost power, has to start over: the keys to its pages were in RAM.
 
@@ -82,7 +82,7 @@ To run on a Ledger, copy `host/`, `rt/gf.c`, `rt/gf.h`, `build/gf_powers.h`, `da
 WEBUSB=1 host/device.sh build/flex flex
 ```
 
-With `BULK=1`, `app/build.sh` builds against an SDK with the WebUSB patch (`app/sdk-webusb-bulk.patch`). Without `WEBUSB=1` the run goes over HID. WebUSB also needs `libusb1` in `venv/`. `host/speculos.sh` takes `WEBUSB=1` too.
+Without `WEBUSB=1` the run goes over HID. WebUSB also needs `libusb1` in `venv/`. `host/speculos.sh` takes `WEBUSB=1` too.
 
 The script waits for each of those steps, and prints what the USB link measured at the end. A locked device refuses commands before the app sees them, and a run is far longer than any auto-lock. So every 64 requests the app asks the operating system to put the lock off (`BOLOS_UX_DELAY_LOCK`), by 2 minutes (30 seconds in the builds up to the 92-minute run). With it goes a wake-up call (`BOLOS_UX_WAKE_UP`) for the power-off timer, which is separate. If the device locks anyway, the server tries the same command again until it is unlocked, and the run carries on.
 
@@ -135,7 +135,7 @@ Measured with the Nano S Plus and Flex builds in Speculos, unless marked otherwi
 | Bytes moved | 72 MB to the device, 43 MB from it | 77 MB and 45 MB |
 | USB reports of 64 bytes, computed from the message sizes | 2,229,890 | 2,368,254 |
 | Prover memory | WebAssembly memory grows to 9.4 MB, 1 MB of it a stack region that is mostly unused. The host ends up holding 33,528 sealed pages | The same |
-| Time on a device | Not measured | 87 minutes 38 seconds with the WebUSB patch. Not timed without it |
+| Time on a device | Not measured | 87 minutes 38 seconds with a patched SDK, which is not in this change. Not timed without it |
 
 Stax and Apex apps build too, at 404,054 and 403,491 bytes, and have not been run. At the end of an emulator run over HID `host/serve.py` prints an estimate from the rates of the first device run.
 
@@ -317,18 +317,9 @@ What the app's own interface showed about bulk endpoints on the Flex, each timed
 - A small app that only times USB found no faster way in (21 December, over raw bulk endpoints). A packet into the device took 1.74 ms with one endpoint, and the same with two or three open at once. The operating system refuses two of the USB chip's commands in one call, with status -24. An isochronous endpoint of 64 bytes took the device off USB and closed the app. A page's 281 bytes and the request for it took 10.2 ms, before any work on them.
 - Answering a swap while the page it hands over was still arriving gained nothing. The secure element takes one packet at a time, whichever way it is going.
 
-So most of the difference between the two runs is in the SDK's hands. `app/sdk-webusb-bulk.patch` changes one file of the SDK, `usbd_ledger_webusb.c`: its WebUSB endpoints become bulk endpoints, and it hands the USB chip up to three reports in one send, from a buffer of 192 bytes. The APDUs, their framing and the lock check stay as they are. The build here, timed on the Flex on 21 December without and with it:
+So most of the difference between the two runs is in the SDK's hands, and an app cannot make it up on its own. A patch to the SDK that does is kept as a separate change on top of this one. The runs marked as over bulk endpoints used it.
 
-| | The SDK's WebUSB | With the patch |
-|---|---|---|
-| Into the device | 43.0 minutes, 1.80 ms a report | 35.1 minutes, 1.47 ms a report |
-| Waiting for the device's next request | 39.9 minutes, 7.36 ms a request | 42.5 minutes, 7.83 ms a request |
-| Out of it | 23.2 minutes, 2.26 ms a report | 7.9 minutes, 0.77 ms a report |
-| Whole run | 106 minutes 19 seconds | 85 minutes 43 seconds |
-
-The wait is longer because the app now prepares three reports before it sends the first. An app cannot make this change on its own. It needs Ledger to take it into the SDK.
-
-The emulator serves HID. WebUSB is the same reports on endpoint 3 and not 2, and `host/speculos_webusb.py` moves them there, and splits the sends of a `BULK=1` build. The Flex build gives the expected proof that way:
+The emulator serves HID. WebUSB is the same reports on endpoint 3 and not 2, and `host/speculos_webusb.py` moves them there. The Flex build gives the expected proof that way:
 
 ```bash
 WEBUSB=1 host/speculos.sh flex
@@ -576,7 +567,7 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **One finished device run of this version, on one Flex.** It was with the WebUSB patch. The twelve other finished runs are of the version before it. One run of that version, without the wake-up call, stopped halfway. The power-off timer is the likely cause, not a proven one (see Locking, as seen on the device). `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
+- **One finished device run of this version, on one Flex.** It was with a patched SDK, which is not in this change. The twelve other finished runs are of the version before it. One run of that version, without the wake-up call, stopped halfway. The power-off timer is the likely cause, not a proven one (see Locking, as seen on the device). `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
 - **The spending key is made up.** It is a constant in `app/src/session.c`, and so are the data it signs. A product takes the key from the wallet's seed and shows the user what they agree to.
 - **The public files are not authenticated.** The key and step stream are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.
 - **The page seal puts Ledger's ChaCha20 and keyed BLAKE3 together as encrypt then MAC**, and that composition needs review. The tag covers the nonce and the encrypted page, and is checked before the page is decrypted. Neither has the protection against power analysis that the hardware AES has. Nor does the prover's own arithmetic on the witness.
