@@ -2,7 +2,7 @@
 
 A Ledger Nano S Plus has 40 KB of RAM. The low-memory Hinoki prover needs several megabytes. This prototype runs the prover on the Ledger anyway by keeping 25 KB of the prover's memory in RAM and parking the rest on the host, one encrypted 256-byte page at a time.
 
-It produces the same 59,446-byte proof as the Keystone run, byte for byte, in Ledger's emulator (Speculos), as a Nano S Plus app and as a Flex app. A real Flex has produced it too: in 4 hours 58 minutes with the first device build, in 92 minutes 30 seconds on 20 December with the build that halves the requests and moves them over a second USB interface, in 86 minutes 15 seconds later that day with a faster seal and less paged arithmetic, in 61 minutes 48 seconds that evening with 256 KB of the app's own flash as a store for pages, and in 56 minutes 22 seconds in the run after it with the prover's Rust built a step further for speed, and in 53 minutes 9 seconds in a sixth run with the 32-bit carry-less product in assembly. On 21 December a build with no store in flash, under the SDK's 400 KB, and with a seal made of Ledger's own code took 78 minutes 52 seconds over a USB interface of its own, and 107 minutes 49 seconds over HID with ordinary APDUs. The build here has only the second way, and has some later changes that no device has finished a run with. It is not safe to ship. See Limits.
+It produces the same 59,446-byte proof as the Keystone run, byte for byte, in Ledger's emulator (Speculos), as a Nano S Plus app and as a Flex app. A real Flex has produced it too: in 4 hours 58 minutes with the first device build, in 92 minutes 30 seconds on 20 December with the build that halves the requests and moves them over a second USB interface, in 86 minutes 15 seconds later that day with a faster seal and less paged arithmetic, in 61 minutes 48 seconds that evening with 256 KB of the app's own flash as a store for pages, and in 56 minutes 22 seconds in the run after it with the prover's Rust built a step further for speed, and in 53 minutes 9 seconds in a sixth run with the 32-bit carry-less product in assembly. On 21 December a build with no store in flash, under the SDK's 400 KB, and with a seal made of Ledger's own code took 78 minutes 52 seconds over a USB interface of its own, and 107 minutes 49 seconds over HID with ordinary APDUs. The build here takes only ordinary APDUs. It took 106 minutes 19 seconds over the SDK's WebUSB interface, and 85 minutes 43 seconds with a small patch to that interface. It is not safe to ship. See Limits.
 
 ## How it works
 
@@ -22,7 +22,7 @@ The ring switch needs a weight for every wire of the circuit. The weights are pu
 
 A sealed 256-byte page does not fit the 255 bytes of a short APDU, or the 272-byte buffer of the operating system's USB stack. So the app brings the SDK's own USB stack (`DISABLE_OS_IO_STACK_USE`) with a 320-byte buffer, and the host sends long answers as extended APDUs.
 
-A run's commands come over HID or over the SDK's WebUSB interface, whichever the host uses. WebUSB carries the same APDUs in the same 64-byte reports, through the same lock check. On the Flex the two are equally fast. See USB transport.
+A run's commands come over HID or over the SDK's WebUSB interface, whichever the host uses. WebUSB carries the same APDUs in the same 64-byte reports, through the same lock check. On the Flex the two are equally fast. A patch to the SDK's WebUSB code takes 20 minutes off a run. See USB transport.
 
 A build can also keep pages in the app's own flash, between RAM and the host (`PG_STORE_SLOTS`). The fastest device run so far is such a build. Its pages in flash are not sealed. See A store in the app's flash.
 
@@ -72,7 +72,7 @@ To run on a Ledger, copy `host/`, `rt/gf.c`, `rt/gf.h`, `build/gf_powers.h`, `da
 WEBUSB=1 host/device.sh build/flex flex
 ```
 
-Without `WEBUSB=1` the run goes over HID. WebUSB also needs `libusb1` in `venv/`. `host/speculos.sh` takes `WEBUSB=1` too.
+With `BULK=1`, `app/build.sh` builds against an SDK with the WebUSB patch (`app/sdk-webusb-bulk.patch`). Without `WEBUSB=1` the run goes over HID. WebUSB also needs `libusb1` in `venv/`. `host/speculos.sh` takes `WEBUSB=1` too.
 
 The script waits for each of those steps, and prints what the USB link measured at the end. A locked device refuses commands before the app sees them, and a run is far longer than any auto-lock. So every 64 requests the app asks the operating system to put the lock off (`BOLOS_UX_DELAY_LOCK`), by 2 minutes (30 seconds in the builds up to the 92-minute run). If the device locks anyway, the server tries the same command again until it is unlocked, and the run carries on.
 
@@ -117,13 +117,13 @@ Measured with the Nano S Plus build in Speculos, unless marked otherwise.
 | Bytes moved | 72 MB to the device, 42 MB from it |
 | USB reports | 2,219,398 of 64 bytes (computed from the message sizes) |
 | Prover memory | WebAssembly memory grows to 9.4 MB, 1 MB of it a stack region that is mostly unused. The host ends up holding 33,531 sealed pages |
-| Time on a device | Not measured for the Nano S Plus. On a Flex, 107 minutes 49 seconds over HID for a build that fits the SDK's 400 KB. With a USB interface of the app's own, since taken out, 78 minutes 52 seconds for that build, and 53 minutes 9 seconds for one with a store in flash, the prover built at `s` and the carry-less product in assembly |
+| Time on a device | Not measured for the Nano S Plus. On a Flex, 106 minutes 19 seconds for the build here, and 85 minutes 43 seconds with the WebUSB patch. With a USB interface of the app's own, since taken out, 78 minutes 52 seconds for the build before it, and 53 minutes 9 seconds for one with a store in flash, the prover built at `s` and the carry-less product in assembly |
 
 No Nano S Plus has been timed. The Flex build has the smaller cache and takes 325,529 requests. It is 405,091 bytes of flash and uses 6,112 of its 7,200 bytes of stack. See On a Ledger Flex. At the end of an emulator run over HID `host/serve.py` prints an estimate from the rates of the first device run.
 
 ### On a Ledger Flex
 
-Eight full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte:
+Ten full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte:
 
 | Run | Build | Requests | Time |
 |---|---|---|---|
@@ -135,6 +135,8 @@ Eight full runs, all on one Flex (OS 1.7.2), each ending with the proof the devi
 | 20 December, 20:11 | `build/flex-s-asm-store1024`: the 32-bit carry-less product in assembly | 196,159 | 53 minutes 9 seconds |
 | 21 December, 11:52 | `build/flex-blake3-probe`: no store, the prover at `z`, the seal from the SDK's ChaCha20 and BLAKE3, a lock check for each request | 314,586 | 78 minutes 52 seconds |
 | 21 December, 13:11, over HID | The same build, with ordinary APDUs | 314,586 | 107 minutes 49 seconds |
+| 21 December, 15:10, over the SDK's WebUSB | `build/flex-trimmed`: small field operations kept out of paged memory, seven prover changes taken out | 325,529 | 106 minutes 19 seconds |
+| 21 December, 16:58, over WebUSB with bulk endpoints | `build/flex-bulk`: the same, with the SDK patched | 325,529 | 85 minutes 43 seconds |
 
 The second to the sixth went over the app's own USB interface, and so did the seventh. That interface is gone: see USB transport.
 
@@ -258,7 +260,7 @@ A HID report took about 2 ms on the Flex for each 64 bytes, and reports are the 
 
 The first five device runs of 20 December and the first of 21 December moved a run's traffic to a USB interface of the app's own, with two bulk endpoints and messages that were not APDUs. It is gone. Ledger's rules make APDUs the only way into an app, and its messages did not pass the SDK's lock check until the app made one itself.
 
-The app now takes ordinary APDUs over HID or over the SDK's WebUSB interface. WebUSB is no faster. The SDK declares its endpoints as interrupt endpoints that are polled once a millisecond, as HID's are, and in the first two minutes of a run on the Flex it made 7,848 requests where HID made 7,854. The SDK's smart card interface (CCID) does have bulk endpoints, but takes short APDUs only, and a sealed page does not fit one.
+The app now takes ordinary APDUs over HID or over the SDK's WebUSB interface. As the SDK has it, WebUSB is no faster. The SDK declares its endpoints as interrupt endpoints that are polled once a millisecond, as HID's are, and in the first two minutes of a run on the Flex it made 7,848 requests where HID made 7,854. The SDK's smart card interface (CCID) does have bulk endpoints, but takes short APDUs only, and a sealed page does not fit one.
 
 The same build, timed on the Flex on 21 December both ways:
 
@@ -280,9 +282,18 @@ What the app's own interface showed about bulk endpoints on the Flex, each timed
 - A send of 255 bytes failed 33 seconds in.
 - Answering a swap while the page it hands over was still arriving gained nothing. The secure element takes one packet at a time, whichever way it is going.
 
-So most of the difference between the two runs is in the SDK's hands. WebUSB with bulk endpoints, and three reports to a send, would carry the same APDUs at about the speed the app's own interface had. That has not been built.
+So most of the difference between the two runs is in the SDK's hands. `app/sdk-webusb-bulk.patch` changes one file of the SDK, `usbd_ledger_webusb.c`: its WebUSB endpoints become bulk endpoints, and it hands the USB chip up to three reports in one send, from a buffer of 192 bytes. The APDUs, their framing and the lock check stay as they are. The build here, timed on the Flex on 21 December without and with it:
 
-The emulator serves HID. WebUSB is the same reports on endpoint 3 and not 2, and `host/speculos_webusb.py` moves them there. The Flex build gives the expected proof that way:
+| | The SDK's WebUSB | With the patch |
+|---|---|---|
+| Into the device | 43.0 minutes, 1.80 ms a report | 35.1 minutes, 1.47 ms a report |
+| Waiting for the device's next request | 39.9 minutes, 7.36 ms a request | 42.5 minutes, 7.83 ms a request |
+| Out of it | 23.2 minutes, 2.26 ms a report | 7.9 minutes, 0.77 ms a report |
+| Whole run | 106 minutes 19 seconds | 85 minutes 43 seconds |
+
+The wait is longer because the app now prepares three reports before it sends the first. An app cannot make this change on its own. It needs Ledger to take it into the SDK.
+
+The emulator serves HID. WebUSB is the same reports on endpoint 3 and not 2, and `host/speculos_webusb.py` moves them there, and splits the sends of a `BULK=1` build. The Flex build gives the expected proof that way:
 
 ```bash
 WEBUSB=1 host/speculos.sh flex
@@ -516,7 +527,7 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **Eight finished device runs, on one Flex.** None is of the build here. The field operations kept out of paged memory and the seven changes taken out are later than the eighth run. No device has finished a run with them. `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
+- **Ten finished device runs, on one Flex.** `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
 - **The weight check's point is not secret here.** It is derived from the prover's blinding seed, and in this prototype that seed sits in the witness file, which the host serves. A host that read the file could work the point out and pass wrong weights. A product draws the seed on the device for each proof, and the point with it.
 - **The witness comes from a file.** The device does not derive it from a key yet. This is the same shortcut the Keystone benchmark takes.
 - **The public files are not authenticated.** The key, step stream and witness are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.
