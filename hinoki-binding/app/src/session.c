@@ -48,7 +48,8 @@ static const uint8_t* answer;
 // The requests this run has made.
 static uint32_t asks;
 
-// The requests of a whole run, from the emulator. Only the progress on the screen depends on it.
+// About the requests of a whole run, from the emulator. They vary by a fifth of a percent with the
+// challenges. Only the progress on the screen depends on this.
 #ifdef HAVE_SE_TOUCH
 #define RUN_REQUESTS 325529
 #else

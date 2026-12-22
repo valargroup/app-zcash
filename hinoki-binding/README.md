@@ -26,7 +26,7 @@ A run's commands come over HID or over the SDK's WebUSB interface, whichever the
 
 If the link drops, a run carries on where it was, as long as the app stays open. The host asks the app to send its last request again (`SESSION_INS_REPEAT`) and answers that. The device never goes back a step. It sends again the bytes it sent before, sealed as they were. A run whose app was closed, or whose device lost power, has to start over: the keys to its pages were in RAM.
 
-During a run the screen shows how far it is, as a bar and a percentage. The app counts its requests, and a build makes the same number in every run (`RUN_REQUESTS` in `app/src/session.c`). The host sees each request anyway, so the count tells it nothing. Stopping a run takes holding a button, or pressing both on a Nano.
+During a run the screen shows how far it is, as a bar and a percentage. The app counts its requests and sets the count against that of a whole run (`RUN_REQUESTS` in `app/src/session.c`). A run's count follows the verifier's challenges and moves little: 287,530 to 288,068 page round trips over five keys and seeds in the simulator. The host sees each request anyway, so the count tells it nothing. Stopping a run takes holding a button, or pressing both on a Nano.
 
 The app sends its requests with a function of its own (`send_request`). While the SDK's own send waits for a message to go out, it drops the touches, button presses and timer ticks that arrive, and during a run that is most of them.
 
