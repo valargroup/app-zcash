@@ -2,11 +2,13 @@
 
 A Ledger Nano S Plus has 40 KB of RAM. The low-memory Hinoki prover needs several megabytes. This prototype runs the prover on the Ledger anyway by keeping 25 KB of the prover's memory in RAM and parking the rest on the host, one encrypted 256-byte page at a time.
 
-It produces the same 59,446-byte proof as the Keystone run, byte for byte, in Ledger's emulator (Speculos), as a Nano S Plus app and as a Flex app. A real Flex has produced it too: in 4 hours 58 minutes with the first device build, in 92 minutes 30 seconds on 20 December with the build that halves the requests and moves them over a second USB interface, in 86 minutes 15 seconds later that day with a faster seal and less paged arithmetic, in 61 minutes 48 seconds that evening with 256 KB of the app's own flash as a store for pages, and in 56 minutes 22 seconds in the run after it with the prover's Rust built a step further for speed, and in 53 minutes 9 seconds in a sixth run with the 32-bit carry-less product in assembly. On 21 December a build with no store in flash, under the SDK's 400 KB, and with a seal made of Ledger's own code took 78 minutes 52 seconds over a USB interface of its own, and 107 minutes 49 seconds over HID with ordinary APDUs. The build here takes only ordinary APDUs. It took 106 minutes 19 seconds over the SDK's WebUSB interface, and 85 minutes 43 seconds with a small patch to that interface. It is not safe to ship. See Limits.
+The proof is orchard's key switch authorization, the one a Keystone makes. The app works out its witness from a spending key on the device, and orchard's verifier, which a phone runs, accepts the proof. That is so in Ledger's emulator (Speculos), as a Nano S Plus app and as a Flex app, both under the SDK's 400 KB. The build here takes only ordinary APDUs.
+
+This version has not made a whole proof on a real device yet. The device times in this file are from the version before 22 December, which had an older copy of the prover, an older statement of about the same size and a witness read from a file. A real Flex made that proof in 106 minutes 19 seconds over the SDK's WebUSB interface, and in 85 minutes 43 seconds with a small patch to that interface. The version here makes about the same number of requests (324,839 against 325,529 in the emulator), and works out its witness in 21 seconds (measured on the Flex), so a run should take about as long. It is not safe to ship. See Limits.
 
 ## How it works
 
-The prover is the Keystone `no_std` port, compiled to WebAssembly and then to C with `wasm2c`. Every memory access in the generated C goes through a small page cache instead of a flat array. On a miss the app asks the host for the page and, if it needs the room, hands a page back.
+The prover is halo2's device prover, the one a Keystone's firmware depends on, compiled to WebAssembly and then to C with `wasm2c`. Every memory access in the generated C goes through a small page cache instead of a flat array. On a miss the app asks the host for the page and, if it needs the room, hands a page back.
 
 The host is not trusted with the pages. Each page leaves the device sealed, encrypted with ChaCha20 and then given a tag with keyed BLAKE3, under keys drawn at the start of the run. The nonce is the page's kind, number and version counter, so the host cannot swap two pages or return an old copy. The counters live in pages of their own, sealed the same way, with a 16-bit root counter for each kept in RAM. A counter is one byte. The few pages written out more than 127 times are kept in a small table in RAM (see Less work for each access and each packet).
 
@@ -16,9 +18,11 @@ When the prover frees a buffer, the allocator tells the page cache. Those pages 
 
 Field arithmetic in GF(2^128) runs natively, outside the paged memory.
 
-The circuit's schedule is public. The host expands it once into a stream of steps in evaluation order, and the device reads it a step at a time. It never decodes a schedule chunk into paged memory. The stream is 325 KB for 347,396 steps. See The step stream.
+The witness is made on the device, so the host never has it. `app/src/witness.c` takes the spending key through the statement's four BLAKE2b hashes, the reductions of three of them, and one curve multiplication in 64 steps, and writes the 6,986 values the prover reads straight into its memory. The hashes and the curve are the operating system's. See The witness.
 
-The ring switch needs a weight for every wire of the circuit. The weights are public: they follow from the schedule and three of the verifier's challenges. Working them out means walking the schedule backwards with a table of 377,000 running sums, which is what paged worst. So the host does the walk and streams the weights, and the device checks them. See The host's weights.
+The circuit's schedule is public. The host expands it once into a stream of steps in evaluation order, and the device reads it a step at a time. It never decodes a schedule chunk into paged memory. The stream is 422 KB. See The step stream.
+
+The ring switch needs a weight for every wire of the circuit. The weights are public: they follow from the schedule and three of the verifier's challenges. Working them out means walking the schedule backwards with a table of 350,000 running sums, which is what paged worst. So the host does the walk and streams the weights, and the device checks them. See The host's weights.
 
 A sealed 256-byte page does not fit the 255 bytes of a short APDU, or the 272-byte buffer of the operating system's USB stack. So the app brings the SDK's own USB stack (`DISABLE_OS_IO_STACK_USE`) with a 320-byte buffer, and the host sends long answers as extended APDUs.
 
@@ -26,7 +30,7 @@ A run's commands come over HID or over the SDK's WebUSB interface, whichever the
 
 If the link drops, a run carries on where it was, as long as the app stays open. The host asks the app to send its last request again (`SESSION_INS_REPEAT`) and answers that. The device never goes back a step. It sends again the bytes it sent before, sealed as they were. A run whose app was closed, or whose device lost power, has to start over: the keys to its pages were in RAM.
 
-During a run the screen shows how far it is, as a bar and a percentage. The app counts its requests and sets the count against that of a whole run (`RUN_REQUESTS` in `app/src/session.c`). A run's count follows the verifier's challenges and moves little: 287,530 to 288,068 page round trips over five keys and seeds in the simulator. The host sees each request anyway, so the count tells it nothing. Stopping a run takes holding a button, or pressing both on a Nano.
+During a run the screen shows how far it is, as a bar and a percentage. The app counts its requests and sets the count against that of a whole run (`RUN_REQUESTS` in `app/src/session.c`). A run's count follows the verifier's challenges and moves little: 287,739 to 289,260 page round trips over 40 seeds in the simulator. The host sees each request anyway, so the count tells it nothing. Stopping a run takes holding a button, or pressing both on a Nano.
 
 The app sends its requests with a function of its own (`send_request`). While the SDK's own send waits for a message to go out, it drops the touches, button presses and timer ticks that arrive, and during a run that is most of them.
 
@@ -34,13 +38,13 @@ A build can also keep pages in the app's own flash, between RAM and the host (`P
 
 ## Layout
 
-- `core/` is the prover as a `wasm32` library. `core/src/hinoki_prover` is the Keystone port. The changes made for the Ledger are marked `// Ledger:`.
+- `core/` is the prover as a `wasm32` library. `core/src/plonk/hinoki` is halo2's prover, at the path its own visibility rules expect. The changes made for the Ledger are marked `Ledger:`.
 - `rt/` is the paged memory (`pg_cache.c`), the hooks that point `wasm2c`'s loads and stores at it, and the native field arithmetic (`gf.c`). `rt/prover_wasm.sh` builds the prover's WebAssembly as a device gets it, for the app, the simulator and the leak check alike.
-- `app/` is the Ledger app. `app/src/session.h` describes the protocol.
+- `app/` is the Ledger app. `app/src/session.h` describes the protocol. `app/src/witness.c` makes the witness, in the order `app/order.py` writes to `order.h`.
 - `host/serve.py` is the host side. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs the app in the emulator, and `host/device.sh` loads it on a Ledger and runs it there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_webusb.py` has the emulator serve WebUSB's endpoints.
 - `sim/` runs the same paged prover on the Mac with counters and a miss profile. `sim/trace.sh` checks whether page requests follow secrets, and `sim/diverge.py` finds the first access that does. `sim/check.sh` runs that and the proof check after a rebuild. `sim/profile.sh` prints where a stage's page misses come from. `sim/model.c` replays a page trace under other cache sizes and policies. `sim/public.py` compares the pages moved by runs under different secrets, to find the ones whose contents are public.
-- `probe/` runs the prover natively. `probe … --expand` writes the step stream.
-- `data/` holds the key, schedule frames and witness from the Keystone run, the step stream, and two more witnesses under other spending keys.
+- `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream and, for the simulator, a witness. `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard.
+- `data/` is written by `sim/data.sh` with the probe: those files for a made-up spending key, and for two more.
 
 ## Build and run
 
@@ -72,7 +76,7 @@ Flex and Stax have 36 KB of RAM, so their build takes a smaller cache: 81 data p
 app/build.sh flex PG_SLOTS=81 PG_SLOTS_POW2=128 PG_COUNTER_SLOTS=10
 ```
 
-To run on a Ledger, copy `host/`, `rt/gf.c`, `rt/gf.h`, `build/gf_powers.h`, `data/`, the expected proof and the app's `app.apdu` and `app.elf` to the machine it is plugged into. That machine needs a `venv/` with `hidapi` and `ledgerblue`. Then someone at the device unlocks it, approves the install and opens "Hinoki binding".
+To run on a Ledger, copy `host/`, `rt/gf.c`, `rt/gf.h`, `build/gf_powers.h`, `data/` and the app's `app.apdu` and `app.elf` to the machine it is plugged into. That machine needs a `venv/` with `hidapi` and `ledgerblue`. Then someone at the device unlocks it, approves the install and opens "Hinoki binding".
 
 ```bash
 WEBUSB=1 host/device.sh build/flex flex
@@ -120,24 +124,24 @@ app/build.sh flex PG_SLOTS=81 PG_SLOTS_POW2=128 PG_COUNTER_SLOTS=10 PROBE=4
 
 ## Results
 
-Measured with the Nano S Plus build in Speculos, unless marked otherwise.
+Measured with the Nano S Plus and Flex builds in Speculos, unless marked otherwise.
 
-| | |
-|---|---|
-| Proof | 59,446 bytes, identical to the expected proof |
-| RAM | 34,404 bytes of statics (25,344 of them the cache's data pages) and a 6,556-byte stack region, of which the run used 6,104 |
-| Flash | 406,614 of 409,600 bytes |
-| Requests to the host | 305,773: 267,880 page swaps, 37,650 stream reads and the rest setup |
-| Bytes moved | 72 MB to the device, 42 MB from it |
-| USB reports | 2,219,398 of 64 bytes (computed from the message sizes) |
-| Prover memory | WebAssembly memory grows to 9.4 MB, 1 MB of it a stack region that is mostly unused. The host ends up holding 33,531 sealed pages |
-| Time on a device | Not measured for the Nano S Plus. On a Flex, 106 minutes 19 seconds for the build here, and 85 minutes 43 seconds with the WebUSB patch. With a USB interface of the app's own, since taken out, 78 minutes 52 seconds for the build before it, and 53 minutes 9 seconds for one with a store in flash, the prover built at `s` and the carry-less product in assembly |
+| | Nano S Plus | Flex |
+|---|---|---|
+| Proof | 59,606 bytes in one run, and orchard's verifier accepts it. The size varies by run | 59,414 bytes, the same |
+| RAM | 34,404 bytes of statics (25,344 of them the cache's data pages) and a 6,548-byte stack region, of which the run used 6,064 | A 7,132-byte stack region, of which the run used 6,064 |
+| Flash | 404,550 of 409,600 bytes | 404,051 of 409,600 bytes |
+| Requests to the host | 306,064: 269,812 page swaps, 36,019 file reads and the rest setup | 324,839: 288,588 page swaps |
+| Bytes moved | 72 MB to the device, 43 MB from it | 77 MB and 45 MB |
+| USB reports of 64 bytes, computed from the message sizes | 2,229,890 | 2,368,254 |
+| Prover memory | WebAssembly memory grows to 9.4 MB, 1 MB of it a stack region that is mostly unused. The host ends up holding 33,528 sealed pages | The same |
+| Time on a device | Not measured | This version is not timed yet. The one before it took 106 minutes 19 seconds, and 85 minutes 43 seconds with the WebUSB patch |
 
-No Nano S Plus has been timed. The Flex build has the smaller cache and takes 325,529 requests. With the WebUSB patch it is 406,627 bytes of flash and uses 6,104 of its 6,956 bytes of stack. See On a Ledger Flex. At the end of an emulator run over HID `host/serve.py` prints an estimate from the rates of the first device run.
+Stax and Apex apps build too, at 404,054 and 403,491 bytes, and have not been run. At the end of an emulator run over HID `host/serve.py` prints an estimate from the rates of the first device run.
 
 ### On a Ledger Flex
 
-Twelve full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte:
+Twelve full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte. All are of the version before 22 December: an older copy of the prover, an older statement and a witness from a file. The parts of this section and the ones after it that give times or counts are of that version too, unless they say otherwise.
 
 | Run | Build | Requests | Time |
 |---|---|---|---|
@@ -381,7 +385,7 @@ The first version had 128-byte pages and a 16 KB cache. Late in this work the pr
 
 ## Page requests and secrets
 
-The host sees which page the device asks for and when. `sim/trace.sh` runs the prover with the verifier's challenges held fixed, under two blinding seeds and three spending keys. For each stage it compares the order of the pages touched and of the buffers freed, and the work between touches, which is what timing would show.
+The host sees which page the device asks for and when. `sim/trace.sh` runs the prover with the verifier's challenges held fixed, under three blinding seeds and three spending keys. For each stage it compares the order of the pages touched and of the buffers freed, and the work between touches, which is what timing would show.
 
 Every stage now agrees across all five runs. The first version differed in ten of seventeen stages.
 
@@ -389,13 +393,27 @@ The check runs on the prover as a device build gets it: the same Rust level and 
 
 Until 20 December the check ran on the simulator's build, at level 3, and was clean there, while every device build was at `z` or `s`. At those levels the BitZ stage differed. Two choices in `pcs/bitz`, both in code the port had unchanged, had become a branch or a read from one of two addresses: the last step of `Canonical::double`, and the sign of a coefficient in `pallas_bridge`. Each follows a value the verifier has too, a pad weight or a column the proof announces, so neither told the host a secret. But the check cannot tell such a difference from a real one, and one could have hidden behind them. Both are now free of branches, and the table is clean at `z` and at `s`. The proof and the page requests did not change, and the run makes 1.2 million more paged accesses of 668 million. The device runs so far were of builds without these two changes.
 
+The check starts where the prover has its witness. The app's own code makes it before that, with no branch or address that depends on a secret, and it hands the values over front to back. Flex builds with three different spending keys sent the same first 22,975 requests in the emulator, which takes in the whole witness and the prover's first two stages. After that a run's requests follow its public seed and challenges.
+
 This is a test, not a proof. It covers the inputs it was run with. Two things it holds fixed are public in a real run: the challenges, and the seed of the BEEP mixer, which the proof publishes.
+
+## The witness
+
+The prover reads 6,986 values: bits, nibbles, words and curve coordinates that all follow from the spending key. halo2 makes them by running the circuit, which as WebAssembly takes twice the flash an app may have, and whose table lookups by secret digits would show in the page requests. `app/src/witness.c` works them out directly instead:
+
+- It hashes the spending key for ask, nk and rivk, and divides each hash by its modulus a bit at a time, always 512 steps. The quotient, the remainder and the carries that check them are the first values.
+- ak is ask times orchard's generator, four bits of ask at a time. The operating system does each multiplication, 128 in all, and the points on the way are the values the circuit wants. The rest is one modular inverse.
+- `app/src/order.h` is the order the prover reads them in, as 450 bytes of steps. `app/order.py` writes it from the order the key itself gives, and stops on a cell it does not know.
+
+It took 20.7 seconds on the Flex for each of three keys (measured, with the same C in an earlier build), and 2.5 KB of flash.
+
+`hinoki-probe witness 300` runs the same C on the build machine, with the operating system's calls done by orchard's own libraries, and compares every byte with orchard's witness for 300 spending keys. `sim/check.sh` runs it, and checks that `order.h` is what `app/order.py` writes.
 
 ## The host's weights
 
-The ring switch folds the witness against a weight for each of the circuit's 163,325 slots. A slot's weight is the weight of the gate that writes it plus the weight of every expression it appears in, and the circuit's 214,231 derived wires pass their own weights down the same way. The weights depend on the schedule and on three public challenges, and on nothing secret.
+The ring switch folds the witness against a weight for each of the circuit's 163,325 slots. A slot's weight is the weight of the gate that writes it plus the weight of every expression it appears in, and the circuit's 187,031 derived wires pass their own weights down the same way. The weights depend on the schedule and on three public challenges, and on nothing secret.
 
-`host/weights.c` works them out with one reverse walk of the step stream. The app sends the challenges in a `REQUEST_WEIGHTS` message, and reads the answer back as two more files: the slots' weights, then the derived wires', 16 bytes each.
+`host/weights.c` works them out with one reverse walk of the step stream. The app sends the challenges in a `REQUEST_WEIGHTS` message, and reads the answer back as two files: the slots' weights, then the derived wires', 16 bytes each.
 
 The device can't take them on trust. Its next messages are sums of weights times witness bits, so a host that chose the weights could read the witness out of the proof. For a made-up example, a weight of 1 on one slot and 0 on the rest turns a sum into that slot's bits.
 
@@ -406,13 +424,13 @@ So the device checks them before it uses them for anything that leaves it. Each 
 - The slot weights are read once for each pass of the stage. The first read gives a digest, the same random sum over the slot weights alone, and each later read has to match it.
 - A failed check stops the prover. Until the check passes, the weights only touch sealed memory.
 
-The check only holds while the host does not know the point. The point is derived from the prover's blinding seed, which this prototype reads from the witness file. See Limits.
+The check only holds while the host does not know the point. The point comes from the device's random number generator and never leaves the device.
 
 `sim/check.sh` flips one bit in the slots' weights, in the derived wires', and in the slots' on their second read. Each run stops.
 
 ## The step stream
 
-`probe … --expand` writes the schedule as one record for each step, in the order the prover takes them. The first version wrote every step out whole and came to 5.57 MB. The device reads the stream twice, which took 46,418 requests. The stream is now 325 KB, and the two reads take 2,712. The format is described in `core/src/hinoki_prover/lowmem/compact.rs`, and `host/weights.c` reads the same bytes.
+`hinoki-probe export` writes the schedule as one record for each step, in the order the prover takes them. The first version wrote every step out whole and came to 5.57 MB. The device reads the stream twice, which took 46,418 requests. The stream is now 422 KB, and the two reads take 3,514. The format is described in `core/src/plonk/hinoki/lowmem/compact.rs`, and `host/weights.c` reads the same bytes.
 
 - The counters are not written. Gates, products and derived wires are numbered in the order they come, and a gate writes the slot after the last one written.
 - A wire is written as its distance back from the counter it belongs to, which is a small number for most wires.
@@ -432,7 +450,7 @@ None of these changes the proof. Most do two things at once: the prover was tune
 - A commitment's cosets are encoded in two passes: the top four FFT stages in one, then the rest on 8 KB blocks that are hashed while still in the cache. The large code keeps its cosets instead of encoding them again at the opening.
 - The gate weight tables are split so that the part a walk cycles through is 1 KB, not 16 KB.
 - The allocator reports freed blocks to the page cache.
-- A large table that starts as zeros is not written to when it is made. `vec![zero; n]` wrote every page of it, so each page went to the host as zeros and came back when the table was filled. The allocator now hands such a block over with its pages marked fresh (`zeros` in `core/src/hinoki_shim.rs`).
+- A large table that starts as zeros is not written to when it is made. `vec![zero; n]` wrote every page of it, so each page went to the host as zeros and came back when the table was filled. The allocator now hands such a block over with its pages marked fresh (`zeros` in `core/src/memory.rs`).
 - `lowmem::active()` is a constant, which lets the compiler drop the full-memory prover.
 - `fixed-challenges` is a test-only feature used by `sim/trace.sh`.
 
@@ -545,15 +563,14 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **Twelve finished device runs, on one Flex.** One is of a build with the progress screen and `send_request`. The run before it, without the wake-up call, stopped halfway. The power-off timer is the likely cause, not a proven one (see Locking, as seen on the device). `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
-- **The weight check's point is not secret here.** It is derived from the prover's blinding seed, and in this prototype that seed sits in the witness file, which the host serves. A host that read the file could work the point out and pass wrong weights. A product draws the seed on the device for each proof, and the point with it.
-- **The witness comes from a file.** The device does not derive it from a key yet. This is the same shortcut the Keystone benchmark takes.
-- **The public files are not authenticated.** The key, step stream and witness are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.
+- **This version has not finished a run on a device.** Its witness has been made on a Flex, by the same C. The twelve finished runs, on one Flex, are of the version before it. The one before the last, without the wake-up call, stopped halfway. The power-off timer is the likely cause, not a proven one (see Locking, as seen on the device). `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
+- **The spending key is made up.** It is a constant in `app/src/session.c`, and so are the data it signs. A product takes the key from the wallet's seed and shows the user what they agree to.
+- **The public files are not authenticated.** The key and step stream are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.
 - **The page seal puts Ledger's ChaCha20 and keyed BLAKE3 together as encrypt then MAC**, and that composition needs review. The tag covers the nonce and the encrypted page, and is checked before the page is decrypted. Neither has the protection against power analysis that the hardware AES has. Nor does the prover's own arithmetic on the witness.
-- **Nano S Plus and Flex builds only.** The Flex build has 20 KB of data pages. It took 314,598 requests in the emulator and the same on the device. In the BEEP stage it takes 29,000 requests where the Nano S Plus build takes 16,000. In the simulator that stage's page reads stay high up to 84 data pages and halve at 96, so what a coset's encoding keeps in use seems to lie between the two. Stax has the same RAM and should build the same way, but was not built. The Nano X has 28 KB of RAM and is out of scope.
-- **The Flex's screens are plain.** The home screen is two lines and a Quit button. The SDK's home screen and its settings pages took 20 KB of flash, and with them the build had 564 bytes left. Without them, and with the progress screen, which took 1 KB, the build here has 2.9 KB to spare.
+- **Only the Nano S Plus and Flex builds have been run.** The Flex build has 20 KB of data pages. In the BEEP stage it takes 29,000 requests where the Nano S Plus build takes 16,000. In the simulator that stage's page reads stay high up to 84 data pages and halve at 96, so what a coset's encoding keeps in use seems to lie between the two. Stax has the same RAM and builds the same way, and Apex builds too, but neither has been run. The Nano X has 28 KB of RAM and is out of scope.
+- **The Flex's screens are plain.** The home screen is two lines and a Quit button. The SDK's home screen and its settings pages took 20 KB of flash, and with them the build had 564 bytes left. Without them, and with the progress screen, which took 1 KB, the build here has 5.5 KB to spare.
 - **Ledger's build image cannot build this.** It has no `wasm-opt`, `wasm2c` or Rust target for WebAssembly, and the generated C is not in the repository.
 - **The app holds off the auto-lock and the power-off** for as long as a run lasts. A product needs a decision on leaving a device unlocked for that long.
-- **Stack overflow** is caught only by the SDK's canary. In the emulator the Nano S Plus build uses 6,104 bytes of a 6,556-byte stack region, and the Flex build 6,104 of 6,956. A redraw of the progress takes 542 bytes on a Flex, and is put off while less than 800 are free. BLAKE3 keeps about 500 bytes of state on the stack while it tags a page.
+- **Stack overflow** is caught only by the SDK's canary. In the emulator the Nano S Plus build uses 6,064 bytes of a 6,548-byte stack region, and the Flex build 6,064 of 7,132. A redraw of the progress takes 542 bytes on a Flex, and is put off while less than 800 are free. BLAKE3 keeps about 500 bytes of state on the stack while it tags a page.
 - **The store in flash has three device runs**, keeps pages unsealed, and wears flash whose endurance is not known. See A store in the app's flash.
 - **A version counter that runs out stops the run.** A data page can be written out 32,512 times, and 128 pages can pass 127 times. In the simulator a run's busiest page is written out 501 times with the Flex's cache, and 71 pages pass 127.
