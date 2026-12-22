@@ -26,6 +26,8 @@ A run's commands come over HID or over the SDK's WebUSB interface, whichever the
 
 If the link drops, a run carries on where it was, as long as the app stays open. The host asks the app to send its last request again (`SESSION_INS_REPEAT`) and answers that. The device never goes back a step. It sends again the bytes it sent before, sealed as they were. A run whose app was closed, or whose device lost power, has to start over: the keys to its pages were in RAM.
 
+During a run the screen shows how far it is, as a bar and a percentage. The app counts its requests, and a build makes the same number in every run (`RUN_REQUESTS` in `app/src/session.c`). The host sees each request anyway, so the count tells it nothing. Stopping a run takes holding a button, or pressing both on a Nano.
+
 The app sends its requests with a function of its own (`send_request`). While the SDK's own send waits for a message to go out, it drops the touches, button presses and timer ticks that arrive, and during a run that is most of them.
 
 A build can also keep pages in the app's own flash, between RAM and the host (`PG_STORE_SLOTS`). The fastest device run so far is such a build. Its pages in flash are not sealed. See A store in the app's flash.
@@ -123,15 +125,15 @@ Measured with the Nano S Plus build in Speculos, unless marked otherwise.
 | | |
 |---|---|
 | Proof | 59,446 bytes, identical to the expected proof |
-| RAM | 34,360 bytes of statics (25,344 of them the cache's data pages) and a 6,592-byte stack region, of which the run used 6,112 |
-| Flash | 406,102 of 409,600 bytes |
+| RAM | 34,404 bytes of statics (25,344 of them the cache's data pages) and a 6,556-byte stack region, of which the run used 6,104 |
+| Flash | 406,614 of 409,600 bytes |
 | Requests to the host | 305,773: 267,880 page swaps, 37,650 stream reads and the rest setup |
 | Bytes moved | 72 MB to the device, 42 MB from it |
 | USB reports | 2,219,398 of 64 bytes (computed from the message sizes) |
 | Prover memory | WebAssembly memory grows to 9.4 MB, 1 MB of it a stack region that is mostly unused. The host ends up holding 33,531 sealed pages |
 | Time on a device | Not measured for the Nano S Plus. On a Flex, 106 minutes 19 seconds for the build here, and 85 minutes 43 seconds with the WebUSB patch. With a USB interface of the app's own, since taken out, 78 minutes 52 seconds for the build before it, and 53 minutes 9 seconds for one with a store in flash, the prover built at `s` and the carry-less product in assembly |
 
-No Nano S Plus has been timed. The Flex build has the smaller cache and takes 325,529 requests. It is 405,091 bytes of flash and uses 6,112 of its 7,200 bytes of stack. See On a Ledger Flex. At the end of an emulator run over HID `host/serve.py` prints an estimate from the rates of the first device run.
+No Nano S Plus has been timed. The Flex build has the smaller cache and takes 325,529 requests. With the WebUSB patch it is 406,115 bytes of flash and uses 6,104 of its 6,956 bytes of stack. See On a Ledger Flex. At the end of an emulator run over HID `host/serve.py` prints an estimate from the rates of the first device run.
 
 ### On a Ledger Flex
 
@@ -545,9 +547,9 @@ A second review with the same two models went on 20 December, while the timed ru
 - **The public files are not authenticated.** The key, step stream and witness are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.
 - **The page seal puts Ledger's ChaCha20 and keyed BLAKE3 together as encrypt then MAC**, and that composition needs review. The tag covers the nonce and the encrypted page, and is checked before the page is decrypted. Neither has the protection against power analysis that the hardware AES has. Nor does the prover's own arithmetic on the witness.
 - **Nano S Plus and Flex builds only.** The Flex build has 20 KB of data pages. It took 314,598 requests in the emulator and the same on the device. In the BEEP stage it takes 29,000 requests where the Nano S Plus build takes 16,000. In the simulator that stage's page reads stay high up to 84 data pages and halve at 96, so what a coset's encoding keeps in use seems to lie between the two. Stax has the same RAM and should build the same way, but was not built. The Nano X has 28 KB of RAM and is out of scope.
-- **The Flex's home screen is two lines and a Quit button.** The SDK's home screen and its settings pages took 20 KB of flash, and with them the build had 564 bytes left. Without them the build here has 4.5 KB to spare.
+- **The Flex's screens are plain.** The home screen is two lines and a Quit button. The SDK's home screen and its settings pages took 20 KB of flash, and with them the build had 564 bytes left. Without them, and with the progress screen, which took 1 KB, the build here has 3.4 KB to spare.
 - **Ledger's build image cannot build this.** It has no `wasm-opt`, `wasm2c` or Rust target for WebAssembly, and the generated C is not in the repository.
-- **The app holds off the auto-lock** for as long as a run lasts, and shows only its home screen meanwhile. A product needs a screen that says what the device is doing, and a decision on leaving a device unlocked for hours.
-- **Stack overflow** is caught only by the SDK's canary. In the emulator the Nano S Plus build uses 6,112 bytes of a 6,592-byte stack region, and the Flex build 6,112 of 7,200. BLAKE3 keeps about 500 bytes of state on the stack while it tags a page.
+- **The app holds off the auto-lock** for as long as a run lasts. A product needs a decision on leaving a device unlocked for that long.
+- **Stack overflow** is caught only by the SDK's canary. In the emulator the Nano S Plus build uses 6,104 bytes of a 6,556-byte stack region, and the Flex build 6,104 of 6,956. A redraw of the progress takes 542 bytes on a Flex, and is put off while less than 800 are free. BLAKE3 keeps about 500 bytes of state on the stack while it tags a page.
 - **The store in flash has three device runs**, keeps pages unsealed, and wears flash whose endurance is not known. See A store in the app's flash.
 - **A version counter that runs out stops the run.** A data page can be written out 32,512 times, and 128 pages can pass 127 times. In the simulator a run's busiest page is written out 501 times with the Flex's cache, and 71 pages pass 127.

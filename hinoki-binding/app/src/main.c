@@ -8,7 +8,11 @@
 #include "os_io.h"
 #include "os_io_legacy.h"
 #include "os_io_seph_cmd.h"
+#include "screen.h"
 #include "session.h"
+
+// The progress screen's changing line, which the screen keeps a pointer to.
+static char progress_line[32];
 
 #ifdef HAVE_SE_TOUCH
 // Leaves the app when its one button is touched.
@@ -18,17 +22,31 @@ static void on_touch(int token, uint8_t index) {
   os_sched_exit(-1);
 }
 
-// Draws the home screen: the app's name and a button to leave. The SDK's own home screen takes
-// several kilobytes more flash, which the Flex build does not have.
-static void show_home(void) {
+// Starts an empty screen whose buttons leave the app.
+static nbgl_layout_t* new_screen(void) {
   nbgl_layoutDescription_t description = {.tapTuneId = NBGL_NO_TUNE, .onActionCallback = on_touch};
-  nbgl_layout_t* layout = nbgl_layoutGet(&description);
+  return nbgl_layoutGet(&description);
+}
+
+// The app's name and a button. The SDK's own home screen takes several kilobytes more flash,
+// which the Flex build does not have.
+void show_home(void) {
+  nbgl_layout_t* layout = new_screen();
   nbgl_layoutAddText(layout, APPNAME, "Version " APPVERSION);
   nbgl_layoutButton_t button = {
       .text = "Quit", .style = BLACK_BACKGROUND, .onBottom = true, .tuneId = TUNE_TAP_CASUAL};
   nbgl_layoutAddButton(layout, &button);
   nbgl_layoutDraw(layout);
   nbgl_refresh();
+}
+
+void show_progress(uint32_t percent) {
+  snprintf(progress_line, sizeof(progress_line), "%d%%. Keep this app open.", percent);
+  nbgl_layout_t* layout = new_screen();
+  nbgl_layoutAddProgressBar(layout, "Proving your key", progress_line, percent);
+  nbgl_layoutAddLongPressButton(layout, "Hold to stop", 0, TUNE_TAP_CASUAL);
+  nbgl_layoutDraw(layout);
+  nbgl_refreshSpecial(FULL_COLOR_PARTIAL_REFRESH);
 }
 #else
 static const char* const info_types[] = {"Version"};
@@ -44,10 +62,29 @@ static void quit(void) {
   os_sched_exit(-1);
 }
 
-// Draws the SDK's home screen.
-static void show_home(void) {
+// The SDK's home screen.
+void show_home(void) {
   nbgl_useCaseHomeAndSettings(APPNAME, &C_app_16px, NULL, INIT_HOME_PAGE, NULL, &info_list, NULL,
                               quit);
+}
+
+// Leaves the app when both buttons are pressed.
+static void on_buttons(nbgl_layout_t* layout, nbgl_buttonEvent_t event) {
+  UNUSED(layout);
+  if (event == BUTTON_BOTH_PRESSED) {
+    quit();
+  }
+}
+
+void show_progress(uint32_t percent) {
+  snprintf(progress_line, sizeof(progress_line), "Proving key: %d%%", percent);
+  nbgl_layoutDescription_t description = {.onActionCallback = on_buttons};
+  nbgl_layoutProgressBar_t bar = {
+      .percentage = percent, .text = progress_line, .subText = "Press both to stop"};
+  nbgl_layout_t* layout = nbgl_layoutGet(&description);
+  nbgl_layoutAddProgressBar(layout, &bar);
+  nbgl_layoutDraw(layout);
+  nbgl_refresh();
 }
 #endif
 
@@ -244,6 +281,7 @@ void app_main(void) {
         session_failed(e);
       }
       FINALLY {
+        show_home();
       }
     }
     END_TRY;

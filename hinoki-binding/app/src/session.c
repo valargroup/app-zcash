@@ -10,6 +10,7 @@
 #include "os_utils.h"
 #include "pg_cache.h"
 #include "prover.h"
+#include "screen.h"
 #include "seal.h"
 #include "usbd_ledger.h"
 #include "ux.h"
@@ -44,7 +45,36 @@ static const uint8_t* answer;
 // call puts it off.
 #define LOCK_DELAY_EVERY 64
 #define LOCK_DELAY_MS 120000
+// The requests this run has made.
 static uint32_t asks;
+
+// The requests of a whole run, from the emulator. Only the progress on the screen depends on it.
+#ifdef HAVE_SE_TOUCH
+#define RUN_REQUESTS 325529
+#else
+#define RUN_REQUESTS 305773
+#endif
+static uint32_t percent_shown;
+
+// Draws the run's progress when it has moved by a percent. The prover can be so deep in its stack
+// that drawing doesn't fit, and then a later call draws it.
+static void update_progress(void) {
+  uint32_t percent = MIN(asks * 100 / RUN_REQUESTS, 99);
+  uint8_t here;
+  if (percent == percent_shown || (uint32_t)(&here - &_stack) < SCREEN_STACK) {
+    return;
+  }
+#ifdef HAVE_SE_TOUCH
+  // A new screen would start a hold of its button over.
+  io_touch_info_t touch;
+  touch_get_last_info(&touch);
+  if (touch.state == SEPROXYHAL_TAG_FINGER_EVENT_TOUCH) {
+    return;
+  }
+#endif
+  show_progress(percent);
+  percent_shown = percent;
+}
 
 // Starts to send `length` bytes of `request` and a status, and leaves the rest to the receive that
 // follows. The SDK's own send (os_io_tx_cmd) waits for the end and drops the touches, buttons and
@@ -69,6 +99,7 @@ static uint32_t ask(uint32_t length) {
     G_ux_params.u.lock_delay.delay_ms = LOCK_DELAY_MS;
     G_ux_params.len = sizeof(G_ux_params.u.lock_delay);
     os_ux(&G_ux_params);
+    update_progress();
   }
   send_request(length, 0x9000);
   int received = io_recv_command();
@@ -369,7 +400,9 @@ static uint32_t stack_used(void) {
 
 void session_run(void) {
   cx_trng_get_random_data((uint8_t*)page_key, sizeof(page_key));
+  asks = percent_shown = 0;
   stack_paint();
+  show_progress(0);
   pg_init();
   memset(&pg_stats, 0, sizeof(pg_stats));
   wasm2c_prover_instantiate(&instance, 0);
