@@ -4,7 +4,7 @@ A Ledger Nano S Plus has 40 KB of RAM. The low-memory Hinoki prover needs severa
 
 The proof is orchard's key switch authorization, the one a Keystone makes. The app works out its witness from a spending key on the device, and orchard's verifier, which a phone runs, accepts the proof. That is so in Ledger's emulator (Speculos), as a Nano S Plus app and as a Flex app, both under the SDK's 400 KB. The build here takes only ordinary APDUs.
 
-This version has not made a whole proof on a real device yet. The device times in this file are from the version before 22 December, which had an older copy of the prover, an older statement of about the same size and a witness read from a file. A real Flex made that proof in 106 minutes 19 seconds over the SDK's WebUSB interface, and in 85 minutes 43 seconds with a small patch to that interface. The version here makes about the same number of requests (324,839 against 325,529 in the emulator), and works out its witness in 21 seconds (measured on the Flex), so a run should take about as long. It is not safe to ship. See Limits.
+A real Flex made this proof, witness and all, in 87 minutes 38 seconds on 22 December (measured), over the SDK's WebUSB interface with a small patch to it. Without the patch this version has not been timed. The version before it took 106 minutes 19 seconds that way and 85 minutes 43 seconds with the patch, for about the same number of requests. That version had an older copy of the prover, an older statement of about the same size and a witness read from a file, and most of the device times in this file are of it. It is not safe to ship. See Limits.
 
 ## How it works
 
@@ -135,13 +135,13 @@ Measured with the Nano S Plus and Flex builds in Speculos, unless marked otherwi
 | Bytes moved | 72 MB to the device, 43 MB from it | 77 MB and 45 MB |
 | USB reports of 64 bytes, computed from the message sizes | 2,229,890 | 2,368,254 |
 | Prover memory | WebAssembly memory grows to 9.4 MB, 1 MB of it a stack region that is mostly unused. The host ends up holding 33,528 sealed pages | The same |
-| Time on a device | Not measured | This version is not timed yet. The one before it took 106 minutes 19 seconds, and 85 minutes 43 seconds with the WebUSB patch |
+| Time on a device | Not measured | 87 minutes 38 seconds with the WebUSB patch. Not timed without it |
 
 Stax and Apex apps build too, at 404,054 and 403,491 bytes, and have not been run. At the end of an emulator run over HID `host/serve.py` prints an estimate from the rates of the first device run.
 
 ### On a Ledger Flex
 
-Twelve full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte. All are of the version before 22 December: an older copy of the prover, an older statement and a witness from a file. The parts of this section and the ones after it that give times or counts are of that version too, unless they say otherwise.
+Thirteen full runs, all on one Flex (OS 1.7.2). The last is of the version here, and orchard's verifier accepts its proof. The twelve before it are of the version before 22 December, with an older copy of the prover, an older statement and a witness from a file, and each ended with the proof the device expected, byte for byte. The rest of this section and the ones after it give that version's times and counts, unless they say otherwise.
 
 | Run | Build | Requests | Time |
 |---|---|---|---|
@@ -157,6 +157,19 @@ Twelve full runs, all on one Flex (OS 1.7.2), each ending with the proof the dev
 | 21 December, 16:58, over WebUSB with bulk endpoints | `build/flex-bulk`: the same, with the SDK patched | 325,529 | 85 minutes 43 seconds |
 | 21 December, 18:27, over WebUSB with bulk endpoints | `build/flex-bulk-repeat`: the same, able to carry on after a lost link. Unplugged twice, and its server killed once | 325,529 | 89 minutes, about 3 of them unplugged or locked |
 | 21 December, 21:43, over WebUSB with bulk endpoints | `build/flex-awake`: the same, with the progress screen, the app's own `send_request` and the wake-up call. Its first 20,000 requests were slowed on purpose (see Locking, as seen on the device) | 325,530 | 93 minutes 2 seconds, about 87 without the slowing (estimated) |
+| 22 December, 13:52, over WebUSB with bulk endpoints | `build/flex-key-switch-bulk`: the version here, with the current prover and statement and the witness made on the device | 324,753 | 87 minutes 38 seconds |
+
+The last run, by stage. The first stage includes making the witness. Packets into the device took 34.3 minutes at 1.44 ms each, the wait for its next request 43.8 minutes at 8.09 ms, and packets out 8.8 minutes. The stack went 6,064 bytes deep, the device did not lock, and the link did not drop.
+
+| Stage | Requests | Minutes | Of them waiting |
+|---|---|---|---|
+| Witness made, key decoded | 12,437 | 3.0 | 1.6 |
+| fp64 witness | 7,865 | 2.4 | 1.5 |
+| Commit | 36,228 | 8.9 | 3.9 |
+| Pallas reductions | 10,967 | 2.6 | 1.1 |
+| Bit sumcheck | 26,560 | 6.5 | 3.0 |
+| Opening | 228,795 | 63.8 | 32.5 |
+| Encoding | 619 | 0.2 | 0.1 |
 
 The second to the sixth went over the app's own USB interface, and so did the seventh. That interface is gone: see USB transport.
 
@@ -563,7 +576,7 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **This version has not finished a run on a device.** Its witness has been made on a Flex, by the same C. The twelve finished runs, on one Flex, are of the version before it. The one before the last, without the wake-up call, stopped halfway. The power-off timer is the likely cause, not a proven one (see Locking, as seen on the device). `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
+- **One finished device run of this version, on one Flex.** It was with the WebUSB patch. The twelve other finished runs are of the version before it. One run of that version, without the wake-up call, stopped halfway. The power-off timer is the likely cause, not a proven one (see Locking, as seen on the device). `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
 - **The spending key is made up.** It is a constant in `app/src/session.c`, and so are the data it signs. A product takes the key from the wallet's seed and shows the user what they agree to.
 - **The public files are not authenticated.** The key and step stream are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.
 - **The page seal puts Ledger's ChaCha20 and keyed BLAKE3 together as encrypt then MAC**, and that composition needs review. The tag covers the nonce and the encrypted page, and is checked before the page is decrypted. Neither has the protection against power analysis that the hardware AES has. Nor does the prover's own arithmetic on the witness.
