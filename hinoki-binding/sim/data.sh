@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Writes the statement's public files and a witness, from orchard, unless they are there: the
-# key without its schedule, the schedule as a stream of steps, and the advice tape for a made-up
-# spending key. data/key1 and data/key2 hold the same for two other keys, for sim/trace.sh.
+# key without its schedule, the schedule as a stream of steps, and for the simulator the witness
+# for a made-up spending key. data/key1 and data/key2 hold the same for two other keys, for sim/trace.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # In the Zcash app's repository cargo also reads the app's settings, whose flags need a nightly

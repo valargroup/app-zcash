@@ -15,7 +15,7 @@
 //   REQUEST_DONE   the result (i32), then the run's counters. The run is over.
 //   REQUEST_WEIGHTS  a byte that is 1 when more follows, then the next bytes of a request for
 //                  the binary projection's weights (see host/weights.c). The host answers with
-//                  nothing, and after the last piece serves the weights as files 3 and 4.
+//                  nothing, and after the last piece serves the weights as files 2 and 3.
 //
 // Numbers are little-endian. A failed run answers with status 0x6f00 plus the reason.
 //

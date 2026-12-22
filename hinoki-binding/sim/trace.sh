@@ -8,13 +8,14 @@
 # makes of a choice between two values differs by level: a choice that is a select at level 3
 # can be a read from one of two addresses at `s`. So the check is only good for the level it ran at.
 #
-# Builds the prover with challenges that ignore its messages (`fixed-challenges`), then runs it
-# on one witness with other random bytes from the device, which seed its blinding, and on valid
-# witnesses for other spending keys (data/key1, data/key2). For each stage it compares two hashes
-# across the runs: one of the pages touched, in order, and a stricter one that also covers how
-# many accesses and field operations fell between touches. "same" means every run agreed. A page
-# DIFFER is a leak to the host. A work DIFFER with the same pages is not seen in the requests,
-# only in their timing. sim/diverge.py finds the code behind a DIFFER.
+# Builds the prover with challenges that ignore its messages and a fixed seed for the BEEP mixer,
+# which the proof publishes (`fixed-challenges`). Then runs it on one witness with other random
+# bytes from the device, which seed its blinding, and on valid witnesses for other spending keys
+# (data/key1, data/key2). For each stage it compares two hashes across the runs: one of the pages
+# touched, in order, and a stricter one that also covers how many accesses and field operations
+# fell between touches. "same" means every run agreed. A page DIFFER is a leak to the host. A work
+# DIFFER with the same pages is not seen in the requests, only in their timing. sim/diverge.py
+# finds the code behind a DIFFER.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # In the Zcash app's repository cargo also reads the app's settings, whose flags need a nightly

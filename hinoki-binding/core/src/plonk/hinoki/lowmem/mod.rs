@@ -4,11 +4,8 @@
 //! and its proofs are byte-identical to [`HinokiKey`]'s given the same
 //! randomness, so the unmodified verifier accepts them.
 //!
-//! A device proves with [`DeviceKey::prove_with_device`], which takes the
-//! proof's randomness, memory for BitZ's row-image cache and the key's
-//! schedule frames from a [`Device`]. Without `std` that is the only
-//! randomness, and a 32-bit Arm build also links the field products from
-//! its firmware (see `binary_field`).
+//! Ledger: a device proves with [`DeviceKey::prove_with_tape`]. What halo2's
+//! prover takes from a `Device` comes from `crate::hinoki`.
 
 pub(in crate::plonk::hinoki) mod compact;
 pub(in crate::plonk::hinoki) use compact::CompactBinary;
@@ -21,39 +18,15 @@ use crate::plonk::Circuit;
 
 use super::{binary_field::F128, HinokiKey, HinokiProof};
 
-/// What a device lends a [`DeviceKey`] proof.
-#[cfg(feature = "device-prover")]
-#[derive(Clone, Copy, Debug)]
-pub struct Device {
-    /// Fills a seed from a cryptographically secure generator, or returns
-    /// `false` when it can't, which fails the proof instead of proving from
-    /// a weak seed.
-    pub fill_random: fn(seed: &mut [u8]) -> bool,
-    /// Empty buffers for BitZ's row-image cache, for up to `bytes` of images.
-    /// None caches no images, which takes the prover's least memory.
-    pub image_cache_buffers: fn(bytes: usize) -> Vec<Vec<u128>>,
-    /// Calls `visit` with frame `index` of the frames that
-    /// [`DeviceKey::into_bytes_and_frames`] moved out of the key, for a key
-    /// without them. The device must authenticate them, as it does the key.
-    #[allow(clippy::type_complexity)]
-    pub schedule_frame: fn(index: usize, visit: &mut dyn FnMut(&[u8])),
-}
-
 /// How the current thread proves. Without `std` there is one mode for the
 /// whole program, so such a build proves one proof at a time.
 #[derive(Clone, Copy)]
 struct Mode {
     lowmem: bool,
-    #[cfg(feature = "device-prover")]
-    device: Option<Device>,
 }
 
 impl Mode {
-    const STOCK: Self = Self {
-        lowmem: false,
-        #[cfg(feature = "device-prover")]
-        device: None,
-    };
+    const STOCK: Self = Self { lowmem: false };
 }
 
 #[cfg(feature = "std")]
@@ -93,12 +66,6 @@ pub(in crate::plonk::hinoki) fn active() -> bool {
     true
 }
 
-/// The device the current thread proves for, if any.
-#[cfg(feature = "device-prover")]
-pub(in crate::plonk::hinoki) fn device() -> Option<Device> {
-    mode().device
-}
-
 /// Keeps this thread proving in low memory until dropped, then restores the
 /// previous mode, so a panic can't leave the mode set for later proofs on
 /// the thread.
@@ -107,19 +74,7 @@ struct LowMemory(Mode);
 impl LowMemory {
     /// Switches this thread to low-memory proving.
     fn enter() -> Self {
-        Self(replace_mode(Mode {
-            lowmem: true,
-            ..Mode::STOCK
-        }))
-    }
-
-    /// Switches this thread to low-memory proving with what `device` lends.
-    #[cfg(feature = "device-prover")]
-    fn enter_device(device: Device) -> Self {
-        Self(replace_mode(Mode {
-            lowmem: true,
-            device: Some(device),
-        }))
+        Self(replace_mode(Mode { lowmem: true }))
     }
 }
 
@@ -407,6 +362,18 @@ impl DeviceKey {
     pub fn to_bytes(&self) -> Vec<u8> {
         postcard::to_allocvec(&(DEVICE_KEY_VERSION, self.key.domain, &self.key))
             .expect("the key serializes")
+    }
+
+    /// The advice cells of a [`DeviceKey::witness_tape`] in its order, as columns and rows.
+    ///
+    /// Ledger: the app writes the tape without the circuit, in an order made from this.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn advice_cells(&self) -> Vec<(usize, usize)> {
+        let relation = &self.key.relation;
+        relation
+            .advice_cells()
+            .map(|cell| (cell / relation.rows, cell % relation.rows))
+            .collect()
     }
 
     /// Splits the key into the bytes [`DeviceKey::to_bytes`] writes, with the

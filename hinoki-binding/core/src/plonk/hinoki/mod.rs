@@ -27,6 +27,4 @@ pub use circuit::layout::CellAddress;
 pub use circuit::synthesis::{advice_column_index, CircuitLayout};
 pub use instance::{InstanceShape, InstanceValue};
 pub use lowmem::DeviceKey;
-#[cfg(feature = "device-prover")]
-pub use lowmem::Device;
 pub use proof::{HinokiKey, HinokiProof, OpeningProfile};

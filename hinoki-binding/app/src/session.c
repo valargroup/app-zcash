@@ -14,11 +14,13 @@
 #include "seal.h"
 #include "usbd_ledger.h"
 #include "ux.h"
+#include "witness.h"
 
 #define TAG_SIZE 16
 #define SEALED_SIZE (PG_SIZE + TAG_SIZE)
 // A reason past the page cache's own: the host answered out of turn.
 #define FATAL_HOST 5
+#define FATAL_CRYPTO 6
 
 static w2c_prover instance;
 // The run's key for sealing pages (see seal.h).
@@ -48,12 +50,12 @@ static const uint8_t* answer;
 // The requests this run has made.
 static uint32_t asks;
 
-// About the requests of a whole run, from the emulator. They vary by a fifth of a percent with the
+// About the requests of a whole run, from the emulator. They vary by half a percent with the
 // challenges. Only the progress on the screen depends on this.
 #ifdef HAVE_SE_TOUCH
-#define RUN_REQUESTS 325529
+#define RUN_REQUESTS 324839
 #else
-#define RUN_REQUESTS 305773
+#define RUN_REQUESTS 306064
 #endif
 static uint32_t percent_shown;
 
@@ -241,8 +243,7 @@ void wasm_rt_free_memory(wasm_rt_memory_t* memory) {
   (void)memory;
 }
 
-// The prover's indirect calls, which include the hooks it takes from `prove` in the core.
-static wasm_rt_funcref_t table_entries[40];
+static wasm_rt_funcref_t table_entries[32];
 
 void wasm_rt_allocate_funcref_table(wasm_rt_funcref_table_t* table, uint32_t elements,
                                     uint32_t max_elements) {
@@ -329,6 +330,34 @@ void w2c_env_host_weights(struct w2c_env* env, u32 ptr, u32 len) {
     ask(2 + part);
     ptr += part;
     len -= part;
+  }
+}
+
+// Where the next bytes of each part of the witness go in the prover's memory.
+static uint32_t witness_at[WITNESS_PARTS];
+
+// Writes the next bytes of a part of the witness to the prover's memory.
+static void witness_put(witness_part_t part, const uint8_t* bytes, uint32_t length) {
+  pg_write_slow(witness_at[part], bytes, length);
+  witness_at[part] += length;
+}
+
+// The witness for a made-up key and data, which stand in for the wallet's in this prototype.
+// PROTOTYPE_KEY is `hinoki-probe`'s default, so that it can check the proof.
+#define PROTOTYPE_KEY 0x17
+void w2c_env_host_witness(struct w2c_env* env, u32 public, u32 bits, u32 cells) {
+  (void)env;
+  witness_input_t input;
+  memset(input.key, PROTOTYPE_KEY, sizeof(input.key));
+  memset(input.extra, 0x2a, sizeof(input.extra));
+  memset(input.signed_message, 0x5c, sizeof(input.signed_message));
+  witness_at[WITNESS_PUBLIC] = public;
+  witness_at[WITNESS_BITS] = bits;
+  witness_at[WITNESS_CELLS] = cells;
+  int failed = witness_write(&input, witness_put);
+  explicit_bzero(&input, sizeof(input));
+  if (failed) {
+    pg_fatal(FATAL_CRYPTO);
   }
 }
 

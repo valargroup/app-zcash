@@ -4,16 +4,17 @@
 //! changes a Ledger needs, which are marked `Ledger:`. None of them changes the proof. It is
 //! built for wasm32 so that every access to its memory goes through one small runtime, which on
 //! a Ledger keeps a few kilobytes in RAM and pages the rest out to the host, encrypted. The
-//! module imports only what it cannot do in its own memory: reading the public key files, random
-//! bytes, the field arithmetic and reporting.
+//! module imports only what it cannot do in its own memory: reading the public key files, the
+//! witness, random bytes, the field arithmetic and reporting.
 
 #![no_std]
 
 extern crate alloc;
 
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{vec, vec::Vec};
 use core::alloc::{GlobalAlloc, Layout};
 
+use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base as Fp;
 
 mod memory;
@@ -99,13 +100,11 @@ enum File {
     /// The key's schedule as a stream of steps in evaluation order. The host expands the
     /// key's frames into it.
     Steps = 1,
-    /// The transcript domain, the statement and the advice tape.
-    Witness = 2,
     /// The binary projection's weight for each slot, which the host works out when asked. See
     /// `hinoki::request_weights`.
-    WeightSlots = 3,
+    WeightSlots = 2,
     /// The same for each derived wire.
-    WeightDerived = 4,
+    WeightDerived = 3,
 }
 
 #[link(wasm_import_module = "env")]
@@ -114,6 +113,9 @@ extern "C" {
     fn host_size(file: u32) -> u32;
     /// Copies `len` bytes of a file, from `offset`, to `ptr`.
     fn host_read(file: u32, offset: u32, ptr: *mut u8, len: u32);
+    /// Writes the public values, the hashes' input bits and the advice tape to the three
+    /// buffers, a field element as its 32-byte encoding and a bit as a byte.
+    fn host_witness(public: *mut Fp, bits: *mut bool, cells: *mut Fp);
     /// Fills `len` bytes at `ptr` from the device's random number generator. Returns 0 when
     /// it has none to give.
     fn host_random(ptr: *mut u8, len: u32) -> u32;
@@ -251,30 +253,45 @@ mod hinoki {
     }
 }
 
-/// The transcript domain, the public values, the hashes' input bits and the advice tape.
-type WitnessFile = (Vec<u8>, Vec<Vec<Fp>>, Vec<bool>, Vec<Fp>);
+/// The statement, orchard's key switch authorization: its transcript domain, its public values,
+/// which are the commitment's words and then the message's two halves, the bits its hashes take
+/// and the cells of its advice tape.
+const DOMAIN: &[u8] = b"zcash/ironwood-key-binding/native-pallas/v1";
+const PUBLIC: usize = 10;
+const COMMITMENT_WORDS: usize = 8;
+const BITS: usize = 2080;
+const CELLS: usize = 6986;
 
-/// Proves the statement in the witness file and hands the proof to the host, which checks it.
-/// Returns 1, or a negative number when proving failed.
+/// Turns field elements that hold their encodings into the values they encode, in place.
+fn decode(values: &mut [Fp]) {
+    for value in values {
+        // SAFETY: a field element is 32 bytes, and any bytes are an array of them.
+        let encoding: [u8; 32] = unsafe { core::mem::transmute(*value) };
+        *value = Option::from(Fp::from_repr(encoding)).unwrap_or(Fp::ZERO);
+    }
+}
+
+/// Proves the statement for the witness the app makes and hands the proof to the host, which
+/// checks it. Returns 1, or a negative number when proving failed.
 #[no_mangle]
 pub extern "C" fn prove() -> i32 {
-    let witness = read_all(File::Witness);
-    let Ok((domain, instances, inputs, tape)) = postcard::from_bytes::<WitnessFile>(&witness)
-    else {
-        return -1;
-    };
-    drop(witness);
+    let mut public = vec![Fp::ZERO; PUBLIC];
+    let mut bits = vec![false; BITS];
+    let mut cells = vec![Fp::ZERO; CELLS];
+    // SAFETY: the app writes as many values as the buffers hold, and a bit as 0 or 1.
+    unsafe { host_witness(public.as_mut_ptr(), bits.as_mut_ptr(), cells.as_mut_ptr()) };
+    decode(&mut public);
+    decode(&mut cells);
 
     let raw = read_all(File::Key);
-    let domain: &'static [u8] = Box::leak(domain.into_boxed_slice());
-    let Some(key) = DeviceKey::from_bytes(&raw, domain) else {
+    let Some(key) = DeviceKey::from_bytes(&raw, DOMAIN) else {
         return -2;
     };
     drop(raw);
     hinoki::stage("key decoded");
 
-    let instance: Vec<&[Fp]> = instances.iter().map(Vec::as_slice).collect();
-    let Ok(proof) = key.prove_with_tape(&instance, &inputs, tape) else {
+    let (commitment, message) = public.split_at(COMMITMENT_WORDS);
+    let Ok(proof) = key.prove_with_tape(&[commitment, message], &bits, cells) else {
         return -4;
     };
     let proof = proof.to_bytes();

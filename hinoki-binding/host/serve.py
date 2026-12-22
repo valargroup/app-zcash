@@ -27,7 +27,7 @@ import time
 
 CLA, START, CONTINUE, REPEAT = 0xE0, 0x10, 0x11, 0x12
 PAGE, SIZE, READ, STAGE, PROOF, DONE, WEIGHTS = range(1, 8)
-FILES = ("binding_key.bin", "binding_steps.bin", "binding_witness.bin")
+FILES = ("binding_key.bin", "binding_steps.bin")
 
 OK, REPEATED, LOCKED = 0x9000, 0x9001, 0x5515
 # Seconds to wait for a device that went away.
@@ -438,7 +438,7 @@ def main():
                 ).stdout
                 helper += time.time() - began
                 slots = 16 * struct.unpack_from("<I", weights_request, 2)[0]
-                files[3:] = [weights[:slots], weights[slots:]]
+                files[2:] = [weights[:slots], weights[slots:]]
             counts["other"] += 1
         elif kind == DONE:
             result, ins, outs, data_trips, counter_trips, stack, memory = struct.unpack_from(

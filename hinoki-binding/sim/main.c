@@ -366,6 +366,12 @@ static struct {
   uint32_t len;
 } files[5];
 
+// The first four are the host's. The last is the witness, which on a device the app works out
+// (app/src/witness.c) and the host never sees.
+#define WITNESS_FILE 4
+#define PUBLIC_BYTES (10 * 32)
+#define BIT_BYTES 2080
+
 static uint64_t file_bytes, file_bytes_of[5], file_reads_of[5];
 static pg_stats_t last_stats;
 static uint64_t last_trips, last_accesses, last_muls;
@@ -405,17 +411,27 @@ static int bad_weight(const char* which) {
 
 void w2c_env_host_read(struct w2c_env* env, u32 file, u32 offset, u32 ptr, u32 len) {
   (void)env;
-  if (offset + len > files[file].len) {
+  if (file >= WITNESS_FILE || offset + len > files[file].len) {
     exit(5);
   }
   static int slot_passes;
-  if (file == 3 && offset == 0 && ++slot_passes == 2 && bad_weight("second")) {
-    files[3].bytes[16000] ^= 1;
+  if (file == 2 && offset == 0 && ++slot_passes == 2 && bad_weight("second")) {
+    files[2].bytes[16000] ^= 1;
   }
   pg_write_slow(ptr, files[file].bytes + offset, len);
   file_bytes += len;
   file_bytes_of[file] += len;
   file_reads_of[file]++;
+}
+
+// The app writes each part front to back too, so the pages are touched as they are there.
+void w2c_env_host_witness(struct w2c_env* env, u32 public, u32 bits, u32 cells) {
+  (void)env;
+  const uint8_t* bytes = files[WITNESS_FILE].bytes;
+  uint32_t before_cells = PUBLIC_BYTES + BIT_BYTES;
+  pg_write_slow(public, bytes, PUBLIC_BYTES);
+  pg_write_slow(bits, bytes + PUBLIC_BYTES, BIT_BYTES);
+  pg_write_slow(cells, bytes + before_cells, files[WITNESS_FILE].len - before_cells);
 }
 
 // Works out the two weight files, as the page server does on a device's host.
@@ -433,12 +449,12 @@ void w2c_env_host_weights(struct w2c_env* env, u32 ptr, u32 len) {
   }
   uint32_t slots;
   memcpy(&slots, request + 2, 4);
-  files[3].bytes = weights;
-  files[3].len = 16 * slots;
-  files[4].bytes = weights + files[3].len;
-  files[4].len = (uint32_t)out_len - files[3].len;
+  files[2].bytes = weights;
+  files[2].len = 16 * slots;
+  files[3].bytes = weights + files[2].len;
+  files[3].len = (uint32_t)out_len - files[2].len;
   if (bad_weight("slots") || bad_weight("derived")) {
-    files[bad_weight("slots") ? 3 : 4].bytes[16000] ^= 1;
+    files[bad_weight("slots") ? 2 : 3].bytes[16000] ^= 1;
   }
 }
 
@@ -573,7 +589,7 @@ int main(int argc, char** argv) {
   proof_path = argc > 2 ? argv[2] : 0;
   load(0, argv[1], "binding_key.bin");
   load(1, argv[1], "binding_steps.bin");
-  load(2, argv[1], "binding_witness.bin");
+  load(WITNESS_FILE, argv[1], "binding_witness.bin");
   store_pages[PGT_DATA] = PG_MAX_PAGES;
   store_pages[PGT_COUNTERS] = PG_MAX_PAGES / PG_SIZE + 1;
   for (int kind = 1; kind < 3; kind++) {
@@ -639,10 +655,9 @@ int main(int argc, char** argv) {
          "generator powers %llu\n",
          (unsigned long long)file_bytes, (unsigned long long)field_muls,
          (unsigned long long)carryless_muls, (unsigned long long)word_images);
-  static const char* const file_names[5] = {"key", "steps", "witness", "slot weights",
-                                            "derived weights"};
+  static const char* const file_names[4] = {"key", "steps", "slot weights", "derived weights"};
   printf("  of them");
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < 4; i++) {
     printf("%s %s %llu in %llu reads", i ? "," : "", file_names[i],
            (unsigned long long)file_bytes_of[i], (unsigned long long)file_reads_of[i]);
   }

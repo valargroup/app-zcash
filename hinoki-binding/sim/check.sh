@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Rebuilds both simulators, verifies the proof, and prints the leak table and traffic totals.
+# Rebuilds both simulators, verifies the proof, checks the witness the app makes, and prints the
+# leak table and traffic totals.
 # BITS, SLOTS and CTR set the page bits, data slots and counter slots. The app's are the default.
 cd "$(dirname "$0")/.."
 sim/data.sh
@@ -9,6 +10,9 @@ REBUILD=1 sim/build.sh "$bits" "$slots" "$counters" 32 > build/build-normal.log 
 "build/sim-$bits-$slots-$counters-32" data build/proof.bin | grep -E "^result|^accesses|^round trips|^public|^host time"
 # The verifier a phone runs, on the prover orchard pins.
 probe/target/release/hinoki-probe verify build/proof.bin
+# The app's own witness, for other keys, and the table it follows.
+probe/target/release/hinoki-probe witness 300
+probe/target/release/hinoki-probe cells | app/order.py | cmp - app/src/order.h && echo "order.h: up to date"
 # The host's weights for the ring switch, spoiled three ways: each must stop the prover.
 for which in slots derived second; do
     SIM_BAD_WEIGHT=$which "build/sim-$bits-$slots-$counters-32" data 2>&1 | grep -q "^trap" \

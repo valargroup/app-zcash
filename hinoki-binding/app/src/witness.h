@@ -1,0 +1,31 @@
+// The key switch statement's witness, worked out on the device from the spending key.
+//
+// The prover takes the statement's public values, the bits of the four BLAKE2b inputs, and the
+// values of the 6,986 witness cells in the order it reads them. No branch or address here depends
+// on a secret, and the curve and hash calls are the SDK's. `hinoki-probe witness` checks what this
+// makes against orchard's own witness.
+
+#ifndef WITNESS_H
+#define WITNESS_H
+
+#include <stdint.h>
+
+typedef struct {
+  uint8_t key[32];             // The spending key.
+  uint8_t extra[32];           // The data committed beside the keys.
+  uint8_t signed_message[32];  // The message the proof signs.
+} witness_input_t;
+
+typedef enum {
+  WITNESS_PUBLIC,  // 10 field elements, each its 32-byte encoding.
+  WITNESS_BITS,    // 2,080 bits, each a byte.
+  WITNESS_CELLS,   // 6,986 field elements.
+  WITNESS_PARTS,
+} witness_part_t;
+
+// Hands each part of the witness to `put`, front to back. Returns 0, or 1 when a cryptographic
+// call failed.
+int witness_write(const witness_input_t* input,
+                  void (*put)(witness_part_t part, const uint8_t* bytes, uint32_t length));
+
+#endif
