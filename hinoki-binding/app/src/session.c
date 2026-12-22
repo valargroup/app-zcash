@@ -7,9 +7,11 @@
 #include "io.h"
 #include "os.h"
 #include "os_io_legacy.h"
+#include "os_utils.h"
 #include "pg_cache.h"
 #include "prover.h"
 #include "seal.h"
+#include "usbd_ledger.h"
 #include "ux.h"
 
 #define TAG_SIZE 16
@@ -44,6 +46,19 @@ static const uint8_t* answer;
 #define LOCK_DELAY_MS 120000
 static uint32_t asks;
 
+// Starts to send `length` bytes of `request` and a status, and leaves the rest to the receive that
+// follows. The SDK's own send (os_io_tx_cmd) waits for the end and drops the touches, buttons and
+// timer ticks that come in meanwhile. A run sends so much that it would lose most of them.
+static void send_request(uint32_t length, uint16_t status) {
+  bool webusb = G_io_app.apdu_media == IO_APDU_MEDIA_USB_WEBUSB;
+  memcpy(G_io_tx_buffer, request, length);
+  U2BE_ENCODE(G_io_tx_buffer, length, status);
+  USBD_LEDGER_send(webusb ? USBD_LEDGER_CLASS_WEBUSB : USBD_LEDGER_CLASS_HID,
+                   webusb ? OS_IO_PACKET_TYPE_USB_WEBUSB_APDU : OS_IO_PACKET_TYPE_USB_HID_APDU,
+                   G_io_tx_buffer, length + 2, 0);
+  os_io_set_reply_pending(false);
+}
+
 // Sends `length` bytes of `request`, again for each REPEAT command, and waits for the host's
 // answer, a CONTINUE command in the short form or, for more than 255 bytes, the extended one.
 // Returns the answer's length and leaves `answer` at its bytes.
@@ -55,11 +70,11 @@ static uint32_t ask(uint32_t length) {
     G_ux_params.len = sizeof(G_ux_params.u.lock_delay);
     os_ux(&G_ux_params);
   }
-  io_send_response_pointer(request, length, 0x9000);
+  send_request(length, 0x9000);
   int received = io_recv_command();
   while (received >= 4 && G_io_apdu_buffer[0] == SESSION_CLA &&
          G_io_apdu_buffer[1] == SESSION_INS_REPEAT) {
-    io_send_response_pointer(request, length, SESSION_SW_REPEATED);
+    send_request(length, SESSION_SW_REPEATED);
     received = io_recv_command();
   }
   if (received < 5 || G_io_apdu_buffer[0] != SESSION_CLA ||

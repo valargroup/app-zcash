@@ -26,6 +26,8 @@ A run's commands come over HID or over the SDK's WebUSB interface, whichever the
 
 If the link drops, a run carries on where it was, as long as the app stays open. The host asks the app to send its last request again (`SESSION_INS_REPEAT`) and answers that. The device never goes back a step. It sends again the bytes it sent before, sealed as they were. A run whose app was closed, or whose device lost power, has to start over: the keys to its pages were in RAM.
 
+The app sends its requests with a function of its own (`send_request`). While the SDK's own send waits for a message to go out, it drops the touches, button presses and timer ticks that arrive, and during a run that is most of them.
+
 A build can also keep pages in the app's own flash, between RAM and the host (`PG_STORE_SLOTS`). The fastest device run so far is such a build. Its pages in flash are not sealed. See A store in the app's flash.
 
 ## Layout
