@@ -29,7 +29,7 @@ CLA, START, CONTINUE, REPEAT = 0xE0, 0x10, 0x11, 0x12
 PAGE, SIZE, READ, STAGE, PROOF, DONE, WEIGHTS = range(1, 8)
 FILES = ("binding_key.bin", "binding_steps.bin", "binding_witness.bin")
 
-OK, REPEATED, LOCKED, NO_RUN = 0x9000, 0x9001, 0x5515, 0x6D00
+OK, REPEATED, LOCKED = 0x9000, 0x9001, 0x5515
 # Seconds to wait for a device that went away.
 RECONNECT_FOR = 1800
 
@@ -366,14 +366,15 @@ def main():
                 # and time this run from here: a build with a store clears it as it stops.
                 start = stage_start = progress = time.time()
                 continue
-            if status == NO_RUN and repeat:
+            if repeat and status != REPEATED:
+                # An app that was opened again has no run, and nor has the dashboard.
                 if last is not None:
-                    sys.exit("the app was closed, and the run went with it")
+                    sys.exit(f"the app was closed, and the run went with it (status {status:04x})")
                 # The link dropped before the app had the command to start.
                 repeat = False
                 continue
-            if status != (REPEATED if repeat else OK):
-                sys.exit(f"the device stopped with status {status:04x} after {sum(counts.values())} requests")
+            if not repeat and status != OK:
+                sys.exit(f"the device stopped with status {status:04x} after {link.trips} requests")
             if repeat:
                 repeat = False
                 if data == last:
