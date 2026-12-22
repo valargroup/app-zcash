@@ -2,11 +2,14 @@
 # Rebuilds both simulators, verifies the proof, checks the witness the app makes, and prints the
 # leak table and traffic totals.
 # BITS, SLOTS and CTR set the page bits, data slots and counter slots. The app's are the default.
+set -e
 cd "$(dirname "$0")/.."
+mkdir -p build
 sim/data.sh
 (sim/trace.sh 2>&1 | tail -20) &
 bits=${BITS:-8} slots=${SLOTS:-99} counters=${CTR:-10}
-REBUILD=1 sim/build.sh "$bits" "$slots" "$counters" 32 > build/build-normal.log 2>&1 || tail -20 build/build-normal.log
+REBUILD=1 sim/build.sh "$bits" "$slots" "$counters" 32 > build/build-normal.log 2>&1 \
+    || { tail -20 build/build-normal.log; exit 1; }
 "build/sim-$bits-$slots-$counters-32" data build/proof.bin | grep -E "^result|^accesses|^round trips|^public|^host time"
 # The verifier a phone runs, on the prover orchard pins.
 probe/target/release/hinoki-probe verify build/proof.bin
