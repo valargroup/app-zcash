@@ -80,7 +80,7 @@ WEBUSB=1 host/device.sh build/flex flex
 
 With `BULK=1`, `app/build.sh` builds against an SDK with the WebUSB patch (`app/sdk-webusb-bulk.patch`). Without `WEBUSB=1` the run goes over HID. WebUSB also needs `libusb1` in `venv/`. `host/speculos.sh` takes `WEBUSB=1` too.
 
-The script waits for each of those steps, and prints what the USB link measured at the end. A locked device refuses commands before the app sees them, and a run is far longer than any auto-lock. So every 64 requests the app asks the operating system to put the lock off (`BOLOS_UX_DELAY_LOCK`), by 2 minutes (30 seconds in the builds up to the 92-minute run). If the device locks anyway, the server tries the same command again until it is unlocked, and the run carries on.
+The script waits for each of those steps, and prints what the USB link measured at the end. A locked device refuses commands before the app sees them, and a run is far longer than any auto-lock. So every 64 requests the app asks the operating system to put the lock off (`BOLOS_UX_DELAY_LOCK`), by 2 minutes (30 seconds in the builds up to the 92-minute run). With it goes a wake-up call (`BOLOS_UX_WAKE_UP`) for the power-off timer, which is separate. If the device locks anyway, the server tries the same command again until it is unlocked, and the run carries on.
 
 If the device is unplugged, the server waits half an hour for it to come back. The server also keeps the app's requests in `build/requests-<name>.log` until the run ends, 45 MB by then. If the server itself was stopped and the app was left open, this carries on from that file:
 
@@ -133,11 +133,11 @@ Measured with the Nano S Plus build in Speculos, unless marked otherwise.
 | Prover memory | WebAssembly memory grows to 9.4 MB, 1 MB of it a stack region that is mostly unused. The host ends up holding 33,531 sealed pages |
 | Time on a device | Not measured for the Nano S Plus. On a Flex, 106 minutes 19 seconds for the build here, and 85 minutes 43 seconds with the WebUSB patch. With a USB interface of the app's own, since taken out, 78 minutes 52 seconds for the build before it, and 53 minutes 9 seconds for one with a store in flash, the prover built at `s` and the carry-less product in assembly |
 
-No Nano S Plus has been timed. The Flex build has the smaller cache and takes 325,529 requests. With the WebUSB patch it is 406,115 bytes of flash and uses 6,104 of its 6,956 bytes of stack. See On a Ledger Flex. At the end of an emulator run over HID `host/serve.py` prints an estimate from the rates of the first device run.
+No Nano S Plus has been timed. The Flex build has the smaller cache and takes 325,529 requests. With the WebUSB patch it is 406,627 bytes of flash and uses 6,104 of its 6,956 bytes of stack. See On a Ledger Flex. At the end of an emulator run over HID `host/serve.py` prints an estimate from the rates of the first device run.
 
 ### On a Ledger Flex
 
-Eleven full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte:
+Twelve full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte:
 
 | Run | Build | Requests | Time |
 |---|---|---|---|
@@ -152,6 +152,7 @@ Eleven full runs, all on one Flex (OS 1.7.2), each ending with the proof the dev
 | 21 December, 15:10, over the SDK's WebUSB | `build/flex-trimmed`: small field operations kept out of paged memory, seven prover changes taken out | 325,529 | 106 minutes 19 seconds |
 | 21 December, 16:58, over WebUSB with bulk endpoints | `build/flex-bulk`: the same, with the SDK patched | 325,529 | 85 minutes 43 seconds |
 | 21 December, 18:27, over WebUSB with bulk endpoints | `build/flex-bulk-repeat`: the same, able to carry on after a lost link. Unplugged twice, and its server killed once | 325,529 | 89 minutes, about 3 of them unplugged or locked |
+| 21 December, 21:43, over WebUSB with bulk endpoints | `build/flex-awake`: the same, with the progress screen, the app's own `send_request` and the wake-up call. Its first 20,000 requests were slowed on purpose (see Locking, as seen on the device) | 325,530 | 93 minutes 2 seconds, about 87 without the slowing (estimated) |
 
 The second to the sixth went over the app's own USB interface, and so did the seventh. That interface is gone: see USB transport.
 
@@ -268,6 +269,7 @@ Locking, as seen on the device:
 - A run that was locked for almost three minutes carried on when the device was unlocked.
 - One run went silent after a lock and an unlock, with the app still open. A USB reset from the host brought it back. The cause is not known. It happened again on 20 December, in the second of two lock and unlock cycles that day, and the reset cleared it again.
 - The builds up to the 92-minute run put the lock off 30 seconds at a time, and only while requests come. When the host stops, the device locks 30 seconds later. Both locks on 20 December came that way, between one timed test and the next. The 92-minute run that followed was not locked once. The app now puts the lock off 2 minutes at a time, and the 86-minute run with that was not locked either.
+- The first try at a full run with the progress screen and `send_request` stopped on 21 December after 40 minutes, at request 161,411. The Flex dropped off USB 31 seconds later and was found locked, with the app closed. It is set to lock after 2 minutes and to power off after 5. The next run added only the wake-up call, a readout of those settings and a delay on the host for the first 20,000 requests, so that 40 minutes and request 161,411 came at different times. It passed both and finished. That fits the power-off timer, whose ticks `send_request` lets through and the SDK's send mostly drops. It is one run against one, though, and why the timer would take 40 minutes and not 5 is not known.
 
 ### USB transport
 
@@ -543,15 +545,15 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **Eleven finished device runs, on one Flex.** None is of a build with the progress screen or with `send_request`. The one full run of such a build stopped halfway on 21 December, 40 minutes after the last touch, and the device was locked when it was found. The cause is not known. The emulator shows no overflow of the stack. The device's own power-off timer is suspected: `send_request` lets through the timer ticks that the SDK's send drops. `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
+- **Twelve finished device runs, on one Flex.** One is of a build with the progress screen and `send_request`. The run before it, without the wake-up call, stopped halfway. The power-off timer is the likely cause, not a proven one (see Locking, as seen on the device). `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
 - **The weight check's point is not secret here.** It is derived from the prover's blinding seed, and in this prototype that seed sits in the witness file, which the host serves. A host that read the file could work the point out and pass wrong weights. A product draws the seed on the device for each proof, and the point with it.
 - **The witness comes from a file.** The device does not derive it from a key yet. This is the same shortcut the Keystone benchmark takes.
 - **The public files are not authenticated.** The key, step stream and witness are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.
 - **The page seal puts Ledger's ChaCha20 and keyed BLAKE3 together as encrypt then MAC**, and that composition needs review. The tag covers the nonce and the encrypted page, and is checked before the page is decrypted. Neither has the protection against power analysis that the hardware AES has. Nor does the prover's own arithmetic on the witness.
 - **Nano S Plus and Flex builds only.** The Flex build has 20 KB of data pages. It took 314,598 requests in the emulator and the same on the device. In the BEEP stage it takes 29,000 requests where the Nano S Plus build takes 16,000. In the simulator that stage's page reads stay high up to 84 data pages and halve at 96, so what a coset's encoding keeps in use seems to lie between the two. Stax has the same RAM and should build the same way, but was not built. The Nano X has 28 KB of RAM and is out of scope.
-- **The Flex's screens are plain.** The home screen is two lines and a Quit button. The SDK's home screen and its settings pages took 20 KB of flash, and with them the build had 564 bytes left. Without them, and with the progress screen, which took 1 KB, the build here has 3.4 KB to spare.
+- **The Flex's screens are plain.** The home screen is two lines and a Quit button. The SDK's home screen and its settings pages took 20 KB of flash, and with them the build had 564 bytes left. Without them, and with the progress screen, which took 1 KB, the build here has 2.9 KB to spare.
 - **Ledger's build image cannot build this.** It has no `wasm-opt`, `wasm2c` or Rust target for WebAssembly, and the generated C is not in the repository.
-- **The app holds off the auto-lock** for as long as a run lasts. A product needs a decision on leaving a device unlocked for that long.
+- **The app holds off the auto-lock and the power-off** for as long as a run lasts. A product needs a decision on leaving a device unlocked for that long.
 - **Stack overflow** is caught only by the SDK's canary. In the emulator the Nano S Plus build uses 6,104 bytes of a 6,556-byte stack region, and the Flex build 6,104 of 6,956. A redraw of the progress takes 542 bytes on a Flex, and is put off while less than 800 are free. BLAKE3 keeps about 500 bytes of state on the stack while it tags a page.
 - **The store in flash has three device runs**, keeps pages unsealed, and wears flash whose endurance is not known. See A store in the app's flash.
 - **A version counter that runs out stops the run.** A data page can be written out 32,512 times, and 128 pages can pass 127 times. In the simulator a run's busiest page is written out 501 times with the Flex's cache, and 71 pages pass 127.

@@ -41,8 +41,8 @@ void pg_fatal(int reason) {
 // The bytes of the host's last answer, in the command buffer.
 static const uint8_t* answer;
 
-// Requests between the calls that put off the device's auto-lock during a run, and how far each
-// call puts it off.
+// Requests between the calls that put off the device's auto-lock and power-off during a run, and
+// how far each call puts off the lock.
 #define LOCK_DELAY_EVERY 64
 #define LOCK_DELAY_MS 120000
 // The requests this run has made.
@@ -99,6 +99,10 @@ static uint32_t ask(uint32_t length) {
     G_ux_params.ux_id = BOLOS_UX_DELAY_LOCK;
     G_ux_params.u.lock_delay.delay_ms = LOCK_DELAY_MS;
     G_ux_params.len = sizeof(G_ux_params.u.lock_delay);
+    os_ux(&G_ux_params);
+    // The power-off timer is another one, and a run has no touches to restart it.
+    G_ux_params.ux_id = BOLOS_UX_WAKE_UP;
+    G_ux_params.len = 0;
     os_ux(&G_ux_params);
     update_progress();
   }
