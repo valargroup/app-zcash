@@ -88,7 +88,7 @@ If the device is unplugged, the server waits half an hour for it to come back. T
 RESUME=1 WEBUSB=1 host/device.sh build/flex flex
 ```
 
-In the emulator, a Flex run whose link was dropped 145 times, and whose server was killed five times, gave the expected proof with the usual number of requests.
+In the emulator, a Flex run whose link was dropped 145 times, and whose server was killed five times, gave the expected proof with the usual number of requests. So did a run on a real Flex that was unplugged twice, for 26 seconds and for 2 minutes 17 seconds, and whose server was killed once. The app stayed open on the battery, and the device was locked when it came back, even after the 26 seconds.
 
 A build with a store takes the number of pages to keep in flash, and more flash than the 400 KB the SDK's linker script gives an app, which `FLASH` raises. The simulator takes the same number. With a store, 14 counter pages do better than 10 (see A store in the app's flash).
 
@@ -137,7 +137,7 @@ No Nano S Plus has been timed. The Flex build has the smaller cache and takes 32
 
 ### On a Ledger Flex
 
-Ten full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte:
+Eleven full runs, all on one Flex (OS 1.7.2), each ending with the proof the device expected, byte for byte:
 
 | Run | Build | Requests | Time |
 |---|---|---|---|
@@ -151,6 +151,7 @@ Ten full runs, all on one Flex (OS 1.7.2), each ending with the proof the device
 | 21 December, 13:11, over HID | The same build, with ordinary APDUs | 314,586 | 107 minutes 49 seconds |
 | 21 December, 15:10, over the SDK's WebUSB | `build/flex-trimmed`: small field operations kept out of paged memory, seven prover changes taken out | 325,529 | 106 minutes 19 seconds |
 | 21 December, 16:58, over WebUSB with bulk endpoints | `build/flex-bulk`: the same, with the SDK patched | 325,529 | 85 minutes 43 seconds |
+| 21 December, 18:27, over WebUSB with bulk endpoints | `build/flex-bulk-repeat`: the same, able to carry on after a lost link. Unplugged twice, and its server killed once | 325,529 | 89 minutes, about 3 of them unplugged or locked |
 
 The second to the sixth went over the app's own USB interface, and so did the seventh. That interface is gone: see USB transport.
 
@@ -541,7 +542,7 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **Ten finished device runs, on one Flex.** `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
+- **Eleven finished device runs, on one Flex.** None is of a build with the progress screen or with `send_request`. `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
 - **The weight check's point is not secret here.** It is derived from the prover's blinding seed, and in this prototype that seed sits in the witness file, which the host serves. A host that read the file could work the point out and pass wrong weights. A product draws the seed on the device for each proof, and the point with it.
 - **The witness comes from a file.** The device does not derive it from a key yet. This is the same shortcut the Keystone benchmark takes.
 - **The public files are not authenticated.** The key, step stream and witness are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.
