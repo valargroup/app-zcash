@@ -4,7 +4,7 @@
     sim/public.py <stage names file> <content file> <content file> ...
 
 Each content file is one run's SIM_CONTENT log, from a simulator built with fixed challenges
-(see sim/trace.sh) and run on a different blinding seed or spending key. The runs move the same
+(see sim/trace.sh) and run with other random bytes (SIM_SEED) or another spending key. The runs move the same
 pages in the same order, so their records line up. A page sent out is called public here when
 its bytes were the same in every run, and a fetch is public when it brings such a page back.
 The stage names file is one run's printed output.

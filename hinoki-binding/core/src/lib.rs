@@ -1,13 +1,11 @@
-//! The low-memory Hinoki binding prover as a WebAssembly module.
+//! The low-memory Hinoki prover as a WebAssembly module.
 //!
-//! The prover is the Keystone firmware's port (`hinoki_prover`, generated from valargroup/halo2
-//! `adam/hinoki-lowmem` at `78cd0f60`). It is built for wasm32 so that every access to
-//! its memory goes through one small runtime, which on a Ledger keeps a few kilobytes in RAM and
-//! pages the rest out to the host, encrypted. The module imports only what it cannot do in its
-//! own memory: reading the public key files, the field arithmetic and reporting.
-//!
-//! The port differs from the firmware's in the places marked `Ledger:`, none of which changes the
-//! proof.
+//! `plonk/hinoki` is halo2's device prover, the one a Keystone's firmware depends on, with the
+//! changes a Ledger needs, which are marked `Ledger:`. None of them changes the proof. It is
+//! built for wasm32 so that every access to its memory goes through one small runtime, which on
+//! a Ledger keeps a few kilobytes in RAM and pages the rest out to the host, encrypted. The
+//! module imports only what it cannot do in its own memory: reading the public key files, random
+//! bytes, the field arithmetic and reporting.
 
 #![no_std]
 
@@ -18,15 +16,13 @@ use core::alloc::{GlobalAlloc, Layout};
 
 use pasta_curves::pallas::Base as Fp;
 
-#[macro_use]
-mod hinoki_shim;
-#[allow(dead_code, unused_imports, unused_variables, unused_mut, clippy::all)]
-#[rustfmt::skip]
-mod hinoki_prover;
+mod memory;
+mod multicore;
+mod plonk;
 
-use hinoki_prover::{self as prover, DeviceKey};
+use plonk::hinoki::DeviceKey;
 
-/// Ledger: the allocator, which also tells the page cache what it has freed. A freed buffer's
+/// The allocator, which also tells the page cache what it has freed. A freed buffer's
 /// pages would otherwise be written out as they leave the cache, and fetched back when the
 /// memory is used again, though nothing reads what they hold.
 struct Allocator;
@@ -103,7 +99,7 @@ enum File {
     /// The key's schedule as a stream of steps in evaluation order. The host expands the
     /// key's frames into it.
     Steps = 1,
-    /// The statement, the advice tape, the seed, and the expected proof's length and BLAKE3.
+    /// The transcript domain, the statement and the advice tape.
     Witness = 2,
     /// The binary projection's weight for each slot, which the host works out when asked. See
     /// `hinoki::request_weights`.
@@ -118,6 +114,9 @@ extern "C" {
     fn host_size(file: u32) -> u32;
     /// Copies `len` bytes of a file, from `offset`, to `ptr`.
     fn host_read(file: u32, offset: u32, ptr: *mut u8, len: u32);
+    /// Fills `len` bytes at `ptr` from the device's random number generator. Returns 0 when
+    /// it has none to give.
+    fn host_random(ptr: *mut u8, len: u32) -> u32;
     /// Reports the end of a prover stage.
     fn host_stage(name: *const u8, len: u32);
     /// Takes the finished proof.
@@ -155,10 +154,8 @@ fn read_all(file: File) -> Vec<u8> {
     read(file, 0, len)
 }
 
-/// What the prover port takes from the firmware's `hinoki` module.
+/// What the prover takes from the app.
 mod hinoki {
-    use alloc::vec::Vec;
-
     /// Joins the lower half an arithmetic import returned with the upper half it kept.
     #[inline(always)]
     fn with_high(low: u64) -> u128 {
@@ -203,9 +200,16 @@ mod hinoki {
         with_high(unsafe { super::host_power(exponent as u64, (exponent >> 64) as u64) })
     }
 
-    /// No row-image cache: it trades memory for time, and this build has no memory to trade.
-    pub(crate) fn image_cache_buffers(_bytes: usize) -> Vec<Vec<u128>> {
-        Vec::new()
+    /// Fills `seed` from the device's random number generator.
+    pub(crate) fn fill_random(seed: &mut [u8]) -> bool {
+        // SAFETY: `seed` is valid for its length.
+        unsafe { super::host_random(seed.as_mut_ptr(), seed.len() as u32) != 0 }
+    }
+
+    /// Reports the end of a prover stage to the host.
+    pub(crate) fn stage(name: &str) {
+        // SAFETY: `name` is valid for its length.
+        unsafe { super::host_stage(name.as_ptr(), name.len() as u32) };
     }
 
     /// The length of the step stream.
@@ -247,28 +251,15 @@ mod hinoki {
     }
 }
 
-fn mark(name: &str) {
-    // SAFETY: `name` is valid for its length.
-    unsafe { host_stage(name.as_ptr(), name.len() as u32) };
-}
+/// The transcript domain, the public values, the hashes' input bits and the advice tape.
+type WitnessFile = (Vec<u8>, Vec<Vec<Fp>>, Vec<bool>, Vec<Fp>);
 
-type WitnessFile = (
-    Vec<u8>,
-    Vec<Vec<Fp>>,
-    Vec<bool>,
-    Vec<Fp>,
-    [u8; 32],
-    u32,
-    [u8; 32],
-);
-
-/// Proves the binding statement and hands the proof to the host. Returns 1 when the proof is the
-/// expected one byte for byte, 0 when it differs, and a negative number when proving failed.
+/// Proves the statement in the witness file and hands the proof to the host, which checks it.
+/// Returns 1, or a negative number when proving failed.
 #[no_mangle]
 pub extern "C" fn prove() -> i32 {
     let witness = read_all(File::Witness);
-    let Ok((domain, instances, inputs, tape, seed, len, digest)) =
-        postcard::from_bytes::<WitnessFile>(&witness)
+    let Ok((domain, instances, inputs, tape)) = postcard::from_bytes::<WitnessFile>(&witness)
     else {
         return -1;
     };
@@ -280,21 +271,15 @@ pub extern "C" fn prove() -> i32 {
         return -2;
     };
     drop(raw);
-    mark("key decoded");
+    hinoki::stage("key decoded");
 
-    let Ok(mut fixed) = prover::FIXED_RANDOMNESS.lock() else {
-        return -3;
-    };
-    *fixed = Some((seed, 0));
-    drop(fixed);
-    let _ = prover::STAGE_HOOK.set(mark);
     let instance: Vec<&[Fp]> = instances.iter().map(Vec::as_slice).collect();
     let Ok(proof) = key.prove_with_tape(&instance, &inputs, tape) else {
         return -4;
     };
     let proof = proof.to_bytes();
-    mark("proof encoded");
+    hinoki::stage("proof encoded");
     // SAFETY: `proof` is valid for its length.
     unsafe { host_proof(proof.as_ptr(), proof.len() as u32) };
-    i32::from(proof.len() == len as usize && *blake3::hash(&proof).as_bytes() == digest)
+    1
 }

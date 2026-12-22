@@ -241,7 +241,8 @@ void wasm_rt_free_memory(wasm_rt_memory_t* memory) {
   (void)memory;
 }
 
-static wasm_rt_funcref_t table_entries[32];
+// The prover's indirect calls, which include the hooks it takes from `prove` in the core.
+static wasm_rt_funcref_t table_entries[40];
 
 void wasm_rt_allocate_funcref_table(wasm_rt_funcref_table_t* table, uint32_t elements,
                                     uint32_t max_elements) {
@@ -329,6 +330,20 @@ void w2c_env_host_weights(struct w2c_env* env, u32 ptr, u32 len) {
     ptr += part;
     len -= part;
   }
+}
+
+// The prover's blinding and its check of the host's weights are seeded from here.
+u32 w2c_env_host_random(struct w2c_env* env, u32 ptr, u32 len) {
+  (void)env;
+  while (len > 0) {
+    u32 part = len < sizeof(held) ? len : sizeof(held);
+    cx_trng_get_random_data(held, part);
+    pg_write_slow(ptr, held, part);
+    ptr += part;
+    len -= part;
+  }
+  explicit_bzero(held, sizeof(held));
+  return 1;
 }
 
 // The upper half of the last result below, which the prover takes with host_high.

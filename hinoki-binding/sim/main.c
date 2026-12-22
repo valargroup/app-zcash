@@ -3,7 +3,8 @@
 //
 //   sim <data directory> [proof output]
 //
-// The host side here is a plain array, so this measures the paging, not the transport.
+// The host side here is a plain array, so this measures the paging, not the transport. The
+// device's random bytes are a fixed stream, so a run repeats: SIM_SEED gives another one.
 
 #include <execinfo.h>
 #include <stdarg.h>
@@ -441,6 +442,26 @@ void w2c_env_host_weights(struct w2c_env* env, u32 ptr, u32 len) {
   }
 }
 
+// The device's random number generator: a fixed stream (splitmix64) from SIM_SEED.
+u32 w2c_env_host_random(struct w2c_env* env, u32 ptr, u32 len) {
+  (void)env;
+  static uint64_t state;
+  static int seeded;
+  if (!seeded) {
+    const char* seed = getenv("SIM_SEED");
+    state = seed ? strtoull(seed, NULL, 0) : 0x17;
+    seeded = 1;
+  }
+  for (u32 i = 0; i < len; i++) {
+    uint64_t word = state += 0x9e3779b97f4a7c15ull;
+    word = (word ^ word >> 30) * 0xbf58476d1ce4e5b9ull;
+    word = (word ^ word >> 27) * 0x94d049bb133111ebull;
+    uint8_t byte = (uint8_t)(word ^ word >> 31);
+    pg_write_slow(ptr + i, &byte, 1);
+  }
+  return 1;
+}
+
 // The upper half of the last product or power, which the prover takes with host_high.
 static uint64_t high;
 
@@ -566,7 +587,7 @@ int main(int argc, char** argv) {
   u32 result = w2c_prover_prove(&instance);
   struct timespec end;
   clock_gettime(CLOCK_MONOTONIC, &end);
-  printf("\nresult %d (1 = the expected proof, byte for byte)\n", (int)result);
+  printf("\nresult %d (1 = proved: probe verify checks the proof)\n", (int)result);
   if (touches) {
     fclose(touches);
   }

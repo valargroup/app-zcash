@@ -2,7 +2,7 @@
 """Drive the Ledger app's binding prover and hold its memory for it.
 
     serve.py <data directory> [--port 9999 | --hid | --webusb] [--proof out.bin]
-             [--expect proof.bin] [--weights build/weights] [--stop-after seconds]
+             [--weights build/weights] [--stop-after seconds]
              [--log requests.log [--resume]]
 
 Talks to Speculos's APDU port, or to a Ledger on USB: with --hid over its HID interface, with
@@ -276,7 +276,6 @@ def main():
     parser.add_argument("--webusb", action="store_true")
     parser.add_argument("--stop-after", type=float, help="seconds of running to time, then stop")
     parser.add_argument("--proof")
-    parser.add_argument("--expect")
     parser.add_argument("--weights", default="build/weights")
     parser.add_argument("--log", help="a file for the app's requests until the run ends")
     parser.add_argument("--resume", action="store_true", help="carry on with the run in --log")
@@ -455,12 +454,10 @@ def main():
         os.remove(args.log)
     elapsed = time.time() - start
     trips = sum(counts[k] for k in ("page", "read", "other"))
-    print(f"\nresult {result} (1 = the device found the proof it expected, byte for byte)")
+    print(f"\nresult {result} (1 = proved: probe verify checks the proof)")
     print(f"proof {len(proof)} bytes")
     if args.proof:
         open(args.proof, "wb").write(proof)
-    if args.expect:
-        print("matches the expected proof file:", proof == open(args.expect, "rb").read())
     print(f"requests {trips}: page swaps {counts['page']} (in {counts['page in']}, out {counts['page out']}), file reads {counts['read']}")
     print(f"device counters: page ins {ins}, page outs {outs}, data trips {data_trips}, counter trips {counter_trips}")
     if any(store):

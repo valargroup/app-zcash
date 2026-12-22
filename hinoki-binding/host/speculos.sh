@@ -22,5 +22,7 @@ docker run --rm --name "$name" -v "$PWD":/work -w /work "$image" sh -c "
     cc -O2 -I rt -I build -DWEIGHTS_MAIN host/weights.c rt/gf.c -o build/weights-linux
     $emulator --model $model --display headless --apdu-port 9999 --log-level apdu:WARNING $elf > build/speculos-$run.out 2>&1 &
     sleep 4
-    python3 host/serve.py data --proof build/proof-$run.bin --expect build/proof-sim.bin --weights build/weights-linux $more
+    python3 host/serve.py data --proof build/proof-$run.bin --weights build/weights-linux $more
 " > "build/speculos-$run.log" 2>&1
+# The verifier a phone runs. The emulator's random bytes differ by run, so no two proofs match.
+probe/target/release/hinoki-probe verify "build/proof-$run.bin" | tee -a "build/speculos-$run.log"

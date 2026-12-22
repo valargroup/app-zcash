@@ -4,9 +4,10 @@
 #
 #   host/device.sh <directory with app.apdu and app.elf> <name for the outputs in build/>
 #
-# Needs venv/ with hidapi and ledgerblue, and build/gf_powers.h from sim/build.sh. The load
-# script removes an earlier copy of the app first. Set LOAD=0 to run the copy already installed,
-# WEBUSB=1 to run over the SDK's WebUSB interface and not HID (needs libusb1 in venv/),
+# Needs venv/ with hidapi and ledgerblue, and build/gf_powers.h and data/ from sim/build.sh. The
+# proof is checked with `probe verify` where the probe is built, here or on another machine. The
+# load script removes an earlier copy of the app first. Set LOAD=0 to run the copy already
+# installed, WEBUSB=1 to run over the SDK's WebUSB interface and not HID (needs libusb1 in venv/),
 # RESUME=1 to carry on with a run whose server was stopped while the app stayed open,
 # STOP_AFTER to a number of seconds to time that much and stop, and PROBE=1 to time the device's
 # own costs first (host/probe.py, for a build with PROBE set).
@@ -38,9 +39,12 @@ wait_for() {
         wait_for "Hinoki binding" || exit 1
     fi
     echo "[$(date +%H:%M:%S)] running the prover"
-    caffeinate -i $py host/serve.py data $([ "${WEBUSB:-0}" = 1 ] && echo --webusb || echo --hid) --proof "build/proof-$run.bin" --expect build/proof-sim.bin \
+    caffeinate -i $py host/serve.py data $([ "${WEBUSB:-0}" = 1 ] && echo --webusb || echo --hid) --proof "build/proof-$run.bin" \
         --log "build/requests-$run.log" $([ "${RESUME:-0}" = 1 ] && echo --resume) \
         ${STOP_AFTER:+--stop-after "$STOP_AFTER"}
     status=$?
+    if [ -x probe/target/release/hinoki-probe ]; then
+        probe/target/release/hinoki-probe verify "build/proof-$run.bin"
+    fi
     echo "[$(date +%H:%M:%S)] finished with status $status"
 } 2>&1 | tee $([ "${RESUME:-0}" = 1 ] && echo -a) "build/device-$run.log"
