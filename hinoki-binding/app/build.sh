@@ -6,6 +6,9 @@
 # FLASH=<size> links the app into that much flash, as in FLASH=1024K, where the SDK's linker
 # script allows 400K. A build with a store (PG_STORE_SLOTS) needs it.
 #
+# BULK=1 builds against an SDK whose WebUSB interface has bulk endpoints and sends three packets
+# at a time (sdk-webusb-bulk.patch), where the SDK's own has interrupt endpoints and sends one.
+#
 # The prover core is built for wasm32 at the smallest size, converted to C, patched to page its
 # memory, and compiled with the app. CORE_OPT=<s, 2 or 3> builds the prover's own code at that
 # Rust optimisation level and its dependencies at 3, where both are otherwise at z, the
@@ -43,14 +46,16 @@ esac
 # make does not see a changed variable, so a build with other variables than the last starts
 # clean.
 clean=
-if [ "$(cat build/dev/variables 2>/dev/null)" != "$target $* ${FLASH:-} $level" ]; then
+if [ "$(cat build/dev/variables 2>/dev/null)" != "$target $* ${FLASH:-} ${BULK:-} $level" ]; then
     clean="make BOLOS_SDK=$sdk clean;"
 fi
-echo "$target $* ${FLASH:-} $level" > build/dev/variables
+echo "$target $* ${FLASH:-} ${BULK:-} $level" > build/dev/variables
 # The container is thrown away after the build, so the SDK is changed in place.
 flash=${FLASH:+"sed -i 's/LENGTH = 400K/LENGTH = $FLASH/' $sdk/target/*/script.ld;"}
+bulk=${BULK:+"patch -s -p1 -d $sdk < sdk-webusb-bulk.patch || exit 1;"}
 docker run --rm -v "$PWD":/work -w /work/app "$image" sh -c "
     [ -f icons/app_14px.gif ] || python3 icons.py
     $flash
+    $bulk
     $clean
     make -j8 BOLOS_SDK=$sdk STACK_MIN=${STACK_MIN:-6000} $*"

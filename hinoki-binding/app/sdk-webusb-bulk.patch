@@ -1,0 +1,146 @@
+--- a/lib_stusb/src/usbd_ledger_webusb.c
++++ b/lib_stusb/src/usbd_ledger_webusb.c
+@@ -32,6 +32,8 @@
+ #define LEDGER_WEBUSB_EPIN_ADDR  (0x83)
+ #define LEDGER_WEBUSB_EPIN_SIZE  (0x40)
+ #define LEDGER_WEBUSB_EPOUT_ADDR (0x03)
++// Packets handed to the USB chip in one send, which it splits again.
++#define LEDGER_WEBUSB_TX_PACKETS (3)
+ #define LEDGER_WEBUSB_EPOUT_SIZE (LEDGER_USBD_DEFAULT_EPOUT_SIZE)
+ 
+ #define WINUSB_GET_COMPATIBLE_ID_FEATURE          (0x04)
+@@ -50,6 +52,7 @@
+ 
+ /* Private variables ---------------------------------------------------------*/
+ static ledger_webusb_handle_t ledger_webusb_handle;
++static uint8_t                ledger_webusb_tx_buffer[LEDGER_WEBUSB_TX_PACKETS * LEDGER_WEBUSB_EPIN_SIZE];
+ 
+ /* Exported variables --------------------------------------------------------*/
+ 
+@@ -58,7 +61,7 @@
+     .ep_in_size  = LEDGER_WEBUSB_EPIN_SIZE,
+     .ep_out_addr = LEDGER_WEBUSB_EPOUT_ADDR,
+     .ep_out_size = LEDGER_WEBUSB_EPOUT_SIZE,
+-    .ep_type     = USBD_EP_TYPE_INTR,
++    .ep_type     = USBD_EP_TYPE_BULK,
+ };
+ 
+ // clang-format off
+@@ -109,7 +112,7 @@
+     USB_LEN_EP_DESC,           // bLength
+     USB_DESC_TYPE_ENDPOINT,    // bDescriptorType
+     LEDGER_WEBUSB_EPIN_ADDR,   // bEndpointAddress
+-    USBD_EP_TYPE_INTR,         // bmAttributes
++    USBD_EP_TYPE_BULK,         // bmAttributes
+     LEDGER_WEBUSB_EPIN_SIZE,   // wMaxPacketSize
+     0x00,                      // wMaxPacketSize
+     0x01,                      // bInterval
+@@ -118,7 +121,7 @@
+     USB_LEN_EP_DESC,           // bLength
+     USB_DESC_TYPE_ENDPOINT,    // bDescriptorType
+     LEDGER_WEBUSB_EPOUT_ADDR,  // bEndpointAddress
+-    USBD_EP_TYPE_INTR,         // bmAttributes
++    USBD_EP_TYPE_BULK,         // bmAttributes
+     LEDGER_WEBUSB_EPOUT_SIZE,  // wMaxPacketSize
+     0x00,                      // wMaxPacketSize
+     0x01,                      // bInterval
+@@ -261,7 +264,41 @@
+ };
+ 
+ /* Private functions ---------------------------------------------------------*/
++// Frames the next packets of a reply, the first ones when `packet` is given, and sends them
++// together.
++static USBD_StatusTypeDef send_next_packets(USBD_HandleTypeDef     *pdev,
++                                            ledger_webusb_handle_t *handle,
++                                            const uint8_t          *packet,
++                                            uint16_t                packet_length,
++                                            uint32_t                timeout_ms)
++{
++    uint8_t count = 0;
+ 
++    do {
++        if (LEDGER_PROTOCOL_tx(&handle->protocol_data,
++                               packet,
++                               packet_length,
++                               USBD_LEDGER_protocol_chunk_buffer,
++                               sizeof(USBD_LEDGER_protocol_chunk_buffer),
++                               sizeof(USBD_LEDGER_protocol_chunk_buffer))
++            != LP_SUCCESS) {
++            return USBD_FAIL;
++        }
++        memcpy(&ledger_webusb_tx_buffer[count * LEDGER_WEBUSB_EPIN_SIZE],
++               USBD_LEDGER_protocol_chunk_buffer,
++               LEDGER_WEBUSB_EPIN_SIZE);
++        count++;
++        packet = NULL;
++    } while (count < LEDGER_WEBUSB_TX_PACKETS && handle->protocol_data.tx_apdu_buffer);
++
++    handle->state = LEDGER_WEBUSB_STATE_BUSY;
++    return USBD_LL_Transmit(pdev,
++                            LEDGER_WEBUSB_EPIN_ADDR,
++                            ledger_webusb_tx_buffer,
++                            count * LEDGER_WEBUSB_EPIN_SIZE,
++                            timeout_ms);
++}
++
+ /* Exported functions --------------------------------------------------------*/
+ USBD_StatusTypeDef USBD_LEDGER_WEBUSB_init(USBD_HandleTypeDef *pdev, void *cookie)
+ {
+@@ -371,24 +408,10 @@
+     ledger_webusb_handle_t *handle = (ledger_webusb_handle_t *) PIC(cookie);
+ 
+     if (handle->protocol_data.tx_apdu_buffer) {
+-        ledger_protocol_result_t result
+-            = LEDGER_PROTOCOL_tx(&handle->protocol_data,
+-                                 NULL,
+-                                 0,
+-                                 USBD_LEDGER_protocol_chunk_buffer,
+-                                 sizeof(USBD_LEDGER_protocol_chunk_buffer),
+-                                 sizeof(USBD_LEDGER_protocol_chunk_buffer));
+-        if (result != LP_SUCCESS) {
++        status = send_next_packets(pdev, handle, NULL, 0, 0);
++        if (status != USBD_OK) {
+             goto error;
+         }
+-        if (handle->protocol_data.tx_chunk_length >= 2) {
+-            handle->state = LEDGER_WEBUSB_STATE_BUSY;
+-            status        = USBD_LL_Transmit(pdev,
+-                                      LEDGER_WEBUSB_EPIN_ADDR,
+-                                      USBD_LEDGER_protocol_chunk_buffer,
+-                                      sizeof(USBD_LEDGER_protocol_chunk_buffer),
+-                                      0);
+-        }
+     }
+     if (!handle->protocol_data.tx_apdu_buffer) {
+         handle->protocol_data.tx_chunk_length = 0;
+@@ -449,29 +472,9 @@
+ 
+     ledger_webusb_handle_t *handle = (ledger_webusb_handle_t *) PIC(cookie);
+ 
+-    ledger_protocol_result_t result = LEDGER_PROTOCOL_tx(&handle->protocol_data,
+-                                                         packet,
+-                                                         packet_length,
+-                                                         USBD_LEDGER_protocol_chunk_buffer,
+-                                                         sizeof(USBD_LEDGER_protocol_chunk_buffer),
+-                                                         sizeof(USBD_LEDGER_protocol_chunk_buffer));
+-    if (result != LP_SUCCESS) {
+-        goto error;
+-    }
+-
+     if (pdev->dev_state == USBD_STATE_CONFIGURED) {
+         if (handle->state == LEDGER_WEBUSB_STATE_IDLE) {
+-            if (handle->protocol_data.tx_chunk_length >= 2) {
+-                handle->state = LEDGER_WEBUSB_STATE_BUSY;
+-                ret           = USBD_LL_Transmit(pdev,
+-                                       LEDGER_WEBUSB_EPIN_ADDR,
+-                                       USBD_LEDGER_protocol_chunk_buffer,
+-                                       sizeof(USBD_LEDGER_protocol_chunk_buffer),
+-                                       timeout_ms);
+-            }
+-            else {
+-                ret = USBD_FAIL;
+-            }
++            ret = send_next_packets(pdev, handle, packet, packet_length, timeout_ms);
+         }
+         else {
+             ret = USBD_BUSY;
