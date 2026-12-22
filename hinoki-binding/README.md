@@ -24,6 +24,8 @@ A sealed 256-byte page does not fit the 255 bytes of a short APDU, or the 272-by
 
 A run's commands come over HID or over the SDK's WebUSB interface, whichever the host uses. WebUSB carries the same APDUs in the same 64-byte reports, through the same lock check. On the Flex the two are equally fast. A patch to the SDK's WebUSB code takes 20 minutes off a run. See USB transport.
 
+If the link drops, a run carries on where it was, as long as the app stays open. The host asks the app to send its last request again (`SESSION_INS_REPEAT`) and answers that. The device never goes back a step. It sends again the bytes it sent before, sealed as they were. A run whose app was closed, or whose device lost power, has to start over: the keys to its pages were in RAM.
+
 A build can also keep pages in the app's own flash, between RAM and the host (`PG_STORE_SLOTS`). The fastest device run so far is such a build. Its pages in flash are not sealed. See A store in the app's flash.
 
 ## Layout
@@ -75,6 +77,14 @@ WEBUSB=1 host/device.sh build/flex flex
 With `BULK=1`, `app/build.sh` builds against an SDK with the WebUSB patch (`app/sdk-webusb-bulk.patch`). Without `WEBUSB=1` the run goes over HID. WebUSB also needs `libusb1` in `venv/`. `host/speculos.sh` takes `WEBUSB=1` too.
 
 The script waits for each of those steps, and prints what the USB link measured at the end. A locked device refuses commands before the app sees them, and a run is far longer than any auto-lock. So every 64 requests the app asks the operating system to put the lock off (`BOLOS_UX_DELAY_LOCK`), by 2 minutes (30 seconds in the builds up to the 92-minute run). If the device locks anyway, the server tries the same command again until it is unlocked, and the run carries on.
+
+If the device is unplugged, the server waits half an hour for it to come back. The server also keeps the app's requests in `build/requests-<name>.log` until the run ends, 45 MB by then. If the server itself was stopped and the app was left open, this carries on from that file:
+
+```bash
+RESUME=1 WEBUSB=1 host/device.sh build/flex flex
+```
+
+In the emulator, a Flex run whose link was dropped 145 times, and whose server was killed five times, gave the expected proof with the usual number of requests.
 
 A build with a store takes the number of pages to keep in flash, and more flash than the 400 KB the SDK's linker script gives an app, which `FLASH` raises. The simulator takes the same number. With a store, 14 counter pages do better than 10 (see A store in the app's flash).
 

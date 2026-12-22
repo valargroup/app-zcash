@@ -35,7 +35,7 @@ def timed(link, what, times, seconds):
     """Returns the seconds one command of `times` repeats takes, averaged over `seconds`."""
     commands, started = 0, time.perf_counter()
     while time.perf_counter() - started < seconds:
-        _, status = link.exchange(bytes([0xE0, 0x20, what, times, 0]))
+        _, status = link.command(bytes([0xE0, 0x20, what, times, 0]))
         if status != 0x9000:
             raise ValueError(f"the device answered {status:#x}")
         commands += 1

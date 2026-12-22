@@ -44,9 +44,9 @@ static const uint8_t* answer;
 #define LOCK_DELAY_MS 120000
 static uint32_t asks;
 
-// Sends `length` bytes of `request` and waits for the host's answer, a CONTINUE command in the
-// short form or, for more than 255 bytes, the extended one. Returns the answer's length and
-// leaves `answer` at its bytes.
+// Sends `length` bytes of `request`, again for each REPEAT command, and waits for the host's
+// answer, a CONTINUE command in the short form or, for more than 255 bytes, the extended one.
+// Returns the answer's length and leaves `answer` at its bytes.
 static uint32_t ask(uint32_t length) {
   // A run outlasts any auto-lock, and a locked device refuses the host's answers.
   if (++asks % LOCK_DELAY_EVERY == 0) {
@@ -57,6 +57,11 @@ static uint32_t ask(uint32_t length) {
   }
   io_send_response_pointer(request, length, 0x9000);
   int received = io_recv_command();
+  while (received >= 4 && G_io_apdu_buffer[0] == SESSION_CLA &&
+         G_io_apdu_buffer[1] == SESSION_INS_REPEAT) {
+    io_send_response_pointer(request, length, SESSION_SW_REPEATED);
+    received = io_recv_command();
+  }
   if (received < 5 || G_io_apdu_buffer[0] != SESSION_CLA ||
       G_io_apdu_buffer[1] != SESSION_INS_CONTINUE) {
     pg_fatal(FATAL_HOST);

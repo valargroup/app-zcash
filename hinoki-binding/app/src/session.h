@@ -19,6 +19,11 @@
 //
 // Numbers are little-endian. A failed run answers with status 0x6f00 plus the reason.
 //
+// A host that lost the link sends SESSION_INS_REPEAT in place of its answer. The device sends the
+// request it is waiting on again, byte for byte, with status SESSION_SW_REPEATED, which tells it
+// from a late copy of the first one. The run itself does not go back. With no run to carry on
+// with, the app answers 0x6d00.
+//
 // The commands come over HID or the SDK's WebUSB interface, whichever the host uses.
 
 #ifndef SESSION_H
@@ -29,6 +34,8 @@
 #define SESSION_CLA 0xe0
 #define SESSION_INS_START 0x10
 #define SESSION_INS_CONTINUE 0x11
+#define SESSION_INS_REPEAT 0x12
+#define SESSION_SW_REPEATED 0x9001
 
 enum {
   REQUEST_PAGE = 1,
