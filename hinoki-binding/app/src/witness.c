@@ -50,7 +50,7 @@ typedef struct {
   // Bits 64 to 66 of each word, which only the carries have.
   uint8_t top[WORDS];
   // The inputs of the three byte steps, spending key, trapdoor and extra, and 1 / ak's y.
-  uint8_t bytes[4][32];
+  uint8_t bytes[4][WITNESS_EXTRA];
   // The multiplication ak = ask G, 4 bits of ask at a time: the window, the cell within it, the
   // scalar of the sum so far, and the point last worked out, as the SDK gives it.
   uint32_t window;
@@ -333,7 +333,7 @@ static void put_cells(witness_t* w) {
     if (step == BYTES && at == 3) {
       put_coordinate(w, w->bytes[3]);
     } else if (step == BYTES) {
-      for (uint32_t j = 0; j < 64; j++) {
+      for (uint32_t j = 0; j < (at == 2 ? 2 * WITNESS_EXTRA : 64); j++) {
         put_word(w, w->bytes[at][j / 2] >> (j % 2 * 4) & 15, 0);
       }
     } else if (step == NIBBLES) {
@@ -359,18 +359,18 @@ static void put_cells(witness_t* w) {
 int witness_write(const witness_input_t* input,
                   void (*put)(witness_part_t part, const uint8_t* bytes, uint32_t length)) {
   witness_t w;
-  uint8_t committed[4][32];
+  uint8_t committed[3 * 32 + WITNESS_EXTRA];
   uint8_t hash[64];
   memset(&w, 0, sizeof(w));
   w.put = put;
   memcpy(w.bytes[0], input->key, 32);
-  memcpy(w.bytes[2], input->extra, 32);
+  memcpy(w.bytes[2], input->extra, WITNESS_EXTRA);
   prf(&w, input->key, 0xfd, NULL, 0, hash);
   memcpy(w.bytes[1], hash, 32);
   for (uint32_t i = 0; i < 3; i++) {
     prf(&w, input->key, 6 + i, NULL, 0, (uint8_t*)(w.word + i * STEP + HASH));
     reduce(w.word + i * STEP, w.top + i * STEP, i == 1 ? BASE_MODULUS : SCALAR_MODULUS);
-    memcpy(committed[i], w.word + i * STEP + REMAINDER, 32);
+    memcpy(committed + 32 * i, w.word + i * STEP + REMAINDER, 32);
   }
   multiply(&w, w.word + REMAINDER);
   reverse((uint8_t*)(w.word + AK), w.point + 1);
@@ -378,9 +378,9 @@ int witness_write(const witness_input_t* input,
   uint8_t modulus[32];
   reverse(modulus, (const uint8_t*)BASE_MODULUS);
   w.failed |= cx_math_invprimem_no_throw(w.bytes[3], w.point + 33, modulus, 32);
-  memcpy(committed[0], w.word + AK, 32);
-  memcpy(committed[3], input->extra, 32);
-  prf(&w, w.bytes[1], 0xfe, committed[0], sizeof(committed), hash);
+  memcpy(committed, w.word + AK, 32);
+  memcpy(committed + 96, input->extra, WITNESS_EXTRA);
+  prf(&w, w.bytes[1], 0xfe, committed, sizeof(committed), hash);
 
   // The public columns: the commitment's words, then the message's two halves.
   for (uint32_t i = 0; i < 8; i++) {
@@ -401,7 +401,7 @@ int witness_write(const witness_input_t* input,
   }
   put_bits(&w, w.bytes[1], 32);
   put_bits(&w, (const uint8_t*)"\xfe", 1);
-  put_bits(&w, committed[0], sizeof(committed));
+  put_bits(&w, committed, sizeof(committed));
   w.part = WITNESS_CELLS;
   put_cells(&w);
   int failed = w.failed != CX_OK;

@@ -69,18 +69,12 @@
     name##_default32(base, size, mem, addr, value);                             \
   }
 
-#undef LOAD_DATA
-#define LOAD_DATA(m, o, i, s) pg_write_slow((uint32_t)(o), (i), (uint32_t)(s))
-
 #define memory_fill(mem, d, val, n) pg_fill((uint32_t)(d), (uint8_t)(val), (uint32_t)(n))
 #define memory_copy(dest, src, d, s, n) pg_copy((uint32_t)(d), (uint32_t)(s), (uint32_t)(n))
 
-#ifdef PG_PIC
-// An app that runs at another address than it was linked for moves a table's function pointer
-// before calling it. The type check is dropped with it: it compares pointers to type names,
-// which such an app would also have to move.
+// Moves a table's function pointer to where the app runs before calling it. The type check is
+// dropped with it: it compares pointers to type names, which would also have to be moved.
 #undef CALL_INDIRECT
-#define CALL_INDIRECT(table, t, ft, x, ...)             \
-  ((void)((x) < table.size || TRAP(CALL_INDIRECT)),     \
-   ((t)PG_PIC(table.data[x].func))(__VA_ARGS__))
-#endif
+#define CALL_INDIRECT(table, t, ft, x, ...)         \
+  ((void)((x) < table.size || TRAP(CALL_INDIRECT)), \
+   ((t)pg_placed((const void*)table.data[x].func))(__VA_ARGS__))

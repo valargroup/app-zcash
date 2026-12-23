@@ -19,7 +19,7 @@ use pasta_curves::{
 #[repr(C)]
 struct Input {
     key: [u8; 32],
-    extra: [u8; 32],
+    extra: [u8; 36],
     signed_message: [u8; 32],
 }
 
@@ -41,19 +41,19 @@ extern "C" fn put(part: i32, bytes: *const u8, length: u32) {
     PARTS.with_borrow_mut(|parts| parts[part as usize].extend_from_slice(bytes));
 }
 
-/// The witness the app works out, its three parts one after the other. `table` takes the build
-/// of witness.c with its curve points from the table.
+/// The three parts of the witness the app works out. `table` takes the build of witness.c with
+/// its curve points from the table.
 pub fn app_witness(
     key: [u8; 32],
-    extra: [u8; 32],
+    extra: [u8; 36],
     signed_message: [u8; 32],
     table: bool,
-) -> Vec<u8> {
+) -> [Vec<u8>; 3] {
     let write = if table { witness_write_table } else { witness_write };
     // SAFETY: the input is laid out as witness.c's, and `put` is valid for the call.
     let failed = unsafe { write(&Input { key, extra, signed_message }, put) };
     assert_eq!(failed, 0, "the calls below do not fail");
-    PARTS.take().concat()
+    PARTS.take()
 }
 
 /// hash_bits.h's `hash_sites_t`.
@@ -85,7 +85,7 @@ extern "C" fn put_bits(to: *mut c_void, address: u32, bits: u64, count: u32) {
 
 /// The bits the app works out for the four hash inputs, each with its address in the witness,
 /// in the order it writes them.
-pub fn app_hash_bits(sites: &HashSites, input: &[u8; 260]) -> Vec<(usize, bool)> {
+pub fn app_hash_bits(sites: &HashSites, input: &[u8; 264]) -> Vec<(usize, bool)> {
     let mut bits = Vec::new();
     // SAFETY: the sites are laid out as hash_bits.h's, and `put_bits` gets the list it expects.
     unsafe { hash_bits_write(sites, input.as_ptr(), put_bits, (&raw mut bits).cast()) };
@@ -110,7 +110,7 @@ extern "C" fn put_products(to: *mut c_void, gate: u32, left: u64, right: u64, ma
 
 /// The product gates the app works out for the four hash inputs, an addition at a time: its
 /// first gate's number, the words of its gates' two operands, and the bits that have a gate.
-pub fn app_hash_products(input: &[u8; 260]) -> Vec<(u32, u64, u64, u64)> {
+pub fn app_hash_products(input: &[u8; 264]) -> Vec<(u32, u64, u64, u64)> {
     let mut additions = Vec::new();
     // SAFETY: the sites are the app's own, and `put_products` gets the list it expects.
     unsafe {
@@ -147,11 +147,11 @@ extern "C" fn put_words(to: *mut c_void, address: u32, bits: u64, count: u32) {
 }
 
 /// The packed witness, in `words` words, that the app's hash_bits.c and cell_bits.c make from a
-/// witness of `app_witness`: 10 public values, 2,080 bits and the cells.
+/// witness of `app_witness`: 10 public values, 2,112 bits and the cells.
 pub fn app_packed_witness(witness: &[u8], words: usize) -> Vec<u64> {
     let (public_values, rest) = witness.split_at(10 * 32);
-    let (bits, cells) = rest.split_at(2080);
-    let mut input = [0u8; 260];
+    let (bits, cells) = rest.split_at(2112);
+    let mut input = [0u8; 264];
     for (i, bit) in bits.iter().enumerate() {
         input[i / 8] |= bit << (i % 8);
     }
@@ -367,7 +367,7 @@ pub fn app_code_rows(message: &[[u8; 16]], order: &[usize], positions: usize) ->
 /// commit_message.h's six seeds in their order. None when it asks for other seeds.
 pub fn app_commit_stage(
     key: [u8; 32],
-    extra: [u8; 32],
+    extra: [u8; 36],
     signed_message: [u8; 32],
     seeds: &[[u8; 32]; 6],
 ) -> Option<([u8; 32], [u8; 32])> {
@@ -404,7 +404,7 @@ pub struct Handed {
 /// commit_message.h's six seeds and the commit stage's root and binding values.
 pub fn app_gate_stage(
     key: [u8; 32],
-    extra: [u8; 32],
+    extra: [u8; 36],
     signed_message: [u8; 32],
     seeds: &[[u8; 32]; 6],
     root: &[u8; 32],
@@ -440,7 +440,7 @@ pub fn app_gate_stage(
 /// it takes and leaves moved on, and the claim it leaves, as the app lays it out.
 pub fn app_bit_stage(
     key: [u8; 32],
-    extra: [u8; 32],
+    extra: [u8; 36],
     signed_message: [u8; 32],
     seeds: &[[u8; 32]; 6],
     handed: &mut Handed,
@@ -477,7 +477,7 @@ pub fn app_bit_stage(
 /// leaves the transcript of the opening's second stream in `opening`.
 pub fn app_bitz_stage(
     key: [u8; 32],
-    extra: [u8; 32],
+    extra: [u8; 36],
     signed_message: [u8; 32],
     seeds: &[[u8; 32]; 6],
     root: &[u8; 32],
@@ -532,7 +532,7 @@ pub fn app_bitz_stage(
 /// the claim it leaves, as the app lays it out.
 pub fn app_binary_stage(
     key: [u8; 32],
-    extra: [u8; 32],
+    extra: [u8; 36],
     signed_message: [u8; 32],
     seeds: &[[u8; 32]; 6],
     opening: &mut [u64; 128],
@@ -733,7 +733,7 @@ extern "C" {
 /// the app lays it out. `opening` moves on.
 pub fn app_ring_stage(
     key: [u8; 32],
-    extra: [u8; 32],
+    extra: [u8; 36],
     signed_message: [u8; 32],
     seeds: &[[u8; 32]; 6],
     opening: &mut [u64; 128],
@@ -792,7 +792,7 @@ extern "C" {
 /// tags.
 pub fn app_trace_stage(
     key: [u8; 32],
-    extra: [u8; 32],
+    extra: [u8; 36],
     signed_message: [u8; 32],
     seeds: &[[u8; 32]; 6],
     opening: &[u64; 128],
@@ -851,7 +851,7 @@ extern "C" {
 /// tree's salts, and `tags` the key of the host's tags.
 pub fn app_open_stage(
     key: [u8; 32],
-    extra: [u8; 32],
+    extra: [u8; 36],
     signed_message: [u8; 32],
     seeds: &[[u8; 32]; 6],
     trace: &[u64],
@@ -935,7 +935,7 @@ extern "C" {
 /// seed of the second tree's salts, the point of the weights' check and the key of the tags.
 pub fn app_prove(
     key: [u8; 32],
-    extra: [u8; 32],
+    extra: [u8; 36],
     signed_message: [u8; 32],
     seeds: &[[u8; 32]; 9],
     host: &mut Host,
@@ -1111,7 +1111,7 @@ extern "C" fn view_pass(to: *mut c_void, stage: u32) -> i32 {
 /// the host.
 pub fn app_view(
     key: [u8; 32],
-    extra: [u8; 32],
+    extra: [u8; 36],
     signed_message: [u8; 32],
     seeds: &[[u8; 32]; 9],
     steps: &[u8],

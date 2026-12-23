@@ -42,7 +42,27 @@ void pg_write_slow(uint32_t addr, const void* in, uint32_t n);
 // Reads every entry, so that neither the pages touched nor the time follows `index`.
 void pg_select16(uint32_t table, uint32_t index, uint64_t out[2]);
 
-// memory.fill, memory.copy and data segment loads.
+// Where a function or constant is, given the address in a pointer that is stored in flash. An app
+// runs elsewhere than it was linked for, and such pointers still hold the linked addresses. The
+// SDK's PIC does the same for the 400 KB an app may have, and a test build can be larger.
+static inline const void* pg_placed(const void* linked) {
+  static const void* const self = &self;
+  const char* linked_self = *(const void* const volatile*)&self;
+  return (const char*)&self + ((const char*)linked - linked_self);
+}
+
+// A piece of a module's initial memory: a data segment of the generated C.
+typedef struct {
+  const uint8_t* bytes;
+  uint32_t addr;
+  uint32_t length;
+} pg_seed_t;
+
+// Sets the module's initial memory, whose pieces stay where they are. A page nobody has written
+// is made from them each time it is fetched, and never comes from the host.
+void pg_seed(const pg_seed_t* pieces, uint32_t count);
+
+// memory.fill and memory.copy.
 void pg_fill(uint32_t dest, uint8_t value, uint32_t n);
 void pg_copy(uint32_t dest, uint32_t src, uint32_t n);
 

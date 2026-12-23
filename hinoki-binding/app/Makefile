@@ -28,15 +28,19 @@ ICON_NANOX  = icons/app_14px.gif
 ICON_STAX   = icons/app_32px.gif
 ICON_FLEX   = icons/app_40px.gif
 
-CURVE_APP_LOAD_PARAMS = secp256k1
-PATH_APP_LOAD_PARAMS  = "44'/133'"
+# Orchard's keys, by ZIP 32, which the operating system files under jubjub.
+CURVE_APP_LOAD_PARAMS = jubjub
+PATH_APP_LOAD_PARAMS  = "32'/133'"
 VARIANT_PARAM  = COIN
 VARIANT_VALUES = hinoki_binding
+
+# The Zcash app calls this one (src/call.h).
+HAVE_APPLICATION_FLAG_LIBRARY = 1
 
 ENABLE_NBGL_FOR_NANO_DEVICES = 1
 DISABLE_STANDARD_U2F    = 1
 # The screens only format strings and small numbers. Leaving out the long formats saves flash,
-# which the Flex build has under a kilobyte of.
+# which the Flex build has under two kilobytes of.
 DISABLE_STANDARD_SNPRINTF = 1
 DEFINES += HAVE_SPRINTF
 

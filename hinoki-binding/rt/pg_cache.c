@@ -10,9 +10,10 @@
 //   - the transport (pgt_exchange, supplied by the build): seals a page under its kind, number
 //     and version and swaps it with the host
 //
-// A page nobody has written out has version 0 and reads as zeros without asking the host. So
-// does a page the prover has freed (pg_discard), until it is written out again. Its counter
-// keeps its place under DISCARDED, so that no version of a page is ever sealed twice.
+// A page nobody has written out has version 0 and reads as the module's initial memory, from the
+// device's flash (pg_seed) or zeros, without asking the host. A page the prover has freed
+// (pg_discard) reads as zeros too, until it is written out again. Its counter keeps its place
+// under DISCARDED, so that no version of a page is ever sealed twice.
 //
 // A counter is a byte and goes round after 127. How often each page's has is kept in RAM
 // (`turns`).
@@ -125,7 +126,7 @@ static uint32_t version_of(uint32_t pn, uint8_t count) {
   return count + (i < turns ? COUNT_MAX * turn_count[i] : 0);
 }
 
-// The version of data page `pn` to fetch from the host, or 0 if the page reads as zeros.
+// The version of data page `pn` to fetch from the host, or 0 if the host has none to give.
 static uint32_t version_read(uint32_t pn) {
   uint8_t count = counter_page(pn / FANOUT)->data[pn % FANOUT];
   return count == 0 || (count & DISCARDED) ? 0 : version_of(pn, count);
@@ -228,6 +229,33 @@ static void tlb_drop(uint32_t pn) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The module's initial memory.
+
+static const pg_seed_t* seeds;
+static uint32_t seed_count;
+
+void pg_seed(const pg_seed_t* pieces, uint32_t count) {
+  seeds = pieces;
+  seed_count = count;
+}
+
+// Fills `page` with what page `pn` holds before anything is written to it. A freed page is one
+// of the heap's, which no seed reaches.
+static void initial_page(uint32_t pn, uint8_t* page) {
+  uint32_t start = pn << PG_BITS;
+  memset(page, 0, PG_SIZE);
+  for (uint32_t i = 0; i < seed_count; i++) {
+    const pg_seed_t* seed = &seeds[i];
+    uint32_t from = seed->addr > start ? seed->addr : start;
+    uint32_t to = seed->addr + seed->length;
+    to = to < start + PG_SIZE ? to : start + PG_SIZE;
+    if (from < to) {
+      memcpy(page + (from - start), (const uint8_t*)pg_placed(seed->bytes) + (from - seed->addr), to - from);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
 // The store.
 //
 // A changed page that leaves the data cache goes to the store, into the one slot its number
@@ -324,6 +352,7 @@ void pg_init(void) {
   memset(hash, 0, sizeof(hash));
   memset(roots, 0, sizeof(roots));
   turns = 0;
+  seed_count = 0;
   hand = 0;
 }
 
@@ -422,7 +451,7 @@ static uint8_t* enter(uint32_t pn, int write, int load) {
       pg_stats.store_reads++;
 #endif
     } else if (in.kind == PGT_NONE) {
-      memset(slot_data[slot], 0, PG_SIZE);
+      initial_page(pn, slot_data[slot]);
     }
     slot_pn[slot] = (pn_t)pn;
     slot_flags[slot] = 0;

@@ -6,9 +6,11 @@
 #include <string.h>
 
 #include "cx.h"
+#include "gen/digests.h"
 #include "gf.h"
 #include "io.h"
 #include "os.h"
+#include "os_hdkey.h"
 #include "os_io_legacy.h"
 #include "os_utils.h"
 #include "pg_cache.h"
@@ -24,8 +26,12 @@
 // A reason past the page cache's own: the host answered out of turn.
 #define FATAL_HOST 5
 #define FATAL_CRYPTO 6
+// A public file the host served is not the one the app was built for.
+#define FATAL_FILE 7
 
 static w2c_prover instance;
+// What the run proves.
+static const key_switch_t* proving;
 // The run's key for sealing pages (see seal.h).
 static uint32_t page_key[16];
 // The request being built, and the bytes of the host's last answer that are still in use. Each
@@ -56,7 +62,7 @@ static uint32_t asks;
 // About the requests of a whole run, from the emulator. They vary by half a percent with the
 // challenges. Only the progress on the screen depends on this.
 #ifdef HAVE_SE_TOUCH
-#define RUN_REQUESTS 324839
+#define RUN_REQUESTS 328323
 #else
 #define RUN_REQUESTS 306064
 #endif
@@ -265,8 +271,14 @@ void wasm_rt_free_funcref_table(wasm_rt_funcref_table_t* table) {
 // ---------------------------------------------------------------------------------------------
 // The prover's imports.
 
+// The public files, whose sizes and digests are in the app.
+enum { FILE_KEY = 0, FILE_STEPS = 1 };
+
 u32 w2c_env_host_size(struct w2c_env* env, u32 file) {
   (void)env;
+  if (file <= FILE_STEPS) {
+    return file == FILE_KEY ? KEY_SIZE : STEPS_SIZE;
+  }
   request[0] = REQUEST_SIZE;
   request[1] = (uint8_t)file;
   if (ask(2) != 4) {
@@ -277,8 +289,28 @@ u32 w2c_env_host_size(struct w2c_env* env, u32 file) {
   return size;
 }
 
+// The digest of the bytes a module reads from a public file, which it reads only in the pieces
+// that have one, or null for a file that isn't one of those.
+static const uint8_t* digest_of(u32 file, u32 offset, u32 len) {
+  if (file > FILE_STEPS) {
+    return NULL;
+  }
+  u32 piece = file == FILE_KEY ? KEY_SIZE : STEPS_PIECE;
+  u32 size = file == FILE_KEY ? KEY_SIZE : STEPS_SIZE;
+  if (offset >= size || offset % piece != 0 || len != MIN(piece, size - offset)) {
+    pg_fatal(FATAL_FILE);
+  }
+  return DIGESTS[file == FILE_KEY ? 0 : 1 + offset / piece];
+}
+
 void w2c_env_host_read(struct w2c_env* env, u32 file, u32 offset, u32 ptr, u32 len) {
   (void)env;
+  // The module has none of these bytes until this returns, by when their digest is checked.
+  const uint8_t* digest = digest_of(file, offset, len);
+  cx_blake2b_t hash;
+  if (digest && cx_blake2b_init_no_throw(&hash, 8 * sizeof(DIGESTS[0])) != CX_OK) {
+    pg_fatal(FATAL_CRYPTO);
+  }
   while (len > 0) {
     u32 part = len < sizeof(held) ? len : sizeof(held);
     request[0] = REQUEST_READ;
@@ -291,10 +323,19 @@ void w2c_env_host_read(struct w2c_env* env, u32 file, u32 offset, u32 ptr, u32 l
     }
     // Writing to the prover's memory can swap a page, which reuses the command buffer.
     memcpy(held, answer, part);
+    if (digest && cx_blake2b_update(&hash, held, part) != CX_OK) {
+      pg_fatal(FATAL_CRYPTO);
+    }
     pg_write_slow(ptr, held, part);
     offset += part;
     ptr += part;
     len -= part;
+  }
+  if (digest) {
+    cx_blake2b_final(&hash, held);
+    if (memcmp(held, digest, sizeof(DIGESTS[0])) != 0) {
+      pg_fatal(FATAL_FILE);
+    }
   }
 }
 
@@ -309,17 +350,29 @@ void w2c_env_host_stage(struct w2c_env* env, u32 name, u32 len) {
   ask(1 + len);
 }
 
-void w2c_env_host_proof(struct w2c_env* env, u32 ptr, u32 len) {
-  (void)env;
+// Sends the host `len` bytes at `ptr` of the module's memory, as part of the response.
+static void send_response(uint32_t ptr, uint32_t len) {
   while (len > 0) {
-    u32 part = len < sizeof(held) ? len : sizeof(held);
+    uint32_t part = len < sizeof(held) ? len : sizeof(held);
     pg_read_slow(ptr, held, part);
-    request[0] = REQUEST_PROOF;
+    request[0] = REQUEST_RESPONSE;
     memcpy(request + 1, held, part);
     ask(1 + part);
     ptr += part;
     len -= part;
   }
+}
+
+// Sends the wallet the proof, in the response that carries one: the header, the proof's length
+// and the proof.
+void w2c_env_host_proof(struct w2c_env* env, u32 ptr, u32 len) {
+  (void)env;
+  static const uint8_t header[] = {'H', 'W', 'K', 'S', 5, 4};
+  request[0] = REQUEST_RESPONSE;
+  memcpy(request + 1, header, sizeof(header));
+  memcpy(request + 1 + sizeof(header), &len, 4);
+  ask(1 + sizeof(header) + 4);
+  send_response(ptr, len);
 }
 
 void w2c_env_host_weights(struct w2c_env* env, u32 ptr, u32 len) {
@@ -345,19 +398,27 @@ static void witness_put(witness_part_t part, const uint8_t* bytes, uint32_t leng
   witness_at[part] += length;
 }
 
-// The witness for a made-up key and data, which stand in for the wallet's in this prototype.
-// PROTOTYPE_KEY is `hinoki-probe`'s default, so that it can check the proof.
-#define PROTOTYPE_KEY 0x17
+#define HARDENED 0x80000000u
+
+// Derives Orchard's spending key of account 0 from the device's seed, as a Keystone does (ZIP 32,
+// m/32'/133'/0'). Returns 0, or 1 when the operating system refuses.
+static int spending_key(uint8_t key[32]) {
+  const uint32_t path[] = {HARDENED | 32, HARDENED | 133, HARDENED | 0};
+  return sys_hdkey_derive(HDKEY_DERIVE_MODE_ZIP32_ORCHARD, CX_CURVE_PALLAS, path, 3, key, 32, NULL,
+                          0, NULL, 0) != 0;
+}
+
+// The witness for the device's own key and the key switch being proved.
 void w2c_env_host_witness(struct w2c_env* env, u32 public, u32 bits, u32 cells) {
   (void)env;
   witness_input_t input;
-  memset(input.key, PROTOTYPE_KEY, sizeof(input.key));
-  memset(input.extra, 0x2a, sizeof(input.extra));
-  memset(input.signed_message, 0x5c, sizeof(input.signed_message));
+  memcpy(input.extra, proving->public_key, sizeof(input.extra));
+  memcpy(input.signed_message, proving->sighash, sizeof(input.signed_message));
+  int failed = spending_key(input.key);
   witness_at[WITNESS_PUBLIC] = public;
   witness_at[WITNESS_BITS] = bits;
   witness_at[WITNESS_CELLS] = cells;
-  int failed = witness_write(&input, witness_put);
+  failed = failed || witness_write(&input, witness_put);
   explicit_bzero(&input, sizeof(input));
   if (failed) {
     pg_fatal(FATAL_CRYPTO);
@@ -433,8 +494,9 @@ void w2c_env_host_discard(struct w2c_env* env, u32 ptr, u32 len) {
 
 #define STACK_PAINT 0xa5
 
-// Marks the unused stack, so that stack_used can tell how deep the run went.
-static void stack_paint(void) {
+// Marks the unused stack, so that stack_used can tell how deep the run went, and wipes what an
+// earlier call left there.
+void stack_paint(void) {
   volatile uint8_t here;
   for (uint8_t* at = &_stack; at < (uint8_t*)&here - 64; at++) {
     *at = STACK_PAINT;
@@ -450,13 +512,20 @@ static uint32_t stack_used(void) {
   return (uint32_t)(&_estack - at);
 }
 
-void session_run(void) {
+// Starts the paged memory over for a module. The page versions start over with it, so it takes a
+// new key: one key must never seal two pages under the same number and version.
+static void new_memory(void) {
   cx_trng_get_random_data((uint8_t*)page_key, sizeof(page_key));
-  asks = percent_shown = 0;
-  stack_paint();
-  show_progress(0);
   pg_init();
   memset(&pg_stats, 0, sizeof(pg_stats));
+}
+
+void session_run(const key_switch_t* key_switch) {
+  stack_paint();
+  proving = key_switch;
+  asks = percent_shown = 0;
+  show_progress(0);
+  new_memory();
   wasm2c_prover_instantiate(&instance, 0);
   u32 result = w2c_prover_prove(&instance);
 

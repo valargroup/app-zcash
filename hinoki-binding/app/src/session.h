@@ -1,4 +1,4 @@
-// One run of the binding prover, driven by the host.
+// The proof of a key switch, made with the host's help.
 //
 // The host starts a run with SESSION_INS_START. Each reply from the device is a request: its
 // first byte says what the device needs, and the host answers with SESSION_INS_CONTINUE, in
@@ -9,15 +9,19 @@
 //                  0). The host keeps the outgoing page and answers with the sealed page it
 //                  holds for the incoming one (if its kind isn't 0).
 //   REQUEST_SIZE   file. The host answers with the file's size (u32).
-//   REQUEST_READ   file, offset (u32), length (u16). The host answers with the bytes.
+//   REQUEST_READ   file, offset (u32), length (u16). The host answers with the bytes. Files 0 and
+//                  1 are the prover's key and its steps, which the app checks (digests.py).
 //   REQUEST_STAGE  a stage name, for the host's log. The host answers with nothing.
-//   REQUEST_PROOF  the next bytes of the proof. The host answers with nothing.
-//   REQUEST_DONE   the result (i32), then the run's counters. The run is over.
+//   REQUEST_RESPONSE  the next bytes of the response for the wallet, in the key switch demo's
+//                  HWKS encoding. The host answers with nothing.
+//   REQUEST_DONE   the result (i32): 1 for a key switch proved. Then the run's counters. The run is
+//                  over.
 //   REQUEST_WEIGHTS  a byte that is 1 when more follows, then the next bytes of a request for
 //                  the binary projection's weights (see host/weights.c). The host answers with
 //                  nothing, and after the last piece serves the weights as files 2 and 3.
 //
-// Numbers are little-endian. A failed run answers with status 0x6f00 plus the reason.
+// Numbers are little-endian. A failed run answers with status 0x6f00 plus the reason, and one the
+// user rejected or stopped with 0x6985.
 //
 // A host that lost the link sends SESSION_INS_REPEAT in place of its answer. The device sends the
 // request it is waiting on again, byte for byte, with status SESSION_SW_REPEATED, which tells it
@@ -49,6 +53,8 @@
 
 #include <stdint.h>
 
+#include "call.h"
+
 #ifdef STAGES
 #define SESSION_CLA 0xd8
 #else
@@ -64,15 +70,19 @@ enum {
   REQUEST_SIZE = 2,
   REQUEST_READ = 3,
   REQUEST_STAGE = 4,
-  REQUEST_PROOF = 5,
+  REQUEST_RESPONSE = 5,
   REQUEST_DONE = 6,
   REQUEST_WEIGHTS = 7,
   REQUEST_KEEP = 8,
   REQUEST_SECOND = 9,
 };
 
-// Runs the prover to its end, answering the START command and every command after it.
-void session_run(void);
+// Proves `key_switch` for the device's own key, replying to the START command and every command
+// after it.
+void session_run(const key_switch_t* key_switch);
+
+// Overwrites the stack below the caller's.
+void stack_paint(void);
 
 // Tells the host that the run stopped with `status`.
 void session_failed(uint16_t status);

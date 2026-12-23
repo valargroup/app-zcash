@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
-"""Drive the Ledger app's binding prover and hold its memory for it.
+"""Carry a wallet's request to the Zcash app, and hold the proof app's memory while it proves.
 
-    serve.py <data directory> [--port 9999 | --hid | --webusb] [--proof out.bin]
-             [--weights build/weights] [--stop-after seconds]
+    serve.py <data directory> --request request.bin --response response.bin
+             [--port 9999 | --hid | --webusb] [--weights build/weights] [--stop-after seconds]
              [--log requests.log [--resume]]
 
+The request and the response are the payloads a wallet exchanges with a Keystone as QR codes. The
+exit status is 0 with a response, 3 when the device refused, and 1 when the run failed.
+
+The Zcash app answers a pairing itself. Once the user approves a key switch in it, it opens the
+proof app (../app), which this script then talks to over the same link.
+
 Talks to Speculos's APDU port, or to a Ledger on USB: with --hid over its HID interface, with
---webusb over the SDK's WebUSB interface. The app keeps a few kilobytes of the prover's memory in
+--webusb over the SDK's WebUSB interface. The proof app keeps a few kilobytes of the prover's memory in
 RAM and asks for the rest page by page. Every page the app hands over is encrypted and tagged with
 keys that never leave the device, so this script stores and returns bytes it cannot read or alter. The
 request layout is in app/src/session.h. The app also asks for one public table, which the helper
@@ -26,10 +32,15 @@ import sys
 import time
 
 CLA, START, CONTINUE, REPEAT = 0xE0, 0x10, 0x11, 0x12
-PAGE, SIZE, READ, STAGE, PROOF, DONE, WEIGHTS = range(1, 8)
+# The Zcash app's command for a wallet's request, which comes in pieces.
+KEY_SWITCH = 0x5A
+PAGE, SIZE, READ, STAGE, RESPONSE, DONE, WEIGHTS = range(1, 8)
 FILES = ("binding_key.bin", "binding_steps.bin")
 
-OK, REPEATED, LOCKED = 0x9000, 0x9001, 0x5515
+OK, REPEATED, LOCKED, BUSY = 0x9000, 0x9001, 0x5515, 0x6901
+REFUSALS = {0x6985: "the user said no", 0x6A80: "the request failed the Zcash app's checks"}
+# Milliseconds to wait for an answer, and for one that the user has to give.
+ANSWER_IN, USER_ANSWERS_IN = 60_000, 900_000
 # Seconds to wait for a device that went away.
 RECONNECT_FOR = 1800
 
@@ -46,9 +57,13 @@ class Commands:
     for the first report of an answer, and receiving the rest of it."""
 
     def __init__(self):
+        self.reset()
+        self.connect()
+
+    def reset(self):
+        """Start counting from here."""
         self.send = self.wait = self.receive = 0.0
         self.trips = self.bytes_out = self.bytes_in = self.frames_out = self.frames_in = 0
-        self.connect()
 
     def reconnect(self):
         """Close the link and open it again once the device is back. Returns whether it came."""
@@ -63,13 +78,13 @@ class Commands:
                 pass
         return False
 
-    def command(self, apdu, late=REPEATED):
+    def command(self, apdu, late=REPEATED, patience=ANSWER_IN):
         """Send one command, count it, and return the answer's data and status. Reads past any
         answer with the status `late`: one from before the link dropped can still come in."""
         self.write_message(apdu)
-        data, status = self.read_message()
+        data, status = self.read_message(patience)
         while status == late:
-            data, status = self.read_message()
+            data, status = self.read_message(patience)
         self.trips += 1
         self.bytes_out += len(apdu)
         self.bytes_in += len(data) + 2
@@ -77,9 +92,27 @@ class Commands:
         self.frames_in += reports(len(data) + 2)
         return data, status
 
+    def ask(self, request):
+        """Have the Zcash app answer a wallet's request. Returns the answer's data and status."""
+        pieces = [request[at : at + 255] for at in range(0, len(request), 255)]
+        for i, piece in enumerate(pieces):
+            last = i == len(pieces) - 1
+            command = bytes([CLA, KEY_SWITCH, 0x80 if i else 0, last, len(piece)]) + piece
+            data, status = self.command(command, patience=USER_ANSWERS_IN)
+            while status == LOCKED:
+                time.sleep(1)
+                data, status = self.command(command, patience=USER_ANSWERS_IN)
+            if status != OK:
+                break
+        self.reset()
+        return data, status
+
     def start(self):
-        """Start a run and return the app's first request and a status."""
-        return self.command(bytes([CLA, START, 0, 0, 0]))
+        """Start a run, which the user has to agree to, and count from there. Returns the proof
+        app's first request and a status."""
+        answer = self.command(bytes([CLA, START, 0, 0, 0]), patience=USER_ANSWERS_IN)
+        self.reset()
+        return answer
 
     def answer(self, answer):
         """Answer the app's request and return its next one and a status."""
@@ -122,8 +155,8 @@ class Tcp(Commands):
             got += part
         return bytes(got)
 
-    def read_message(self):
-        """Read one answer and return its data and status."""
+    def read_message(self, patience):
+        """Read one answer, however long it takes, and return its data and status."""
         answer = self.read(struct.unpack(">I", self.read(4))[0] + 2)
         return answer[:-2], struct.unpack(">H", answer[-2:])[0]
 
@@ -175,10 +208,10 @@ class Hid(Commands):
         )
         self.send += time.perf_counter() - started
 
-    def read_message(self):
-        """Read one answer and return its data and status."""
+    def read_message(self, patience):
+        """Read one answer that starts within `patience` ms and return its data and status."""
         started = time.perf_counter()
-        got = self.read_reports(1)
+        got = self.read_reports(1, patience)
         first = time.perf_counter()
         # The answer's first report has its length, so the rest are asked for together.
         want = struct.unpack_from(">H", got, 5)[0] if len(got) == 64 else 0
@@ -187,7 +220,7 @@ class Hid(Commands):
         for sequence in range(reports(want)):
             report = got[64 * sequence : 64 * sequence + 64]
             if len(report) < 64 or struct.unpack_from(">HBH", report) != (0x0101, 5, sequence):
-                raise ConnectionError(f"unexpected report {report.hex() or '(none in a minute)'}")
+                raise ConnectionError(f"unexpected report {report.hex() or '(none in time)'}")
             answer += report[5:]
         self.wait += first - started
         self.receive += time.perf_counter() - first
@@ -275,24 +308,45 @@ def main():
     parser.add_argument("--hid", action="store_true")
     parser.add_argument("--webusb", action="store_true")
     parser.add_argument("--stop-after", type=float, help="seconds of running to time, then stop")
-    parser.add_argument("--proof")
+    parser.add_argument("--request", required=True, help="the wallet's request")
+    parser.add_argument("--response", required=True, help="a file for the device's response")
     parser.add_argument("--weights", default="build/weights")
     parser.add_argument("--log", help="a file for the app's requests until the run ends")
     parser.add_argument("--resume", action="store_true", help="carry on with the run in --log")
     args = parser.parse_args()
 
-    files = [open(f"{args.data}/{name}", "rb").read() for name in FILES]
+    # And the two weight files, which come later.
+    paths = [f"{args.data}/{name}" for name in FILES]
+    files = [open(path, "rb").read() for path in paths] + [b"", b""]
     on_usb = args.hid or args.webusb
     try:
         link = WebUsb() if args.webusb else Hid() if args.hid else Tcp(args.host, args.port)
     except OSError as error:
         sys.exit(str(error))
+    if not args.resume:
+        try:
+            data, status = link.ask(open(args.request, "rb").read())
+        except OSError as error:
+            sys.exit(f"lost the device while the Zcash app had the request: {error}")
+        if status in REFUSALS:
+            print(f"the Zcash app refused: {REFUSALS[status]}")
+            sys.exit(3)
+        if status != OK:
+            sys.exit(f"the Zcash app stopped with status {status:04x}")
+        if data:
+            open(args.response, "wb").write(data)
+            print(f"paired, response {len(data)} bytes")
+            sys.exit(0)
+        print("the user approved the key switch in the Zcash app, and has to tap Start in the proof app", flush=True)
+        # The proof app sets USB up again, and a command sent before that is lost.
+        if not link.reconnect():
+            sys.exit("the device did not come back")
     earlier = iter(logged(args.log) if args.resume else ())
     log = open(args.log, "ab" if args.resume else "wb") if args.log else None
 
     pages = {}
 
-    proof = bytearray()
+    response = bytearray()
     weights_request = bytearray()
     helper = 0.0
     counts = {"page": 0, "page out": 0, "page in": 0, "read": 0, "other": 0}
@@ -357,6 +411,11 @@ def main():
                 time.sleep(1)
                 away += 1
                 continue
+            if repeat and status == BUSY:
+                # The app is still sending an earlier answer, as it can be after a USB reset.
+                time.sleep(1)
+                away += 1
+                continue
             if was_locked:
                 print(f"[{time.strftime('%H:%M:%S')}] unlocked, carrying on", flush=True)
                 was_locked = False
@@ -372,8 +431,13 @@ def main():
                 # The link dropped before the app had the command to start.
                 repeat = False
                 continue
+            if status in REFUSALS:
+                print(f"the proof app stopped: {REFUSALS[status]}")
+                sys.exit(3)
             if not repeat and status != OK:
                 sys.exit(f"the device stopped with status {status:04x} after {link.trips} requests")
+            if last is None:
+                start = stage_start = progress = time.time()
             if repeat:
                 repeat = False
                 if data == last:
@@ -425,20 +489,19 @@ def main():
                 )
             stage_start, stage_trips, stage_wait = now, trips, link.wait
             counts["other"] += 1
-        elif kind == PROOF:
-            proof += data[1:]
+        elif kind == RESPONSE:
+            response += data[1:]
             counts["other"] += 1
         elif kind == WEIGHTS:
             weights_request += data[2:]
             if not data[1]:
                 began = time.time()
-                steps = f"{args.data}/{FILES[1]}"
                 weights = subprocess.run(
-                    [args.weights, steps], input=bytes(weights_request), capture_output=True, check=True
+                    [args.weights, paths[1]], input=bytes(weights_request), capture_output=True, check=True
                 ).stdout
                 helper += time.time() - began
                 slots = 16 * struct.unpack_from("<I", weights_request, 2)[0]
-                files[2:] = [weights[:slots], weights[slots:]]
+                files[2:4] = [weights[:slots], weights[slots:]]
             counts["other"] += 1
         elif kind == DONE:
             result, ins, outs, data_trips, counter_trips, stack, memory = struct.unpack_from(
@@ -454,10 +517,8 @@ def main():
         os.remove(args.log)
     elapsed = time.time() - start
     trips = sum(counts[k] for k in ("page", "read", "other"))
-    print(f"\nresult {result} (1 = proved: probe verify checks the proof)")
-    print(f"proof {len(proof)} bytes")
-    if args.proof:
-        open(args.proof, "wb").write(proof)
+    print(f"\nresult {result} (1 = proved), response {len(response)} bytes")
+    open(args.response, "wb").write(response)
     print(f"requests {trips}: page swaps {counts['page']} (in {counts['page in']}, out {counts['page out']}), file reads {counts['read']}")
     print(f"device counters: page ins {ins}, page outs {outs}, data trips {data_trips}, counter trips {counter_trips}")
     if any(store):

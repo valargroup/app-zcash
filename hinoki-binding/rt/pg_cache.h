@@ -67,8 +67,7 @@ typedef struct {
   // Pages fetched from the host and pages sent to it.
   uint64_t page_ins;
   uint64_t page_outs;
-  // Pages entered without a fetch: first used, which read as zeros, or about to be
-  // overwritten whole.
+  // Pages entered without a fetch: first used, or about to be overwritten whole.
   uint64_t zero_fills;
   // Pages written to the store and pages read back from it.
   uint64_t store_writes;

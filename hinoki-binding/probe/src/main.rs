@@ -15,7 +15,7 @@
 //!   hinoki-probe stages [count]
 //!   hinoki-probe view [directory]
 //!
-//! `witness` runs the app's witness.c, built both ways, against orchard's witness for that many
+//! `witness` checks the app's witness.c, built both ways, against the statement for that many
 //! spending keys, and the packed witness its hash_bits.c and cell_bits.c make from it against the
 //! prover's. It also
 //! runs hash_bits.c against the prover's own bits for that many hash inputs. `cells` lists the
@@ -38,9 +38,9 @@ use std::{
 
 use ff::PrimeField;
 use orchard::circuit::{
-    KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthDeviceKey,
-    KeySwitchAuthKey, KeySwitchAuthProof,
+    KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
+use orchard::hardware_wallet::device::{FRAMES, KEY};
 use orchard::keys::{FullViewingKey, SpendingKey};
 use pasta_curves::pallas::Base;
 use plonk::hinoki::DeviceKey;
@@ -122,61 +122,91 @@ mod hinoki {
     pub(crate) use crate::sdk::{fq2_mul, power};
 }
 
-/// A spending key, a Bonsai key digest, the commitment's trapdoor and the signed message.
-type Inputs = (SpendingKey, KeyCommitmentExtra, KeyCommitmentTrapdoor, [u8; 32]);
+/// The bytes of the Bonsai public key that a commitment binds.
+const EXTRA: usize = 36;
 
-/// Made-up inputs, with a spending key of `byte` repeated.
-fn inputs(byte: u8) -> Inputs {
-    let sk = SpendingKey::from_bytes([byte; 32]).expect("a valid spending key");
-    let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&sk);
-    (sk, KeyCommitmentExtra::from_bytes([0x2a; 32]), trapdoor, [0x5c; 32])
+/// Made-up inputs, with a spending key of `byte` repeated: the key, a Bonsai public key and the
+/// signed message.
+fn inputs(byte: u8) -> ([u8; 32], [u8; EXTRA], [u8; 32]) {
+    ([byte; 32], [0x2a; EXTRA], [0x5c; 32])
 }
 
-/// The witness as the app hands it to the prover: the public values, the hashes' input bits, a
-/// byte each, and the cells.
-fn witness_bytes(instance: &[Vec<Base>], bits: &[bool], tape: &[Base]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    bytes.extend(instance.iter().flatten().flat_map(|value| value.to_repr()));
-    bytes.extend(bits.iter().copied().map(u8::from));
-    bytes.extend(tape.iter().flat_map(|value| value.to_repr()));
-    bytes
+/// The commitment that `key` and `extra` open.
+fn commitment(key: [u8; 32], extra: [u8; EXTRA]) -> KeyCommitment {
+    let sk = SpendingKey::from_bytes(key).expect("a valid spending key");
+    KeyCommitment::derive(
+        &FullViewingKey::from(&sk),
+        &KeyCommitmentExtra::from_bytes(extra),
+        &KeyCommitmentTrapdoor::from_spending_key(&sk),
+    )
 }
 
-/// Checks the app's witness against orchard's for `count` spending keys made from a counter,
-/// and the packed witness the app's hash_bits.c and cell_bits.c make from it against the
-/// prover's.
-/// Made-up spending keys, each with the data committed beside it and the message signed, and
-/// the witness orchard works out for them: its public values, hash input bits and cells.
-fn made_up(
-    device: &KeySwitchAuthDeviceKey,
-) -> impl Iterator<Item = ([[u8; 32]; 3], Vec<Vec<Base>>, Vec<bool>, Vec<Base>)> + '_ {
-    let part = |name: &[u8], i: u32| -> [u8; 32] {
-        *blake3::Hasher::new().update(name).update(&i.to_le_bytes()).finalize().as_bytes()
+/// The app's witness as the prover takes it: the public values' two columns, the hashes' input
+/// bits and the cells.
+fn tape([public, bits, cells]: &[Vec<u8>; 3]) -> (Vec<Vec<Base>>, Vec<bool>, Vec<Base>) {
+    let values = |bytes: &[u8]| -> Vec<Base> {
+        let encodings = bytes.chunks(32).map(|bytes| bytes.try_into().expect("whole elements"));
+        encodings.map(|bytes| Base::from_repr(bytes).expect("a field element")).collect()
     };
-    (0..).filter_map(move |i| {
-        let (key, extra, message) = (part(b"key", i), part(b"extra", i), part(b"message", i));
-        let sk = Option::<SpendingKey>::from(SpendingKey::from_bytes(key))?;
-        let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&sk);
-        let (instance, bits, tape) = device
-            .tape(&sk, &KeyCommitmentExtra::from_bytes(extra), &trapdoor, &message)
-            .expect("the witness");
-        Some(([key, extra, message], instance, bits, tape))
-    })
+    let instance = values(public);
+    let (committed, signed) = instance.split_at(8);
+    let bits = bits.iter().map(|&bit| bit == 1).collect();
+    (vec![committed.to_vec(), signed.to_vec()], bits, values(cells))
 }
 
+/// Whether the app's witness has orchard's public values and satisfies the statement. No equation
+/// covers the message, which only the transcript binds.
+fn check_witness(
+    device: &DeviceKey,
+    key: [u8; 32],
+    extra: [u8; EXTRA],
+    message: [u8; 32],
+    witness: &[Vec<u8>; 3],
+) -> bool {
+    let mut expected: Vec<u8> = commitment(key, extra)
+        .to_bytes()
+        .chunks(8)
+        .flat_map(|word| [word, &[0; 24]].concat())
+        .collect();
+    for half in message.chunks(16) {
+        expected.extend([half, &[0; 16]].concat());
+    }
+    let (instance, bits, cells) = tape(witness);
+    let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
+    witness[0] == expected && device.satisfied(&instance, &bits, &cells)
+}
+
+/// Made-up spending keys from a counter, each with a Bonsai public key to commit beside it and
+/// a message to sign.
+fn made_up() -> impl Iterator<Item = ([u8; 32], [u8; EXTRA], [u8; 32])> {
+    let part = |name: &[u8], i: u32| {
+        let mut bytes = [0; EXTRA];
+        blake3::Hasher::new().update(name).update(&i.to_le_bytes()).finalize_xof().fill(&mut bytes);
+        bytes
+    };
+    let half = move |name: &[u8], i: u32| -> [u8; 32] { part(name, i)[..32].try_into().expect("32") };
+    let inputs = (0..).map(move |i| (half(b"key", i), part(b"extra", i), half(b"message", i)));
+    inputs.filter(|(key, _, _)| bool::from(SpendingKey::from_bytes(*key).is_some()))
+}
+
+/// Checks the app's witness for `count` spending keys made from a counter: that it satisfies
+/// the statement, that witness.c built with the curve table makes the same one, and that the
+/// packed witness the app's hash_bits.c and cell_bits.c make from it is the prover's.
 fn check_witnesses(count: u32) -> bool {
-    let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
     let core = core_key();
     let (mut good, mut tabled, mut packed) = (0, 0, 0);
-    for ([key, extra, message], instance, bits, tape) in made_up(&device).take(count as usize) {
+    for (key, extra, message) in made_up().take(count as usize) {
         let made = sdk::app_witness(key, extra, message, false);
         tabled += u32::from(sdk::app_witness(key, extra, message, true) == made);
-        good += u32::from(made == witness_bytes(&instance, &bits, &tape));
+        good += u32::from(check_witness(&core, key, extra, message, &made));
+        let (instance, bits, tape) = tape(&made);
         let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
         let expected = core.packed_witness(&instance, &bits, &tape).expect("the witness packs");
-        packed += u32::from(sdk::app_packed_witness(&made, expected.len()) == expected);
+        packed += u32::from(sdk::app_packed_witness(&made.concat(), expected.len()) == expected);
     }
-    println!("witness.c: {good} of {count} the same as orchard's");
+    println!(
+        "witness.c: {good} of {count} witnesses match orchard's values and satisfy its statement"
+    );
     println!("witness.c with the curve table: {tabled} of {count} the same again");
     println!("hash_bits.c and cell_bits.c: {packed} of {count} the same packed witness as the prover's");
     good == count && tabled == count && packed == count
@@ -185,10 +215,10 @@ fn check_witnesses(count: u32) -> bool {
 /// Whether the app's commit stage makes the prover's root and binding values for `count`
 /// made-up keys, each from the six seeds the prover drew.
 fn check_commit(count: u32) -> bool {
-    let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
     let core = core_key();
     let mut good = 0;
-    for ([key, extra, message], instance, bits, tape) in made_up(&device).take(count as usize) {
+    for (key, extra, message) in made_up().take(count as usize) {
+        let (instance, bits, tape) = tape(&sdk::app_witness(key, extra, message, false));
         let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
         let first = hinoki::DRAWN.load(Ordering::Relaxed);
         let (root, mixer, values) = core.commit_stage(&instance, &bits, &tape).expect("a commitment");
@@ -202,25 +232,36 @@ fn check_commit(count: u32) -> bool {
     good == count
 }
 
+/// The device key orchard ships, unpacked: its bytes, without the schedule's frames.
+fn key_bytes() -> Vec<u8> {
+    let mut decoder = ruzstd::decoding::FrameDecoder::new();
+    decoder.init(KEY).expect("a zstd frame");
+    let mut raw = vec![0; decoder.content_size() as usize];
+    let written = decoder.decode_all(KEY, &mut raw).expect("the key unpacks");
+    assert_eq!(written, raw.len());
+    raw
+}
+
+/// The device key orchard ships, as the core's copy of the prover reads it.
+fn device_key() -> DeviceKey {
+    let key = key_bytes();
+    DeviceKey::from_bytes(&key, domain(&key)).expect("the key reads back")
+}
+
 /// Whether the app's stages after the commitment write the prover's proof for `count` made-up
 /// keys, each from the seeds the prover drew and the prover's own root and binding values.
 fn check_stages(count: u32) -> bool {
-    let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
     let phone = KeySwitchAuthKey::new().expect("the statement's key");
     let core = core_key();
     let (mut verified, mut gate, mut bit, mut bitz, mut binary, mut ring) = (0, 0, 0, 0, 0, 0);
     let (mut trace, mut open, mut proofs, mut passes) = (0, 0, 0, [0; 9]);
     let mut spoiled = true;
-    for ([key, extra, message], instance, bits, tape) in made_up(&device).take(count as usize) {
+    for (key, extra, message) in made_up().take(count as usize) {
+        let (instance, bits, tape) = tape(&sdk::app_witness(key, extra, message, false));
         let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
         let first = hinoki::DRAWN.load(Ordering::Relaxed);
         let proof = core.prove_with_tape(&instance, &bits, tape).expect("a proof").to_bytes();
-        let sk = SpendingKey::from_bytes(key).expect("a valid spending key");
-        let commitment = KeyCommitment::derive(
-            &FullViewingKey::from(&sk),
-            &KeyCommitmentExtra::from_bytes(extra),
-            &KeyCommitmentTrapdoor::from_spending_key(&sk),
-        );
+        let commitment = commitment(key, extra);
         let proved = KeySwitchAuthProof::from_bytes(proof.clone());
         verified += u32::from(phone.verify(&commitment, &message, &proved));
         let seeds = core::array::from_fn(|i| hinoki::seed(first + i as u64));
@@ -400,10 +441,8 @@ fn check_view(calls: Option<&Path>) -> bool {
     let core = core_key();
     let steps = hinoki::STEPS.get().expect("the step stream");
     let addresses = core.binary_addresses();
-    let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
-    let keys: Vec<_> = made_up(&device).map(|([key, _, _], _, _, _)| key).take(3).collect();
-    // The data committed beside the key and the message signed, the same in every run.
-    let (extra, message) = ([0x2a; 32], [0x5c; 32]);
+    let keys: Vec<_> = made_up().map(|(key, _, _)| key).take(3).collect();
+    let (_, extra, message) = inputs(0);
     // commit_message.h's seeds, with the mixer's fourth, then prove.h's three.
     let seeds = |set: u8| -> [[u8; 32]; 9] {
         let seed = |i| *blake3::Hasher::new().update(b"a view seed").update(&[set, i as u8]).finalize().as_bytes();
@@ -698,8 +737,8 @@ fn check_rows() -> bool {
 }
 
 /// The bytes of each of the statement's four hash inputs, and of all of them.
-const HASH_BYTES: [usize; 4] = [33, 33, 33, 161];
-const INPUT_BYTES: usize = 260;
+const HASH_BYTES: [usize; 4] = [33, 33, 33, 165];
+const INPUT_BYTES: usize = 264;
 /// The bytes of a hash block, and the mixes that go through it.
 const BLOCK_BYTES: usize = 128;
 const MIXES: usize = 96;
@@ -723,9 +762,8 @@ fn hash_input(i: u32) -> [u8; INPUT_BYTES] {
 
 /// The statement's key as the prover core reads it, with the step stream its walks read.
 fn core_key() -> DeviceKey {
-    let (key, frames) = KeySwitchAuthDeviceKey::new().expect("the statement's key").into_split();
-    let key = DeviceKey::from_bytes(&key, domain(&key)).expect("the key reads back");
-    hinoki::STEPS.get_or_init(|| key.expand_schedule(&frames));
+    let key = device_key();
+    hinoki::STEPS.get_or_init(|| key.expand_schedule(FRAMES));
     key
 }
 
@@ -746,9 +784,8 @@ fn cell_steps() -> String {
     let steps = core_key().witness_steps();
     // Where each public value is among those witness.c writes: the instance's columns one
     // after the other.
-    let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
-    let (sk, extra, trapdoor, message) = inputs(0x17);
-    let (instance, _, _) = device.tape(&sk, &extra, &trapdoor, &message).expect("the witness");
+    let (key, extra, message) = inputs(0x17);
+    let (instance, _, _) = tape(&sdk::app_witness(key, extra, message, false));
     let column_start =
         |column: usize| instance[..column].iter().map(Vec::len).sum::<usize>();
 
@@ -1096,27 +1133,23 @@ fn domain(key: &[u8]) -> &'static [u8] {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
-    let byte = args.get(3).map_or(0x17, |text| {
-        u8::from_str_radix(text.trim_start_matches("0x"), 16).expect("a key byte in hex")
-    });
-    let (sk, extra, trapdoor, message) = inputs(byte);
+    let made_up = || {
+        inputs(args.get(3).map_or(0x17, |text| {
+            u8::from_str_radix(text.trim_start_matches("0x"), 16).expect("a key byte in hex")
+        }))
+    };
     match args.get(1).map(String::as_str) {
         Some("export") => {
+            let (sk, extra, message) = made_up();
             let directory = Path::new(&args[2]);
-            let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
-            let (instance, bits, tape) =
-                device.tape(&sk, &extra, &trapdoor, &message).expect("the witness");
-            let witness = witness_bytes(&instance, &bits, &tape);
-            let (key, frames) = device.into_split();
-            let domain = domain(&key);
+            let key = key_bytes();
             // The schedule as a stream of steps: a device has no room to unpack the frames.
-            let steps = DeviceKey::from_bytes(&key, domain)
-                .expect("the key reads back")
-                .expand_schedule(&frames);
+            let steps = device_key().expand_schedule(FRAMES);
+            let witness = sdk::app_witness(sk, extra, message, false).concat();
             println!(
                 "key {} bytes, frames {} bytes, steps {} bytes, witness {} bytes",
                 key.len(),
-                frames.len(),
+                FRAMES.len(),
                 steps.len(),
                 witness.len()
             );
@@ -1133,12 +1166,12 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("verify") => {
+            let (sk, extra, message) = made_up();
             let proof = fs::read(&args[2]).expect("the proof");
             let bytes = proof.len();
-            let commitment = KeyCommitment::derive(&FullViewingKey::from(&sk), &extra, &trapdoor);
             let phone = KeySwitchAuthKey::new().expect("the statement's key");
-            let verifies =
-                phone.verify(&commitment, &message, &KeySwitchAuthProof::from_bytes(proof));
+            let proof = KeySwitchAuthProof::from_bytes(proof);
+            let verifies = phone.verify(&commitment(sk, extra), &message, &proof);
             println!("proof {bytes} bytes, verifies: {verifies}");
             ExitCode::from(u8::from(!verifies))
         }
@@ -1196,16 +1229,14 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("gates") => {
-            let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
-            let (instance, _, _) = device.tape(&sk, &extra, &trapdoor, &message).expect("the witness");
+            let (key, extra, message) = made_up();
+            let (instance, _, _) = tape(&sdk::app_witness(key, extra, message, false));
             let columns: Vec<usize> = instance.iter().map(Vec::len).collect();
             print!("{}", gates::gate_steps(&core_key(), &columns));
             ExitCode::SUCCESS
         }
         Some("cells") => {
-            let (key, _) = KeySwitchAuthDeviceKey::new().expect("the statement's key").into_split();
-            let key = DeviceKey::from_bytes(&key, domain(&key)).expect("the key reads back");
-            for (column, row) in key.advice_cells() {
+            for (column, row) in device_key().advice_cells() {
                 println!("{column} {row}");
             }
             ExitCode::SUCCESS

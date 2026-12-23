@@ -35,6 +35,7 @@ mod handlers {
     pub mod get_vk;
     #[cfg(feature = "heap_probe")]
     pub mod heap_probe;
+    pub mod key_switch;
     pub mod pczt;
     pub mod sign_tx;
 }
@@ -42,6 +43,7 @@ mod handlers {
 mod consts;
 #[cfg(feature = "heap_probe")]
 mod heap_probe;
+mod key_switch;
 mod parser;
 mod rng;
 mod settings;
@@ -55,7 +57,7 @@ use core::mem::{self, MaybeUninit};
 use app_ui::menu::ui_menu_main;
 use handlers::{
     get_public_key::handler_get_public_key, get_shielded_addr::handler_get_shielded_addr,
-    get_version::handler_get_version, get_vk::handler_get_vk,
+    get_version::handler_get_version, get_vk::handler_get_vk, key_switch::handler_key_switch,
 };
 use ledger_device_sdk::log::{debug, error};
 use ledger_device_sdk::nbgl::StatusType;
@@ -70,12 +72,12 @@ use zeroize::Zeroizing;
 #[cfg(feature = "heap_probe")]
 use crate::consts::INS_HEAP_PROBE;
 use crate::consts::{
-    INS_GET_SHIELD_ADDR, MAX_PCZT_ORCHARD_ACTIONS_NUMBER, MAX_PCZT_TRANSPARENT_INPUTS_NUMBER,
-    P1_FINALIZE_FULL_CHANGEINFO, P1_FINALIZE_FULL_LAST, P1_FINALIZE_FULL_MORE, P1_FIRST,
-    P1_GET_PUBLIC_KEY_DISPLAY, P1_GET_PUBLIC_KEY_NO_DISPLAY, P1_GET_VK_CONTINUE, P1_GET_VK_FIRST,
-    P1_HASH_INPUT_START_FIRST, P1_HASH_INPUT_START_NEXT, P1_LAST, P1_NEXT,
-    P2_FINALIZE_FULL_DEFAULT, P2_HASH_INPUT_START_CONTINUE, P2_HASH_INPUT_START_SAPLING,
-    P2_PCZT_CONTINUE, P2_PCZT_FINISHED, P2ShieldedAddrMode, P2VkMode,
+    INS_GET_SHIELD_ADDR, INS_KEY_SWITCH, MAX_PCZT_ORCHARD_ACTIONS_NUMBER,
+    MAX_PCZT_TRANSPARENT_INPUTS_NUMBER, P1_FINALIZE_FULL_CHANGEINFO, P1_FINALIZE_FULL_LAST,
+    P1_FINALIZE_FULL_MORE, P1_FIRST, P1_GET_PUBLIC_KEY_DISPLAY, P1_GET_PUBLIC_KEY_NO_DISPLAY,
+    P1_GET_VK_CONTINUE, P1_GET_VK_FIRST, P1_HASH_INPUT_START_FIRST, P1_HASH_INPUT_START_NEXT,
+    P1_LAST, P1_NEXT, P2_FINALIZE_FULL_DEFAULT, P2_HASH_INPUT_START_CONTINUE,
+    P2_HASH_INPUT_START_SAPLING, P2_PCZT_CONTINUE, P2_PCZT_FINISHED, P2ShieldedAddrMode, P2VkMode,
 };
 use crate::consts::{
     INS_PCZT_IRONWOOD_ACTION, INS_PCZT_SIGN_IRONWOOD, MAX_PCZT_IRONWOOD_ACTIONS_NUMBER,
@@ -234,6 +236,10 @@ pub enum Instruction {
     PcztInvalid {
         sw: AppSW,
     },
+    KeySwitch {
+        first: bool,
+        last: bool,
+    },
     #[cfg(feature = "heap_probe")]
     HeapProbe,
 }
@@ -364,6 +370,12 @@ impl TryFrom<ApduHeader> for Instruction {
                     sw: AppSW::WrongP1P2,
                 })
             }
+            (INS_KEY_SWITCH, P1_FIRST | P1_NEXT, P2_PCZT_CONTINUE | P2_PCZT_FINISHED) => {
+                Ok(Instruction::KeySwitch {
+                    first: value.p1 == P1_FIRST,
+                    last: value.p2 == P2_PCZT_FINISHED,
+                })
+            }
             #[cfg(feature = "heap_probe")]
             (INS_HEAP_PROBE, 0, 0) => Ok(Instruction::HeapProbe),
             // A routed instruction lands here on an unmatched P1/P2; an unrouted one never had
@@ -376,7 +388,8 @@ impl TryFrom<ApduHeader> for Instruction {
                 | INS_HASH_INPUT_FINALIZE_FULL
                 | INS_GET_FIRMWARE_VERSION
                 | INS_GET_VK
-                | INS_GET_SHIELD_ADDR,
+                | INS_GET_SHIELD_ADDR
+                | INS_KEY_SWITCH,
                 _,
                 _,
             ) => Err(AppSW::WrongP1P2),
@@ -458,8 +471,10 @@ fn show_status_and_home_if_needed(
         tx_ctx.home.show_and_return();
     } else if matches!(
         ins,
-        Instruction::PcztOrchardAction { .. } | Instruction::PcztIronwoodAction { .. }
-    ) && *status != AppSW::Ok
+        Instruction::PcztOrchardAction { .. }
+            | Instruction::PcztIronwoodAction { .. }
+            | Instruction::KeySwitch { last: true, .. }
+    ) && (*status != AppSW::Ok || matches!(ins, Instruction::KeySwitch { .. }))
     {
         // A consent answered earlier in the session would otherwise stay on screen.
         tx_ctx.home.show_and_return();
@@ -573,6 +588,12 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
             // Not `Comm::send`: it unwraps the transport result inside the SDK.
             Err(sw) => delivered_status(comm.begin_response().send(sw).map(|_| ()), sw),
         };
+        if let Some(approved) = tx_ctx.key_switch.approved.take()
+            && status == AppSW::Ok
+        {
+            // Called from here, where little of the stack that both apps share is in use.
+            key_switch::prove(&approved);
+        }
         show_status_and_home_if_needed(comm, &ins, tx_ctx, &status);
 
         let is_error = status != AppSW::Ok;
@@ -668,6 +689,7 @@ fn handle_apdu<'a>(
             ctx.pczt_parser.reset();
             Err(*sw)
         }
+        Instruction::KeySwitch { first, last } => handler_key_switch(command, ctx, *first, *last),
         #[cfg(feature = "heap_probe")]
         Instruction::HeapProbe => handler_heap_probe(command),
     }
