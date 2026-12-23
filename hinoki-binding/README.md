@@ -191,6 +191,7 @@ Measured on 22 and 23 December, over HID with Ledger's SDK as it is, and with th
 | Pairing, with the Bonsai key built and the user's tap | 52 seconds |
 | A key switch refused for another commitment, for none and for another fee | 6, 6 and 2 seconds |
 | The whole proof, from the tap on Start | 107 minutes 56 seconds, for 326,447 requests. The one-app run took 105 minutes 51 seconds |
+| The same with the proof app built with `STAGES=1` | 58 minutes 11 seconds, for 73,239 requests (see The stages as an app) |
 
 - In the first try the Zcash app closed 34 seconds into pairing. It handled none of the device's events while it built the Bonsai key, and a device most likely closes an app for that. The app now handles one every 16 leaves and before each note it checks, and the second try paired.
 - The demo's chain accepted the transaction with that proof. The device did not lock during the proof, and the stack reached 6,800 of 7,124 bytes.
@@ -511,7 +512,7 @@ The check builds the stages a second time for this machine, with a transcript th
 
 The 60 are the weights of the BitZ layers' masks, which a verifier works out from the proof and the challenges. For each, the check finds a place in the proof and two values of the binary field, the same in all five runs, such that the record is the first value times the proof's 16 bytes there, plus the second. With a wrong key for the tags the check fails on every record.
 
-Its first run found the work of two stages differing, BitZ and the ring switch. The arithmetic of the BitZ leaves branched on values the proof announces: the masked columns, folds and quotients, in the sign of a coefficient, in the reductions modulo the three primes, and in the power of the generator. None is a pad, so no secret showed. But the check cannot tell such a branch from one on a secret, as in the paged prover (see Page requests and secrets), so these are free of branches now (`prime_reduce` in `app/src/bitz_checks.c`, `gf_power_steady`). The proof's bytes did not change, and the default build is the same file as before. BitZ makes 0.5% more products in the binary field and the ring switch 0.3% (counted on this machine). The run on a Flex was of the build before this change.
+Its first run found the work of two stages differing, BitZ and the ring switch. The arithmetic of the BitZ leaves branched on values the proof announces: the masked columns, folds and quotients, in the sign of a coefficient, in the reductions modulo the three primes, and in the power of the generator. None is a pad, so no secret showed. But the check cannot tell such a branch from one on a secret, as in the paged prover (see Page requests and secrets), so these are free of branches now (`prime_reduce` in `app/src/bitz_checks.c`, `gf_power_steady`). The proof's bytes did not change, and the default build is the same file as before. BitZ makes 0.5% more products in the binary field and the ring switch 0.3% (counted on this machine). The two device runs were of the build before this change.
 
 This is a test, not a proof, and it covers these five runs.
 
@@ -1007,30 +1008,31 @@ Two more runs there went as they should, one each. With `REJECT=proof` the user 
 
 The app is 377,443 bytes of flash, of which 198 KB are the gate stage's tables and the witness's curve table. Its data take 29,464 of the Flex's 36,864 bytes of RAM, which leaves a stack of 7,400. The run used 6,624 of it, with the Zcash app's share (measured in the emulator).
 
-No device has run this build with the Zcash app. The Flex run below is of the build before it: an app of its own with a made-up key, on the statement before the one that commits to the Bonsai public key, which has 32 fewer bits of witness.
+The BitZ leaves' arithmetic has since lost its branches (see What the staged prover shows its host). The build with that change is the same size and ran there once more: a proof of 59,414 bytes in 73,237 requests, which the demo's chain accepted, on the same 6,624 bytes of stack (measured, one run on 23 December).
 
-On a Flex over HID, on 23 December, that app wrote a proof of 59,286 bytes in 58 minutes 23 seconds, and the verifier accepted it (measured). The paged prover took 105 minutes 51 seconds on the same Flex over the same link.
+A Flex has run this prover twice over HID, both on 23 December and both before that change (measured, one run each). The first was the build before the join: an app of its own with a made-up key, on the statement before the one that commits to the Bonsai public key, which has 32 fewer bits of witness. It wrote a proof of 59,286 bytes in 58 minutes 23 seconds, and the verifier accepted it. The second was the build of the emulator's first run, with the Zcash app (`host/device.sh` with `STAGES=1`) and the device's own key. The Zcash app paired, refused the three altered key switches and had the real one signed, and it wrote a proof of 59,830 bytes in 58 minutes 11 seconds from the tap on Start. The demo's chain accepted the transaction. The paged prover took 105 minutes 51 seconds alone and 107 minutes 56 seconds with the Zcash app, on the same Flex over the same link.
 
-| Stage | Passes | Requests | Time |
-| --- | ---: | ---: | ---: |
-| Commitment | 272 | 275 | 6 min 57 s |
-| Pallas gates | 9 | 15 | 10 s |
-| Bit sumcheck | 61 | 83 | 1 min 50 s |
-| BitZ | 514 | 1,128 | 21 min 22 s |
-| Hash circuit | 18 | 36 | 1 min 23 s |
-| Its weights | 1 | 25,119 | 6 min 12 s |
-| Ring switch | 28 | 43,653 | 12 min 11 s |
-| Trace packing | 1 | 64 | 6 s |
-| Opening of the commitment | 432 | 2,826 | 8 min 11 s |
+| Stage | Passes | Requests | Alone | With the Zcash app |
+| --- | ---: | ---: | ---: | ---: |
+| Commitment | 272 | 275 | 6 min 57 s | 6 min 50 s |
+| Pallas gates | 9 | 15 | 10 s | 11 s |
+| Bit sumcheck | 61 | 83 | 1 min 50 s | 1 min 48 s |
+| BitZ | 514 | 1,128 | 21 min 22 s | 21 min 28 s |
+| Hash circuit | 18 | 36 | 1 min 23 s | 1 min 24 s |
+| Its weights | 1 | 25,119 | 6 min 12 s | 6 min 11 s |
+| Ring switch | 28 | 43,653 | 12 min 11 s | 12 min 10 s |
+| Trace packing | 1 | 64 | 6 s | 6 s |
+| Opening of the commitment | 432 | 2,826 | 8 min 11 s | 8 min 4 s |
 
-- **The run** made 73,199 requests, with 17.1 MB to the device and 0.8 MB from it. The Flex did not lock and the link did not drop.
-- **The stack** went 5,928 bytes deep of 7,400, eight more than in the emulator.
+The passes and requests are the first run's. The second made 73,239 requests, with 430 passes over the opening's rows.
+
+- **With the Zcash app** the device asked for its PIN again as the Zcash app handed over, as it does for the paged build (see The two apps on a Flex). The link did not go quiet this time. The user's PIN and tap on Start took 5 minutes 29 seconds, which the time above leaves out. The stack went 6,664 bytes deep of 7,400, with the Zcash app's share, 40 more than in the emulator.
+- **The first run** made 73,199 requests, with 17.1 MB to the device and 0.8 MB from it. The Flex did not lock and the link did not drop.
+- **Its stack** went 5,928 bytes deep of 7,400, eight more than in the emulator.
 - **The weights and the ring switch are mostly the link.** Their 68,772 requests took 18 minutes 23 seconds, 16.0 ms each. At the paged prover's packet times the whole run's link time is about 15 minutes (estimated, this run did not time its packets).
 - **The emulator's times were no guide.** The Flex took 8 to 13 times as long as the emulator for the stages that mostly hash and make the witness, 32 times for BitZ and 104 times for the hash circuit, whose time is products in the large field.
 
-That app's code took 735 blocks of 512 bytes on the device, 376,320 bytes (from its install script).
-
-The BitZ leaves' arithmetic has since lost its branches (see What the staged prover shows its host). The build with that change is the same 376,418 bytes. In the emulator it wrote a proof of 59,318 bytes in 73,222 requests, which the verifier accepts, on the same 5,920 bytes of stack (measured, one run on 23 December). No Flex has run it.
+The first run's app took 735 blocks of 512 bytes on the device, 376,320 bytes (from its install script).
 
 The session's callbacks are a constant that holds addresses, so it passes them through the SDK's `PIC`. The emulator stopped at the first call without it.
 
@@ -1085,7 +1087,7 @@ A second review with the same two models went on 20 December, while the timed ru
 ## Limits
 
 - **The handover between the two apps is not reliable.** A Flex has finished a proof with them, but it asks for the PIN again as one app hands over to the other, and the USB link can go quiet after that until the host resets it (see The two apps on a Flex). That was before the proof app checked its caller and the call took its present form. A missing proof app has been tried only in the emulator (see Calls that are refused). No other device has run the two, nor has the emulator run any but the Flex's.
-- **The build with `STAGES=1` has not run with the Zcash app on a device.** The emulator has run the two together, and a Flex has run the build before it alone (see The stages as an app).
+- **The build with `STAGES=1` has run with the Zcash app on one Flex, once** (see The stages as an app). It has 736 bytes of stack to spare there, with the Zcash app's share on it. That was the build before the BitZ leaves' arithmetic lost its branches, which no Flex has run.
 - **Nothing shows the caller that the proof app is this one.** It calls whatever app has the name "Hinoki binding", which gets the Zcash app's RAM and maybe its path permission. The SDK has no way to name an app's hash or its signer, so this rests on Ledger's review of what it signs, and on the user for an app that Ledger didn't sign.
 - **The proof app doesn't work out the Bonsai public key.** It checks the call's tag, and has 1,957 bytes of flash left.
 - **The proof app has 260 bytes of stack to spare** on the Flex, with the Zcash app's share on it (measured in the emulator). The call's present form takes 96 of what was spare.
