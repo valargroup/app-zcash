@@ -821,6 +821,68 @@ pub fn app_trace_stage(
     (failed == 0).then_some((out, claim))
 }
 
+extern "C" {
+    fn open_stage_start(
+        stage: *mut c_void,
+        claim: *const c_void,
+        root: *const u8,
+        mixer: *const u8,
+        values: *const u8,
+        host: *const HostData,
+        key: *const u8,
+    );
+    /// Returns an `open_stage_result_t`.
+    fn open_stage_pass(
+        stage: *mut c_void,
+        input: *const Input,
+        seeds: *const [[u8; 32]; 6],
+        out: *mut u8,
+        length: *mut u32,
+    ) -> i32;
+}
+
+/// The bytes the app's opening stage writes for a key, after its trace stage, whose claim it
+/// takes with the commitment's root and binding values. `tags` is the key of the host's tags.
+pub fn app_open_stage(
+    key: [u8; 32],
+    extra: [u8; 32],
+    signed_message: [u8; 32],
+    seeds: &[[u8; 32]; 6],
+    trace: &[u64],
+    root: &[u8; 32],
+    values: &[u8; 32],
+    host: &mut Host,
+    tags: &[u8; 32],
+) -> Option<Vec<u8>> {
+    let input = Input { key, extra, signed_message };
+    let data = HostData::new(host);
+    // More room than open_stage.h's `open_stage_t`, aligned as it is, and than a pass's
+    // OPEN_STAGE_OUT bytes.
+    let mut stage = vec![0u64; 8192];
+    let (mut proof, mut out, mut length) = (Vec::new(), [0; 1024], 0);
+    // SAFETY: the state has room, the claim is the app's, and the host is the one the stage's
+    // calls expect.
+    unsafe {
+        open_stage_start(
+            stage.as_mut_ptr().cast(),
+            trace.as_ptr().cast(),
+            root.as_ptr(),
+            seeds[3].as_ptr(),
+            values.as_ptr(),
+            &data,
+            tags.as_ptr(),
+        );
+        loop {
+            let result =
+                open_stage_pass(stage.as_mut_ptr().cast(), &input, seeds, out.as_mut_ptr(), &mut length);
+            proof.extend(&out[..length as usize]);
+            if result != 0 {
+                break (result == 1).then_some(proof);
+            }
+        }
+    }
+}
+
 #[no_mangle]
 unsafe extern "C" fn cx_math_invprimem_no_throw(
     r: *mut u8,

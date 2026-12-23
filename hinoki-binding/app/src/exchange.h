@@ -37,6 +37,9 @@ void exchange_write(exchange_t* e, const void* message, uint32_t length);
 // Writes a value of the binary field.
 void exchange_field(exchange_t* e, gf_t value);
 
+// Does `bits` bits of work, and writes the nonce.
+void exchange_grind(exchange_t* e, uint32_t bits);
+
 // Does the work the prover's `challenge` asks for a block of `count` challenges, and writes
 // the nonce. The block is then that many calls of exchange_draw.
 void exchange_work(exchange_t* e, uint32_t count);

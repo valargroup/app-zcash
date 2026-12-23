@@ -66,13 +66,16 @@ void exchange_field(exchange_t* e, gf_t value) {
   exchange_write(e, &value, sizeof(value));
 }
 
-void exchange_work(exchange_t* e, uint32_t count) {
-  // As many bits as 3 * count - 1 has, so that a block of challenges costs its size in work.
-  uint32_t bits = 32 - (uint32_t)__builtin_clz(3 * count - 1);
+void exchange_grind(exchange_t* e, uint32_t bits) {
   uint64_t nonce = transcript_grind(&e->transcript, bits);
   // The transcript took all of the nonce. The stream has the bytes that a nonce fills.
   memcpy(e->out, &nonce, COMMIT_WORK_BYTES);
   written(e, COMMIT_WORK_BYTES);
+}
+
+void exchange_work(exchange_t* e, uint32_t count) {
+  // As many bits as 3 * count - 1 has, so that a block of challenges costs its size in work.
+  exchange_grind(e, 32 - (uint32_t)__builtin_clz(3 * count - 1));
 }
 
 gf_t exchange_draw(exchange_t* e) {

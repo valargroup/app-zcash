@@ -8,7 +8,7 @@
 void commit_stage_start(commit_stage_t* s, const commit_seeds_t* seeds) {
   memset(s, 0, sizeof(*s));
   commit_basis_start(&s->basis);
-  commit_root_start(&s->root, seeds->salts);
+  commit_root_start(&s->root, seeds->salts, COMMIT_LANES);
 }
 
 // Hands the witness's bits to `put` as parts of the message's words. Returns 0, or 1 when a

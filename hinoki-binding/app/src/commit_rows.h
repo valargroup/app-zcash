@@ -17,13 +17,17 @@
 #define COMMIT_ROWS_LOG 5
 #define COMMIT_ROWS (1u << COMMIT_ROWS_LOG)
 // The message is COMMIT_LANES words a block and 2^COMMIT_BLOCKS_LOG blocks.
-#define COMMIT_LANES 16
+#define COMMIT_LANES_LOG 4
+#define COMMIT_LANES (1 << COMMIT_LANES_LOG)
 #define COMMIT_BLOCKS_LOG 9
+
+// The factors the basis has: the code needs COMMIT_BLOCKS_LOG, and the opening's rows these.
+#define COMMIT_BASIS_LOG 12
 
 // The code's basis: what each factor is at its own basis element, and the inverse.
 typedef struct {
-  gf_t normalizers[COMMIT_BLOCKS_LOG];
-  gf_t inverses[COMMIT_BLOCKS_LOG];
+  gf_t normalizers[COMMIT_BASIS_LOG];
+  gf_t inverses[COMMIT_BASIS_LOG];
 } commit_basis_t;
 
 typedef struct {
@@ -33,8 +37,17 @@ typedef struct {
   gf_t rows[COMMIT_ROWS][COMMIT_LANES];
 } commit_rows_t;
 
-// Works out the basis. Once a run: it is 9 inversions.
+// Works out the basis. Once a run: it is 12 inversions.
 void commit_basis_start(commit_basis_t* basis);
+
+// The two steps of a code of 2^blocks_log blocks for 2^rows_log neighbouring rows from
+// position `first`, a multiple of that. First the multipliers, one for each run of 2^rows_log
+// blocks: a word times its block's run's multiplier is added to row `block mod 2^rows_log` at
+// its lane. Then, once every word is in, the transform over the rows, `lanes` words each.
+void commit_code_start(gf_t* multipliers, const commit_basis_t* basis, uint32_t first,
+                       uint32_t rows_log, uint32_t blocks_log);
+void commit_code_end(gf_t* rows, const commit_basis_t* basis, uint32_t first, uint32_t rows_log,
+                     uint32_t lanes);
 
 // Starts the rows at positions `first` to `first + COMMIT_ROWS - 1`, where `first` is a
 // multiple of COMMIT_ROWS.

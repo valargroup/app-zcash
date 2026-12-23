@@ -7,59 +7,37 @@
 #include "os_utils.h"
 #include "witness_bits.h"
 
-void trace_masks_start(trace_masks_t* m, const trace_claim_t* claim, const host_data_t* host,
-                       const uint8_t key[32], uint32_t first, gf_t scale) {
-  m->claim = claim;
-  m->host = host;
-  m->key = key;
-  m->at = first;
-  m->held = 0;
-  m->scale = scale;
-  m->challenges = claim->challenges;
-  // The packing's challenges come in order.
-  for (uint32_t i = TRACE_MASKS; i < first && i < TRACE_MASKS + TRACE_LANES; i++) {
-    gf_t skipped;
-    transcript_sample(&m->challenges, &skipped, sizeof(skipped));
-  }
-}
-
-gf_t trace_masks_next(trace_masks_t* m, int* failed) {
-  const trace_claim_t* c = m->claim;
-  uint32_t at = m->at++;
-  gf_t weight = {0, 0};
-  if (at < BITZ_MASKS) {
+gf_t trace_mask_weight(const trace_claim_t* claim, const host_data_t* host,
+                       const uint8_t key[32], trace_record_t* record, uint32_t index,
+                       int* failed) {
+  if (index < BITZ_MASKS) {
     // The BitZ stage's, from the host.
-    uint32_t place = at % HOST_MASKS_RECORD;
-    if (m->held != at / HOST_MASKS_RECORD + 1) {
-      m->held = at / HOST_MASKS_RECORD + 1;
-      *failed |= host_record_get(m->host, m->key, HOST_MASKS, m->held - 1, m->record,
-                                 sizeof(m->record));
+    if (record->held != index / HOST_MASKS_RECORD + 1) {
+      record->held = index / HOST_MASKS_RECORD + 1;
+      if (host_record_get(host, key, HOST_MASKS, record->held - 1, record->weights,
+                          sizeof(record->weights)) != 0) {
+        record->held = 0;
+        *failed = 1;
+        return (gf_t){0, 0};
+      }
     }
-    weight = gf_mul(m->record[place], c->tail);
-  } else if (at < BITZ_MASKS + BINARY_MASKS) {
-    weight = c->binary[at - BITZ_MASKS];
-  } else if (at < TRACE_MASKS) {
-    // A round of the ring switch has two masks. The first's weight is the product of the
-    // later rounds' challenges, and the second's is that times x^2 + x for its own.
-    uint32_t round = (at - BITZ_MASKS - BINARY_MASKS) / 2;
-    gf_t x = c->point[round];
-    weight = GF_ONE;
-    for (uint32_t i = round + 1; i < RING_ROUNDS; i++) {
-      weight = gf_mul(weight, c->point[i]);
-    }
-    if ((at - BITZ_MASKS - BINARY_MASKS) % 2 == 1) {
-      weight = gf_mul(weight, gf_add(gf_mul(x, x), x));
-    }
-  } else if (at < TRACE_MASKS + TRACE_LANES) {
-    // A seed of the packing: its challenge's square, and eta times the challenge.
-    gf_t delta;
-    transcript_sample(&m->challenges, &delta, sizeof(delta));
-    return gf_mul(delta, gf_add(delta, c->eta));
-  } else {
-    // The packing's blind, and its square.
-    return at == TRACE_MASKS + TRACE_LANES ? c->eta : GF_ONE;
+    return gf_mul(record->weights[index % HOST_MASKS_RECORD], claim->tail);
   }
-  return *failed ? (gf_t){0, 0} : gf_mul(weight, m->scale);
+  if (index < BITZ_MASKS + BINARY_MASKS) {
+    return claim->binary[index - BITZ_MASKS];
+  }
+  // A round of the ring switch has two masks. The first's weight is the product of the later
+  // rounds' challenges, and the second's is that times x^2 + x for its own.
+  uint32_t round = (index - BITZ_MASKS - BINARY_MASKS) / 2;
+  gf_t x = claim->point[round];
+  gf_t weight = GF_ONE;
+  for (uint32_t i = round + 1; i < RING_ROUNDS; i++) {
+    weight = gf_mul(weight, claim->point[i]);
+  }
+  if ((index - BITZ_MASKS - BINARY_MASKS) % 2 == 1) {
+    weight = gf_mul(weight, gf_add(gf_mul(x, x), x));
+  }
+  return weight;
 }
 
 // A `commit_put_t` for a stage: adds a part of a data word to the sum of each bit that the
@@ -114,9 +92,9 @@ int trace_stage_run(trace_stage_t* s, trace_claim_t* claim, const transcript_t* 
 
   // What the earlier stages' masks come to under their weights.
   gf_t masked = {0, 0};
-  trace_masks_start(&s->masks, claim, host, key, 0, GF_ONE);
   for (uint32_t i = 0; i < TRACE_MASKS; i++) {
-    masked = gf_add(masked, gf_mul(commit_mask(seeds, i), trace_masks_next(&s->masks, &failed)));
+    gf_t weight = trace_mask_weight(claim, host, key, &s->record, i, &failed);
+    masked = gf_add(masked, gf_mul(commit_mask(seeds, i), weight));
   }
 
   // Each value: a seed's square and the seed, and the claim's part at the value's place.

@@ -24,6 +24,12 @@ typedef struct {
   gf_t words[COMMIT_BIND_WORDS];
 } commit_bind_t;
 
+// Draws the two points that a root and the mixer's seed pick. A word's weight under a point
+// is a power of the point for its lane, times the basis's weight of its block at the point's
+// power COMMIT_LANES.
+void commit_bind_points(gf_t points[COMMIT_BIND_SAMPLES], const uint8_t root[32],
+                        const uint8_t mixer[32]);
+
 // Draws the weights for a root and the mixer's seed, and clears the sums.
 void commit_bind_start(commit_bind_t* b, const commit_basis_t* basis, const uint8_t root[32],
                        const uint8_t mixer[32]);

@@ -41,25 +41,20 @@ typedef struct {
   uint8_t context[32];          // Drawn from the stream at its end.
 } trace_claim_t;
 
-// The weights of the opening's masks, COMMIT_MASK_COUNT of them, read in order.
+// A record of HOST_MASKS as the host gave it back.
 typedef struct {
-  const trace_claim_t* claim;
-  const host_data_t* host;
-  const uint8_t* key;
-  uint32_t at;
-  uint32_t held;  // One more than the host's record in `record`, or zero.
-  gf_t scale;     // What the first TRACE_MASKS weights are multiplied by.
-  gf_t record[HOST_MASKS_RECORD];
-  transcript_t challenges;
-} trace_masks_t;
+  gf_t weights[HOST_MASKS_RECORD];
+  uint32_t held;  // One more than the record's number, or zero.
+} trace_record_t;
 
-// Starts at mask `first`. `key` is the key of the host's tags.
-void trace_masks_start(trace_masks_t* m, const trace_claim_t* claim, const host_data_t* host,
-                       const uint8_t key[32], uint32_t first, gf_t scale);
-
-// The next mask's weight. Sets `failed` and returns zero when the host fails or hands back
-// what the BitZ stage did not give it.
-gf_t trace_masks_next(trace_masks_t* m, int* failed);
+// The weight the ring switch leaves mask `index` of the TRACE_MASKS that the stages before
+// the packing used. The BitZ stage's come from the host through `record`, which a caller
+// clears first and which serves the masks of one record without the host. `key` is the key of
+// the host's tags. Sets `failed` and returns zero when the host fails or hands back what the
+// BitZ stage did not give it.
+gf_t trace_mask_weight(const trace_claim_t* claim, const host_data_t* host,
+                       const uint8_t key[32], trace_record_t* record, uint32_t index,
+                       int* failed);
 
 // Word `index` of the dual of the basis of bits under the trace: see opening_layout.h.
 gf_t trace_dual(uint32_t index);
@@ -71,7 +66,7 @@ typedef struct {
   gf_t slices[TRACE_LANES];
   gf_t values[TRACE_LANES];
   gf_t lanes[TRACE_LANES];  // The weights of a bit's place in its word.
-  trace_masks_t masks;
+  trace_record_t record;
 } trace_stage_t;
 
 // Runs the stage on the opening's second stream, whose transcript the ring switch stage left

@@ -201,7 +201,7 @@ fn check_stages(count: u32) -> bool {
     let phone = KeySwitchAuthKey::new().expect("the statement's key");
     let core = core_key();
     let (mut verified, mut gate, mut bit, mut bitz, mut binary, mut ring) = (0, 0, 0, 0, 0, 0);
-    let mut trace = 0;
+    let (mut trace, mut open) = (0, 0);
     let mut spoiled = true;
     for ([key, extra, message], instance, bits, tape) in made_up(&device).take(count as usize) {
         let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
@@ -310,12 +310,24 @@ fn check_stages(count: u32) -> bool {
             spoiled &= caught;
             host.spoil = None;
         }
-        let Some((bytes, _trace_claim)) = sdk::app_trace_stage(
+        let Some((bytes, trace_claim)) = sdk::app_trace_stage(
             key, extra, message, &seeds, &opening, &ring_claim, &binary_claim, &mut host, &tags,
         ) else {
             continue;
         };
         trace += u32::from(expected.starts_with(&bytes));
+        expected = &expected[bytes.len()..];
+        let Some(bytes) = sdk::app_open_stage(
+            key, extra, message, &seeds, &trace_claim, &root, &values, &mut host, &tags,
+        ) else {
+            continue;
+        };
+        let same = bytes.iter().zip(expected).take_while(|(a, b)| a == b).count();
+        if same != bytes.len() {
+            println!("opening stage: {same} of {} bytes the same, of the proof's {}", bytes.len(), expected.len());
+        }
+        println!("opening stage: {} bytes made", bytes.len());
+        open += u32::from(expected.starts_with(&bytes));
     }
     println!("prover core on this machine: {verified} of {count} proofs verify");
     println!("gate stage: {gate} of {count} the same bytes as the prover's proof");
@@ -324,7 +336,8 @@ fn check_stages(count: u32) -> bool {
     println!("binary stage: {binary} of {count} the same bytes as the prover's proof");
     println!("projection and ring switch stages: {ring} of {count} the same bytes as the prover's proof");
     println!("trace stage: {trace} of {count} the same bytes as the prover's proof");
-    spoiled && [verified, gate, bit, bitz, binary, ring, trace] == [count; 7]
+    println!("opening stage: {open} of {count} the same bytes as the prover's proof");
+    spoiled && [verified, gate, bit, bitz, binary, ring, trace, open] == [count; 8]
 }
 
 /// The app's opening_layout.h, from the prover's key.
