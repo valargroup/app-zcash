@@ -18,7 +18,10 @@ use ff::PrimeField;
 use orchard::circuit::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
-use orchard::hardware_wallet::device::{FRAMES, KEY};
+use orchard::hardware_wallet::{
+    device::{FRAMES, KEY},
+    DeviceSecrets,
+};
 use orchard::keys::{FullViewingKey, SpendingKey};
 use pasta_curves::pallas::Base;
 use plonk::hinoki::DeviceKey;
@@ -110,7 +113,24 @@ fn check_witness(device: &DeviceKey, key: [u8; 32], extra: [u8; EXTRA], message:
     public == expected && device.satisfied(&[committed, signed], &bits, &values(&cells))
 }
 
-/// Checks the app's witness for `count` spending keys made from a counter.
+/// Whether the app derives the keys orchard does from a spending key.
+fn check_keys(key: [u8; 32]) -> bool {
+    let sk = SpendingKey::from_bytes(key).expect("a valid spending key");
+    let ours = DeviceSecrets::derive(&sk);
+    let app = sdk::app_keys(key);
+    app.viewing_key == FullViewingKey::from(&sk).to_bytes()
+        && app.trapdoor == ours.trapdoor.to_bytes()
+        && app.bonsai_secret == ours.bonsai_secret
+        && app.bonsai_seed == ours.bonsai_public_seed
+}
+
+/// The keys the app hands the wallet module, as it lays them out.
+fn derived(key: [u8; 32]) -> Vec<u8> {
+    let keys = sdk::app_keys(key);
+    [&keys.viewing_key[..], &keys.trapdoor, &keys.bonsai_secret, &keys.bonsai_seed].concat()
+}
+
+/// Checks the app's keys and witness for `count` spending keys made from a counter.
 fn check_witnesses(count: u32) -> bool {
     let device = device_key();
     hinoki::STEPS.get_or_init(|| device.expand_schedule(FRAMES));
@@ -124,9 +144,11 @@ fn check_witnesses(count: u32) -> bool {
     let valid = keys.filter(|(_, key)| bool::from(SpendingKey::from_bytes(*key).is_some()));
     let good = valid
         .take(count as usize)
-        .filter(|&(i, key)| check_witness(&device, key, part(b"extra", i), half(b"message", i)))
+        .filter(|&(i, key)| {
+            check_keys(key) && check_witness(&device, key, part(b"extra", i), half(b"message", i))
+        })
         .count();
-    println!("witness.c: {good} of {count} satisfy orchard's statement");
+    println!("witness.c: {good} of {count} keys match orchard's and satisfy its statement");
     good == count as usize
 }
 
@@ -154,12 +176,14 @@ fn domain(key: &[u8]) -> &'static [u8] {
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
-    let byte = args.get(3).map_or(0x17, |text| {
-        u8::from_str_radix(text.trim_start_matches("0x"), 16).expect("a key byte in hex")
-    });
-    let (sk, extra, message) = inputs(byte);
+    let made_up = || {
+        inputs(args.get(3).map_or(0x17, |text| {
+            u8::from_str_radix(text.trim_start_matches("0x"), 16).expect("a key byte in hex")
+        }))
+    };
     match args.get(1).map(String::as_str) {
         Some("export") => {
+            let (sk, extra, message) = made_up();
             let directory = Path::new(&args[2]);
             let key = key_bytes();
             // The schedule as a stream of steps: a device has no room to unpack the frames.
@@ -173,12 +197,25 @@ fn main() -> ExitCode {
                 witness.len()
             );
             fs::create_dir_all(directory).expect("the directory");
-            for (name, bytes) in [("key", key), ("steps", steps), ("witness", witness)] {
+            let keys = derived(sk);
+            let files = [("key", key), ("steps", steps), ("witness", witness), ("derived", keys)];
+            for (name, bytes) in files {
                 fs::write(directory.join(format!("binding_{name}.bin")), bytes).expect("a file");
             }
             ExitCode::SUCCESS
         }
+        Some("keys") => {
+            // What the wallet module's simulator takes for an emulated device with this seed.
+            let seed: Vec<u8> = (0..args[2].len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&args[2][at..at + 2], 16).expect("a seed in hex"))
+                .collect();
+            let sk = SpendingKey::from_zip32_seed(&seed, 133, zip32::AccountId::ZERO);
+            fs::write(&args[3], derived(*sk.expect("a valid seed").to_bytes())).expect("a file");
+            ExitCode::SUCCESS
+        }
         Some("verify") => {
+            let (sk, extra, message) = made_up();
             let proof = fs::read(&args[2]).expect("the proof");
             let bytes = proof.len();
             let phone = KeySwitchAuthKey::new().expect("the statement's key");
@@ -199,6 +236,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!("usage: hinoki-probe export <directory> [key byte]");
+            eprintln!("       hinoki-probe keys <BIP 39 seed in hex> <output>");
             eprintln!("       hinoki-probe verify <proof> [key byte]");
             eprintln!("       hinoki-probe witness <count>");
             eprintln!("       hinoki-probe cells");

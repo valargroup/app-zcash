@@ -17,7 +17,17 @@ struct Input {
     signed_message: [u8; 32],
 }
 
+/// witness.c's `device_keys_t`.
+#[repr(C)]
+pub struct DeviceKeys {
+    pub viewing_key: [u8; 96],
+    pub trapdoor: [u8; 32],
+    pub bonsai_secret: [u8; 36],
+    pub bonsai_seed: [u8; 18],
+}
+
 extern "C" {
+    fn device_keys(key: *const [u8; 32], keys: *mut DeviceKeys) -> i32;
     fn witness_write(input: *const Input, put: extern "C" fn(i32, *const u8, u32)) -> i32;
 }
 
@@ -39,6 +49,19 @@ pub fn app_witness(key: [u8; 32], extra: [u8; 36], signed_message: [u8; 32]) -> 
     let failed = unsafe { witness_write(&Input { key, extra, signed_message }, put) };
     assert_eq!(failed, 0, "the calls below do not fail");
     PARTS.take()
+}
+
+/// The keys the app derives from a spending key for the wallet module.
+pub fn app_keys(key: [u8; 32]) -> DeviceKeys {
+    let mut keys = DeviceKeys {
+        viewing_key: [0; 96],
+        trapdoor: [0; 32],
+        bonsai_secret: [0; 36],
+        bonsai_seed: [0; 18],
+    };
+    // SAFETY: both are laid out as witness.c's.
+    assert_eq!(unsafe { device_keys(&key, &mut keys) }, 0, "the calls below do not fail");
+    keys
 }
 
 /// The SDK's hash state, which here only gathers what is hashed.
