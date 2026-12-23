@@ -1,4 +1,6 @@
-// The app's entry: a home screen, and one command that runs the binding prover.
+// The app's entry: its screens, and one command that answers a wallet's request.
+
+#include <string.h>
 
 #include "glyphs.h"
 #include "io.h"
@@ -48,6 +50,14 @@ void show_progress(uint32_t percent) {
   nbgl_layoutDraw(layout);
   nbgl_refreshSpecial(FULL_COLOR_PARTIAL_REFRESH);
 }
+
+// The SDK's own spinner screen would take the screens above for its last one and draw over them.
+void show_checking(void) {
+  nbgl_layout_t* layout = new_screen();
+  nbgl_layoutAddSpinner(layout, "Checking the request", NULL, SPINNER_FIXED);
+  nbgl_layoutDraw(layout);
+  nbgl_refreshSpecial(FULL_COLOR_PARTIAL_REFRESH);
+}
 #else
 static const char* const info_types[] = {"Version"};
 static const char* const info_contents[] = {APPVERSION};
@@ -86,16 +96,35 @@ void show_progress(uint32_t percent) {
   nbgl_layoutDraw(layout);
   nbgl_refresh();
 }
+
+void show_checking(void) {
+  nbgl_useCaseSpinner("Checking the request");
+}
 #endif
 
 // The SDK's one-event cache (io/src/os_io.c), which no header declares.
 extern unsigned char G_io_seph_buffer[OS_IO_SEPH_BUFFER_SIZE + 1];
 extern size_t G_io_seph_buffer_size;
 
-// Waits for a command as the SDK's own version does, with one system call fewer for each USB
-// packet. The SDK's receive asks for an event, is refused because the app has not ended its turn
+// Waits for an event and handles it as the SDK's own receive does, with one system call fewer for
+// each USB packet. The SDK's asks for an event, is refused because the app has not ended its turn
 // with the USB chip, ends the turn and asks again. Ending the turn first saves the refused call.
-// An event the SDK has put aside meanwhile is taken first, and its turn is still open.
+// An event the SDK has put aside meanwhile is taken first, and its turn is still open. Returns the
+// length of the command that the event completes, if it does.
+static int handle_event(void) {
+  if (G_io_seph_buffer_size == 0) {
+    os_io_seph_cmd_general_status();
+  }
+  if (G_io_seph_buffer_size == 0) {
+    int length = os_io_seph_se_rx_event(G_io_seph_buffer, sizeof(G_io_seph_buffer), NULL, true, 0);
+    if (length > 0) {
+      G_io_seph_buffer_size = (size_t)length;
+    }
+  }
+  return io_legacy_apdu_rx(1);
+}
+
+// Waits for a command.
 int io_recv_command(void) {
   static bool started;
   if (!started) {
@@ -107,19 +136,54 @@ int io_recv_command(void) {
   }
   int status = 0;
   while (status <= 0) {
-    if (G_io_seph_buffer_size == 0) {
-      os_io_seph_cmd_general_status();
-    }
-    if (G_io_seph_buffer_size == 0) {
-      int length =
-          os_io_seph_se_rx_event(G_io_seph_buffer, sizeof(G_io_seph_buffer), NULL, true, 0);
-      if (length > 0) {
-        G_io_seph_buffer_size = (size_t)length;
-      }
-    }
-    status = io_legacy_apdu_rx(1);
+    status = handle_event();
   }
   return status;
+}
+
+// The user's answer to the question on the screen, once there is one.
+static enum { ASKED, APPROVED, REJECTED } user_choice;
+
+// Takes the user's answer.
+static void on_choice(bool approve) {
+  user_choice = approve ? APPROVED : REJECTED;
+}
+
+// Waits for the user's answer. The host has nothing to say meanwhile, so a command from it rejects.
+static bool approved(void) {
+  while (user_choice == ASKED) {
+    if (handle_event() > 0) {
+      return false;
+    }
+  }
+  return user_choice == APPROVED;
+}
+
+bool ask_to_pair(void) {
+  user_choice = ASKED;
+  nbgl_useCaseChoice(NULL, "Pair with this wallet?",
+                     "It will see your balance and payments. It can't spend.", "Pair", "Reject",
+                     on_choice);
+  return approved();
+}
+
+bool ask_to_switch(const char* lines, uint32_t length) {
+  nbgl_contentTagValue_t pairs[8];
+  nbgl_contentTagValueList_t list = {.pairs = pairs};
+  memset(pairs, 0, sizeof(pairs));
+  for (const char* at = lines; at < lines + length; list.nbPairs++) {
+    if (list.nbPairs == sizeof(pairs) / sizeof(pairs[0])) {
+      return false;
+    }
+    pairs[list.nbPairs].item = at;
+    at += strlen(at) + 1;
+    pairs[list.nbPairs].value = at;
+    at += strlen(at) + 1;
+  }
+  user_choice = ASKED;
+  nbgl_useCaseReview(TYPE_TRANSACTION, &list, NULL, "Review key switch",
+                     "Payments will need this device's Bonsai key", "Sign key switch?", on_choice);
+  return approved();
 }
 
 #ifdef PROBE

@@ -1,4 +1,4 @@
-// One run of the binding prover, driven by the host.
+// One request from a wallet, answered with the host's help: pairing, or a key switch to prove.
 //
 // The host starts a run with SESSION_INS_START. Each reply from the device is a request: its
 // first byte says what the device needs, and the host answers with SESSION_INS_CONTINUE, in
@@ -9,10 +9,15 @@
 //                  0). The host keeps the outgoing page and answers with the sealed page it
 //                  holds for the incoming one (if its kind isn't 0).
 //   REQUEST_SIZE   file. The host answers with the file's size (u32).
-//   REQUEST_READ   file, offset (u32), length (u16). The host answers with the bytes.
+//   REQUEST_READ   file, offset (u32), length (u16). The host answers with the bytes. Files 0 and
+//                  1 are the prover's key and its steps, which the app checks (digests.py), and
+//                  file 4 is the wallet's request, in the key switch demo's HWKS encoding.
 //   REQUEST_STAGE  a stage name, for the host's log. The host answers with nothing.
-//   REQUEST_PROOF  the next bytes of the proof. The host answers with nothing.
-//   REQUEST_DONE   the result (i32), then the run's counters. The run is over.
+//   REQUEST_RESPONSE  the next bytes of the response for the wallet, in the same encoding. The
+//                  host answers with nothing.
+//   REQUEST_REFUSED  why the device refuses the wallet's request. The host answers with nothing.
+//   REQUEST_DONE   the result (i32): 1 for a key switch proved, 2 for a pairing and 0 for a
+//                  refusal. Then the run's counters. The run is over.
 //   REQUEST_WEIGHTS  a byte that is 1 when more follows, then the next bytes of a request for
 //                  the binary projection's weights (see host/weights.c). The host answers with
 //                  nothing, and after the last piece serves the weights as files 2 and 3.
@@ -42,13 +47,17 @@ enum {
   REQUEST_SIZE = 2,
   REQUEST_READ = 3,
   REQUEST_STAGE = 4,
-  REQUEST_PROOF = 5,
+  REQUEST_RESPONSE = 5,
   REQUEST_DONE = 6,
   REQUEST_WEIGHTS = 7,
+  REQUEST_REFUSED = 8,
 };
 
-// Runs the prover to its end, answering the START command and every command after it.
+// Answers the wallet's request, replying to the START command and every command after it.
 void session_run(void);
+
+// Sends the host `length` bytes at `ptr` of the module's memory, in requests of `kind`.
+void session_send(uint8_t kind, uint32_t ptr, uint32_t length);
 
 // Tells the host that the run stopped with `status`.
 void session_failed(uint16_t status);

@@ -15,7 +15,7 @@
 #include "seal.h"
 #include "usbd_ledger.h"
 #include "ux.h"
-#include "witness.h"
+#include "wallet.h"
 
 #define TAG_SIZE 16
 #define SEALED_SIZE (PG_SIZE + TAG_SIZE)
@@ -56,18 +56,20 @@ static uint32_t asks;
 // About the requests of a whole run, from the emulator. They vary by half a percent with the
 // challenges. Only the progress on the screen depends on this.
 #ifdef HAVE_SE_TOUCH
-#define RUN_REQUESTS 324839
+#define RUN_REQUESTS 328323
 #else
 #define RUN_REQUESTS 306064
 #endif
 static uint32_t percent_shown;
+// Whether the prover is running. Until it does, the screen has something else on it.
+static bool proving;
 
 // Draws the run's progress when it has moved by a percent. The prover can be so deep in its stack
 // that drawing doesn't fit, and then a later call draws it.
 static void update_progress(void) {
   uint32_t percent = MIN(asks * 100 / RUN_REQUESTS, 99);
   uint8_t here;
-  if (percent == percent_shown || (uint32_t)(&here - &_stack) < SCREEN_STACK) {
+  if (!proving || percent == percent_shown || (uint32_t)(&here - &_stack) < SCREEN_STACK) {
     return;
   }
 #ifdef HAVE_SE_TOUCH
@@ -344,17 +346,28 @@ void w2c_env_host_stage(struct w2c_env* env, u32 name, u32 len) {
   ask(1 + len);
 }
 
-void w2c_env_host_proof(struct w2c_env* env, u32 ptr, u32 len) {
-  (void)env;
+void session_send(uint8_t kind, uint32_t ptr, uint32_t len) {
   while (len > 0) {
-    u32 part = len < sizeof(held) ? len : sizeof(held);
+    uint32_t part = len < sizeof(held) ? len : sizeof(held);
     pg_read_slow(ptr, held, part);
-    request[0] = REQUEST_PROOF;
+    request[0] = kind;
     memcpy(request + 1, held, part);
     ask(1 + part);
     ptr += part;
     len -= part;
   }
+}
+
+// Sends the wallet the proof, in the response that carries one: the header, the proof's length
+// and the proof.
+void w2c_env_host_proof(struct w2c_env* env, u32 ptr, u32 len) {
+  (void)env;
+  static const uint8_t header[] = {'H', 'W', 'K', 'S', 5, 4};
+  request[0] = REQUEST_RESPONSE;
+  memcpy(request + 1, header, sizeof(header));
+  memcpy(request + 1 + sizeof(header), &len, 4);
+  ask(1 + sizeof(header) + 4);
+  session_send(REQUEST_RESPONSE, ptr, len);
 }
 
 void w2c_env_host_weights(struct w2c_env* env, u32 ptr, u32 len) {
@@ -380,19 +393,15 @@ static void witness_put(witness_part_t part, const uint8_t* bytes, uint32_t leng
   witness_at[part] += length;
 }
 
-// The witness for a made-up key and data, which stand in for the wallet's in this prototype.
-// PROTOTYPE_KEY is `hinoki-probe`'s default, so that it can check the proof.
-#define PROTOTYPE_KEY 0x17
+// The witness for the device's own key and the key switch the user approved.
 void w2c_env_host_witness(struct w2c_env* env, u32 public, u32 bits, u32 cells) {
   (void)env;
   witness_input_t input;
-  memset(input.key, PROTOTYPE_KEY, sizeof(input.key));
-  memset(input.extra, 0x2a, sizeof(input.extra));
-  memset(input.signed_message, 0x5c, sizeof(input.signed_message));
+  int failed = wallet_statement(&input);
   witness_at[WITNESS_PUBLIC] = public;
   witness_at[WITNESS_BITS] = bits;
   witness_at[WITNESS_CELLS] = cells;
-  int failed = witness_write(&input, witness_put);
+  failed = failed || witness_write(&input, witness_put);
   explicit_bzero(&input, sizeof(input));
   if (failed) {
     pg_fatal(FATAL_CRYPTO);
@@ -485,15 +494,31 @@ static uint32_t stack_used(void) {
   return (uint32_t)(&_estack - at);
 }
 
-void session_run(void) {
+// Starts the paged memory over for a module. The page versions start over with it, so it takes a
+// new key: one key must never seal two pages under the same number and version.
+static void new_memory(void) {
   cx_trng_get_random_data((uint8_t*)page_key, sizeof(page_key));
-  asks = percent_shown = 0;
-  stack_paint();
-  show_progress(0);
   pg_init();
   memset(&pg_stats, 0, sizeof(pg_stats));
-  wasm2c_prover_instantiate(&instance, 0);
-  u32 result = w2c_prover_prove(&instance);
+}
+
+void session_run(void) {
+  stack_paint();
+  new_memory();
+  proving = false;
+  u32 result = wallet_answer();
+  if (result == WALLET_PROVE) {
+    static const char stage[] = "request checked and approved";
+    request[0] = REQUEST_STAGE;
+    memcpy(request + 1, stage, sizeof(stage) - 1);
+    ask(sizeof(stage));
+    asks = percent_shown = 0;
+    proving = true;
+    show_progress(0);
+    new_memory();
+    wasm2c_prover_instantiate(&instance, 0);
+    result = w2c_prover_prove(&instance);
+  }
 
   uint32_t report[9] = {
       result,

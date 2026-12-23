@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Drive the Ledger app's binding prover and hold its memory for it.
+"""Carry a wallet's request to the Ledger app, and hold the app's memory while it answers.
 
-    serve.py <data directory> [--port 9999 | --hid | --webusb] [--proof out.bin]
-             [--weights build/weights] [--stop-after seconds]
+    serve.py <data directory> --request request.bin --response response.bin
+             [--port 9999 | --hid | --webusb] [--weights build/weights] [--stop-after seconds]
              [--log requests.log [--resume]]
+
+The request and the response are the payloads a wallet exchanges with a Keystone as QR codes. The
+exit status is 0 with a response, 3 when the device refused, and 1 when the run failed.
 
 Talks to Speculos's APDU port, or to a Ledger on USB: with --hid over its HID interface, with
 --webusb over the SDK's WebUSB interface. The app keeps a few kilobytes of the prover's memory in
@@ -26,7 +29,7 @@ import sys
 import time
 
 CLA, START, CONTINUE, REPEAT = 0xE0, 0x10, 0x11, 0x12
-PAGE, SIZE, READ, STAGE, PROOF, DONE, WEIGHTS = range(1, 8)
+PAGE, SIZE, READ, STAGE, RESPONSE, DONE, WEIGHTS, REFUSED = range(1, 9)
 FILES = ("binding_key.bin", "binding_steps.bin")
 
 OK, REPEATED, LOCKED = 0x9000, 0x9001, 0x5515
@@ -275,13 +278,16 @@ def main():
     parser.add_argument("--hid", action="store_true")
     parser.add_argument("--webusb", action="store_true")
     parser.add_argument("--stop-after", type=float, help="seconds of running to time, then stop")
-    parser.add_argument("--proof")
+    parser.add_argument("--request", required=True, help="the wallet's request")
+    parser.add_argument("--response", required=True, help="a file for the device's response")
     parser.add_argument("--weights", default="build/weights")
     parser.add_argument("--log", help="a file for the app's requests until the run ends")
     parser.add_argument("--resume", action="store_true", help="carry on with the run in --log")
     args = parser.parse_args()
 
-    files = [open(f"{args.data}/{name}", "rb").read() for name in FILES]
+    # The two weight files, which come later, then the wallet's request.
+    paths = [f"{args.data}/{name}" for name in FILES]
+    files = [open(path, "rb").read() for path in paths] + [b"", b"", open(args.request, "rb").read()]
     on_usb = args.hid or args.webusb
     try:
         link = WebUsb() if args.webusb else Hid() if args.hid else Tcp(args.host, args.port)
@@ -292,7 +298,7 @@ def main():
 
     pages = {}
 
-    proof = bytearray()
+    response, refused = bytearray(), bytearray()
     weights_request = bytearray()
     helper = 0.0
     counts = {"page": 0, "page out": 0, "page in": 0, "read": 0, "other": 0}
@@ -425,20 +431,22 @@ def main():
                 )
             stage_start, stage_trips, stage_wait = now, trips, link.wait
             counts["other"] += 1
-        elif kind == PROOF:
-            proof += data[1:]
+        elif kind == RESPONSE:
+            response += data[1:]
+            counts["other"] += 1
+        elif kind == REFUSED:
+            refused += data[1:]
             counts["other"] += 1
         elif kind == WEIGHTS:
             weights_request += data[2:]
             if not data[1]:
                 began = time.time()
-                steps = f"{args.data}/{FILES[1]}"
                 weights = subprocess.run(
-                    [args.weights, steps], input=bytes(weights_request), capture_output=True, check=True
+                    [args.weights, paths[1]], input=bytes(weights_request), capture_output=True, check=True
                 ).stdout
                 helper += time.time() - began
                 slots = 16 * struct.unpack_from("<I", weights_request, 2)[0]
-                files[2:] = [weights[:slots], weights[slots:]]
+                files[2:4] = [weights[:slots], weights[slots:]]
             counts["other"] += 1
         elif kind == DONE:
             result, ins, outs, data_trips, counter_trips, stack, memory = struct.unpack_from(
@@ -454,10 +462,11 @@ def main():
         os.remove(args.log)
     elapsed = time.time() - start
     trips = sum(counts[k] for k in ("page", "read", "other"))
-    print(f"\nresult {result} (1 = proved: probe verify checks the proof)")
-    print(f"proof {len(proof)} bytes")
-    if args.proof:
-        open(args.proof, "wb").write(proof)
+    if refused:
+        print(f"\nthe device refused: {refused.decode()}")
+    else:
+        print(f"\nresult {result} (1 = proved, 2 = paired), response {len(response)} bytes")
+        open(args.response, "wb").write(response)
     print(f"requests {trips}: page swaps {counts['page']} (in {counts['page in']}, out {counts['page out']}), file reads {counts['read']}")
     print(f"device counters: page ins {ins}, page outs {outs}, data trips {data_trips}, counter trips {counter_trips}")
     if any(store):
@@ -483,7 +492,7 @@ def main():
     if on_usb:
         print(f"measured on USB: {measured()}")
         print(breakdown())
-    sys.exit(0 if result == 1 else 1)
+    sys.exit(3 if refused else 0 if result in (1, 2) else 1)
 
 
 if __name__ == "__main__":

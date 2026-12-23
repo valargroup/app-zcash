@@ -25,10 +25,14 @@ gen=app/src/gen
 mkdir -p "$gen" app/src/rt build/dev
 sim/data.sh
 app/digests.py data > "$gen/digests.h"
+# The wallet module is always at z. It runs for a minute or two of a run.
 cp "$(rt/prover_wasm.sh "$level" "$level")" build/dev/prover.wasm
-wasm2c build/dev/prover.wasm -o build/dev/prover.c --module-name=prover
-python3 rt/w2c_patch.py build/dev/prover.c "$gen/prover-paged.inc"
-cp build/dev/prover.h "$gen/"
+cp "$(CRATE=wallet rt/prover_wasm.sh z z)" build/dev/wallet.wasm
+for module in prover wallet; do
+    wasm2c "build/dev/$module.wasm" -o "build/dev/$module.c" --module-name="$module"
+    python3 rt/w2c_patch.py "build/dev/$module.c" "$gen/$module-paged.inc"
+    cp "build/dev/$module.h" "$gen/"
+done
 # The SDK has its own jmp_buf, which the C library's setjmp.h would define again.
 sed 's|#include <setjmp.h>|#include "exceptions.h"|' "$(brew --prefix wabt)/include/wasm-rt.h" \
     > "$gen/wasm-rt.h"
@@ -49,8 +53,12 @@ if [ "$(cat build/dev/variables 2>/dev/null)" != "$target $* ${FLASH:-} $level" 
     clean="make BOLOS_SDK=$sdk clean;"
 fi
 echo "$target $* ${FLASH:-} $level" > build/dev/variables
-# The container is thrown away after the build, so the SDK is changed in place.
-flash=${FLASH:+"sed -i 's/LENGTH = 400K/LENGTH = $FLASH/' $sdk/target/*/script.ld;"}
+# The container is thrown away after the build, so the SDK is changed in place. The operating
+# system only finds an app's pictures, texts and callbacks in its first 400 KB, so a larger app has
+# the generated code last.
+flash=${FLASH:+"sed -i 's/LENGTH = 400K/LENGTH = $FLASH/' $sdk/target/*/script.ld;
+    sed -i -e 's/^    \*(\.text\*)/    *(EXCLUDE_FILE(*_gen.o) .text*)/' \
+        -e 's/^    \*(\.rodata\.N\[^_\]\*)/&\n    *_gen.o(.text*)/' $sdk/target/common.ld;"}
 docker run --rm -v "$PWD":/work -w /work/app "$image" sh -c "
     [ -f icons/app_14px.gif ] || python3 icons.py
     $flash
