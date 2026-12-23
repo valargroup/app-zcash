@@ -2,7 +2,7 @@
 
 A Ledger Nano S Plus has 40 KB of RAM. The low-memory Hinoki prover needs several megabytes. This prototype runs the prover on the Ledger anyway by keeping 25 KB of the prover's memory in RAM and parking the rest on the host, one encrypted 256-byte page at a time.
 
-The proof is orchard's key switch authorization, the one a Keystone makes. It takes two apps. The Zcash app, in the root of this repository, checks the wallet's request and shows it. Once the user approves, it calls the app here, "Hinoki binding", which only makes the proof. In Ledger's emulator (Speculos), a Flex with both apps pairs with Vizor's key switch demo as a Keystone would, with keys from the device's own seed, and the demo's chain accepts the transaction. Each app fits the 409,600 bytes an app may have (see Flash). No device has run the two together.
+The proof is orchard's key switch authorization, the one a Keystone makes. It takes two apps. The Zcash app, in the root of this repository, checks the wallet's request and shows it. Once the user approves, it calls the app here, "Hinoki binding", which only makes the proof. In Ledger's emulator (Speculos), a Flex with both apps pairs with Vizor's key switch demo as a Keystone would, with keys from the device's own seed, and the demo's chain accepts the transaction. Each app fits the 409,600 bytes an app may have (see Flash). On a real Flex the two have paired, checked a key switch and started its proof, but not finished one (see The two apps on a Flex).
 
 A real Flex made the proof, witness and all, in 87 minutes 38 seconds on 22 December (measured), over the SDK's WebUSB interface with a patch that makes it faster. The patch is to Ledger's SDK, and is kept as a separate change on top of this one. That run was of a single app with a made-up key, and had neither the wallet's request nor the digests below. The version before it took 106 minutes 19 seconds that way and 85 minutes 43 seconds with the patch, for about the same number of requests. That version had an older copy of the prover, an older statement of about the same size and a witness read from a file, and most of the device times in this file are of it. It is not safe to ship. See Limits.
 
@@ -91,7 +91,7 @@ To run on a Ledger, copy `host/`, `rt/gf.c`, `rt/gf.h`, `build/gf_powers.h`, `da
 WEBUSB=1 host/device.sh build/flex build/zcash-flex flex
 ```
 
-The script has not been run since it took two apps. Without `WEBUSB=1` the run goes over HID. WebUSB also needs `libusb1` in `venv/`. `host/speculos.sh` takes `WEBUSB=1` too, though not yet tried with two apps.
+Without `WEBUSB=1` the run goes over HID. WebUSB also needs `libusb1` in `venv/`. `host/speculos.sh` takes `WEBUSB=1` too. Neither has been tried with two apps over WebUSB.
 
 The script waits for each of those steps, and prints what the USB link measured at the end. A locked device refuses commands before the app sees them, and a run is far longer than any auto-lock. So every 64 requests the app asks the operating system to put the lock off (`BOLOS_UX_DELAY_LOCK`), by 2 minutes (30 seconds in the builds up to the 92-minute run). With it goes a wake-up call (`BOLOS_UX_WAKE_UP`) for the power-off timer, which is separate. If the device locks anyway, the server tries the same command again until it is unlocked, and the run carries on.
 
@@ -145,13 +145,28 @@ Measured with the Flex builds of the commands above, over HID.
 
 The Zcash app and the demo's own check agree on 476 altered requests: 463 that both refuse, and 13 that both accept, such as another expiry height or anchor. Five other kinds of key switch reach the proof app with the right Bonsai key and SigHash: to someone else's address, with two JoinSplits, with one JoinSplit of five notes, with no fee, and with everything sent.
 
-Working out the Bonsai public key is 1,024 one-time keys, or about 296,000 BLAKE2s blocks (worked out), and the Zcash app does it once each time it is opened. The time that takes on a device is not measured.
+Working out the Bonsai public key is 1,024 one-time keys, or about 296,000 BLAKE2s blocks (worked out), and the Zcash app does it once each time it is opened.
+
+### The two apps on a Flex
+
+A short check on 22 December, over HID, with the device's own key.
+
+| | Time |
+|---|---|
+| Pairing, with the Bonsai key built and the user's tap | 52 seconds |
+| A key switch refused for another commitment, for none and for another fee | 6, 6 and 2 seconds |
+| The proof, stopped after two minutes | 5,877 requests. The first minute had 2,030, against 2,008 in the one-app run with Ledger's SDK as it is |
+
+- In the first try the Zcash app closed 34 seconds into pairing. It handled none of the device's events while it built the Bonsai key, and a device most likely closes an app for that. The app now handles one every 16 leaves and before each note it checks, and the second try paired.
+- The call from one app to the other works, and so does the change of USB stack with it.
+- The device locked within 4 seconds of the call, and again within 4 seconds of the proof being stopped. Its own auto-lock is 2 minutes. Both came right after `os_io_stop`, but the cause is not known. After an unlock the proof app carried on.
+- While the proof app waits for an answer to its question it does not put the lock off, so the auto-lock can come there too.
 
 ### Flash
 
 | Flex | Bytes | Free of 409,600 | Stack used |
 |---|---|---|---|
-| The Zcash app, 15,904 of it for the key switch | 294,758 | 114,842 | 13,164 of 21,360 bytes, up to the review |
+| The Zcash app, 15,904 of it for the key switch | 294,758 | 114,842 | 13,180 of 21,360 bytes, up to the review |
 | The proof app | 407,635 | 1,965 | 6,768 of 7,124 bytes, with the Zcash app's share |
 
 A first version was one app that also checked the key switch, with the Keystone firmware's own crate compiled and paged like the prover. That took 675,427 bytes: the prover is 358,050 as generated C, the crate was 248,284, and the review screens took about 20 KB of Ledger's SDK. The Zcash app already has most of what the checks need, so there they cost 16 KB. The prover alone leaves no room in the proof app for more than it has.
@@ -171,7 +186,7 @@ Measured with the Nano S Plus and Flex builds in Speculos before the wallet's si
 | Bytes moved | 72 MB to the device, 43 MB from it | 77 MB and 45 MB |
 | USB reports of 64 bytes, computed from the message sizes | 2,229,890 | 2,368,254 |
 | Prover memory | WebAssembly memory grows to 9.4 MB, 1 MB of it a stack region that is mostly unused. The host ends up holding 33,528 sealed pages | The same |
-| Time on a device | Not measured | 87 minutes 38 seconds with a patched SDK, which is not in this change. Not timed without it |
+| Time on a device | Not measured | 105 minutes 51 seconds with Ledger's SDK as it is, and 87 minutes 38 seconds with a patched one, which is not in this change |
 
 Stax and Apex apps build too, at 404,054 and 403,491 bytes, and have not been run. At the end of an emulator run over HID `host/serve.py` prints an estimate from the rates of the first device run.
 
@@ -615,7 +630,7 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **The two apps have run only in the emulator**, and only for the Flex. On a device nothing is known yet of the call from one to the other, of the USB link passing between them (the Zcash app uses the operating system's USB stack and the proof app brings its own), of a missing proof app, or of how long the Bonsai key takes.
+- **No device has finished a proof with the two apps.** A Flex ran the first two minutes of one, and it locks as one app hands over to the other (see The two apps on a Flex). A missing proof app has not been tried. No other device has run the two, nor has the emulator run any but the Flex's.
 - **The proof app trusts its caller.** Any app on the device can call it with a Bonsai key and a SigHash of its own, and it asks the user only whether to start. With the viewing key, a proof the user agreed to there could move the account's spending to someone else's key. Ledger's Exchange app and the coin apps rely on Ledger's review of each app in the same way, and an app allowed the path 32'/133' could derive the spending key itself. The proof app could derive the Bonsai key and refuse any other, but has 1,965 bytes left.
 - **The proof app has 356 bytes of stack to spare** on the Flex, with the Zcash app's share on it.
 - **The demo's chain is not Zcash.** It checks the proofs and the key switch as Vizor's demo does. Signing a payment with the new key is not here.

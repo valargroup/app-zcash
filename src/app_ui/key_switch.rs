@@ -12,9 +12,6 @@ use crate::consts::ZCASH_NETWORK;
 use crate::key_switch::{Payee, Review};
 use crate::utils::{HexSlice, ensure_heap_headroom};
 
-/// Leaves of the Bonsai key between two turns of the spinner.
-const LEAVES_PER_TURN: u32 = 64;
-
 /// Asks whether to share the account's viewing key with the wallet.
 #[inline(never)]
 pub fn ui_confirm_pairing(comm: &mut Comm) -> bool {
@@ -27,13 +24,11 @@ pub fn ui_confirm_pairing(comm: &mut Comm) -> bool {
     )
 }
 
-/// Shows that the app is at work, with `leaves` of the Bonsai key done.
-pub fn ui_show_progress(leaves: u32) {
-    if leaves.is_multiple_of(LEAVES_PER_TURN) {
-        // The SDK's `NbglSpinner` keeps its texts on the heap for good, in the way of the next request.
-        // SAFETY: the text is a static, which NBGL may go on reading.
-        unsafe { nbgl_useCaseSpinner(c"Checking the request".as_ptr()) };
-    }
+/// Shows that the app is at work. The events it handles meanwhile turn the spinner.
+pub fn ui_show_checking() {
+    // The SDK's `NbglSpinner` keeps its texts on the heap for good, in the way of the next request.
+    // SAFETY: the text is a static, which NBGL may go on reading.
+    unsafe { nbgl_useCaseSpinner(c"Checking the request".as_ptr()) };
 }
 
 /// Shows a key switch and returns whether the user approved it.

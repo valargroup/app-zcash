@@ -324,7 +324,10 @@ def main():
     except OSError as error:
         sys.exit(str(error))
     if not args.resume:
-        data, status = link.ask(open(args.request, "rb").read())
+        try:
+            data, status = link.ask(open(args.request, "rb").read())
+        except OSError as error:
+            sys.exit(f"lost the device while the Zcash app had the request: {error}")
         if status in REFUSALS:
             print(f"the Zcash app refused: {REFUSALS[status]}")
             sys.exit(3)

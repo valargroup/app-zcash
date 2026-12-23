@@ -5,7 +5,7 @@ dashboard.
   host/wait_for.py <name>
 
 The device leaves and rejoins USB when an app opens, so a failed try opens it afresh. An
-install needs the dashboard, so an open copy of the app is asked to quit."""
+install needs the dashboard, so any other app that is open is asked to quit."""
 import sys
 import time
 
@@ -21,7 +21,7 @@ for _ in range(8 * 3600):
         if name == sys.argv[1]:
             raise SystemExit(0)
         state = "locked" if status == 0x5515 else f"showing {name or hex(status)}"
-        if name == "Hinoki binding":
+        if name not in (None, "BOLOS"):
             link.command(bytes([0xB0, 0xA7, 0, 0, 0]))
     except (OSError, ConnectionError):
         state = "not answering"

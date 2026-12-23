@@ -3,7 +3,7 @@ use ledger_device_sdk::io::{Command, CommandResponse};
 use ledger_zcash_crypto::bonsai::BONSAI_PUBLIC_KEY_SIZE;
 
 use crate::AppSW;
-use crate::app_ui::key_switch::{ui_confirm_pairing, ui_review_key_switch, ui_show_progress};
+use crate::app_ui::key_switch::{ui_confirm_pairing, ui_review_key_switch, ui_show_checking};
 use crate::key_switch::{KeySwitch, Keys, MAX_REQUEST_SIZE, PAIR_RESPONSE_SIZE, Request, check};
 use crate::tx::TxContext;
 
@@ -92,12 +92,17 @@ fn answer(
         }
     }
 
-    ui_show_progress(0);
-    let keys = Keys::derive(&mut state.public_key, ui_show_progress)?;
+    ui_show_checking();
+    // A device closes an app that handles no events for too long. No command comes out of this
+    // one: until the reply, the SDK turns every other command away.
+    let mut stay_responsive = || {
+        let _ = comm.next_event();
+    };
+    let keys = Keys::derive(&mut state.public_key, &mut stay_responsive)?;
     match parsed {
         Request::Pair => Ok(Some(keys.pair_response())),
         Request::KeySwitch { transaction, notes } => {
-            let review = check(&keys, transaction, notes)?;
+            let review = check(&keys, transaction, notes, &mut stay_responsive)?;
             // The review needs the request's memory.
             drop(keys);
             drop(request);

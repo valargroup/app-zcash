@@ -170,11 +170,11 @@ pub struct Keys {
 impl Keys {
     /// Derives the keys of account 0. The Bonsai public key takes a while to work out, so a caller
     /// that has it from before passes it in `public_key`. Otherwise it is left there, and
-    /// `progress` is called as it is built.
+    /// `stay_responsive` is called as it is built.
     #[inline(never)]
     pub fn derive(
         public_key: &mut Option<[u8; BONSAI_PUBLIC_KEY_SIZE]>,
-        progress: impl FnMut(u32),
+        stay_responsive: &mut dyn FnMut(),
     ) -> Result<Self, AppSW> {
         const HARDENED: u32 = !UNHARDENED_MASK;
         let path = [
@@ -191,7 +191,7 @@ impl Keys {
 
         let public_key = match public_key {
             Some(public_key) => *public_key,
-            None => *public_key.insert(derive_public_key(key, progress)?),
+            None => *public_key.insert(derive_public_key(key, stay_responsive)?),
         };
         Ok(Self {
             viewing_key,
@@ -257,11 +257,16 @@ fn secret<const N: usize>(sk: &[u8; 32], domain: u8) -> Result<Zeroizing<[u8; N]
 #[inline(never)]
 fn derive_public_key(
     sk: &[u8; 32],
-    progress: impl FnMut(u32),
+    stay_responsive: &mut dyn FnMut(),
 ) -> Result<[u8; BONSAI_PUBLIC_KEY_SIZE], AppSW> {
     let bonsai_secret = secret(sk, BONSAI_SECRET_DOMAIN)?;
     let seed = secret(sk, BONSAI_SEED_DOMAIN)?;
-    bonsai_public_key(&bonsai_secret, &seed, progress).map_err(map_ledger_crypto_error)
+    bonsai_public_key(&bonsai_secret, &seed, |leaf| {
+        if leaf.is_multiple_of(16) {
+            stay_responsive();
+        }
+    })
+    .map_err(map_ledger_crypto_error)
 }
 
 /// Who an output pays.
@@ -303,9 +308,14 @@ struct EffectHashers {
 ///
 /// Refuses anything but the one encoding of a transaction that registers this device's key and
 /// whose JoinSplits are the ones `notes` make, spend only the account's notes, each once, and
-/// release exactly the fee.
+/// release exactly the fee. Calls `stay_responsive` before each note.
 #[inline(never)]
-pub fn check(keys: &Keys, transaction: &[u8], notes: &[u8]) -> Result<Review, AppSW> {
+pub fn check(
+    keys: &Keys,
+    transaction: &[u8],
+    notes: &[u8],
+    stay_responsive: &mut dyn FnMut(),
+) -> Result<Review, AppSW> {
     let mut transaction = Reader(transaction);
     let mut notes = Reader(notes);
 
@@ -360,6 +370,7 @@ pub fn check(keys: &Keys, transaction: &[u8], notes: &[u8]) -> Result<Review, Ap
             &mut hashers,
             &mut nullifiers,
             &mut review,
+            stay_responsive,
         )?;
     }
     notes.finish()?;
@@ -422,6 +433,10 @@ fn parse_deltas(transaction: &mut Reader<'_>) -> Result<(u64, [u8; 32]), AppSW> 
 /// Checks the next JoinSplit of `effecting` against the next of `notes`, and adds what it hashes to
 /// and what the user sees. Returns the value it releases.
 #[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is what one JoinSplit reads or adds to"
+)]
 fn check_joinsplit<'a>(
     keys: &Keys,
     ivks: &[Zeroizing<[u8; 32]>; 2],
@@ -430,6 +445,7 @@ fn check_joinsplit<'a>(
     hashers: &mut EffectHashers,
     nullifiers: &mut ArrayVec<&'a [u8; 32], MAX_NOTES>,
     review: &mut Review,
+    stay_responsive: &mut dyn FnMut(),
 ) -> Result<i128, AppSW> {
     let size = notes.byte()?;
     if size != 2 && size != 5 {
@@ -440,6 +456,7 @@ fn check_joinsplit<'a>(
     let mut balance = 0i128;
 
     for _ in 0..size {
+        stay_responsive();
         let nullifier = effecting.array()?;
         let value = check_input(keys, ivks, nullifier, notes)?;
         if nullifiers.contains(&nullifier) {
@@ -459,6 +476,7 @@ fn check_joinsplit<'a>(
     update(&mut hashers.rest, value_balance)?;
 
     for i in 0..usize::from(size) {
+        stay_responsive();
         let output = OrchardOutput {
             cmx: effecting.array()?,
             ephemeral_key: effecting.array()?,
