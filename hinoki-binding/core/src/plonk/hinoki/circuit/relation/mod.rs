@@ -820,6 +820,41 @@ impl Relation {
     }
 }
 
+/// Ledger: for [`DeviceKey::satisfied`](crate::plonk::hinoki::DeviceKey::satisfied). Halo2 has this
+/// in its tests alone.
+#[cfg(not(target_arch = "wasm32"))]
+impl Relation {
+    /// Whether the values satisfy every equation.
+    pub(crate) fn satisfied(&self, values: &[Fp], instance: &[&[Fp]]) -> bool {
+        let mut equations = self
+            .equations
+            .iter()
+            .map(|equation| {
+                self.coefficient(equation.constant)
+                    + linear_value(self.terms(&equation.linear), values)
+            })
+            .collect::<Vec<_>>();
+        for &(equation, cell) in &self.public {
+            equations[equation] -= self.public_cell(instance, cell);
+        }
+        for product in &self.products {
+            equations[product.equation] += product.factors.forms().fold(
+                self.coefficient(product.factors.coefficient),
+                |value, form| value * linear_value(self.terms(form), values),
+            );
+        }
+        for product in &self.bit_products {
+            equations[product.equation] += values[product.left as usize]
+                * values[product.right as usize]
+                - values[product.output as usize];
+        }
+        for selection in &self.selections {
+            selection.evaluate(&mut equations, values);
+        }
+        equations.iter().all(|&equation| equation == Fp::ZERO)
+    }
+}
+
 #[cfg(feature = "std")]
 impl Compiler {
     fn bind_binary(&mut self, bindings: Vec<(usize, usize, Atom)>) -> Result<(), &'static str> {

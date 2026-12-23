@@ -4,7 +4,7 @@ witness.c.
 
     hinoki-probe cells | app/order.py > app/src/order.h
 
-The prover reads 6,986 cells in an order that follows the circuit's gates, and most of them come
+The prover reads 6,994 cells in an order that follows the circuit's gates, and most of them come
 in runs: the bits of a word, the nibbles of a key, the coordinates of a point. This maps every cell
 to the value it holds, from the statement's layout, and folds the runs. It stops on a cell it does
 not know, so a changed statement cannot go through unnoticed.
@@ -21,8 +21,9 @@ BITS, WORD, NIBBLES, LOW, CURVE, BYTES, TOP, CARRY = range(8)
 # The first row of each reduction, and of the words of its hash.
 REDUCTION_ROWS = (0, 230, 460)
 HASH_ROWS = (80, 147, 229)
-# The first rows of the nibbles of the spending key, the trapdoor and the extra data.
-BYTE_ROWS = (16, 311, 771)
+# The first row of the nibbles of the spending key, the trapdoor and the Bonsai public key, and how
+# many nibbles each has.
+BYTE_ROWS = {16: 64, 311: 64, 771: 72}
 # The first row of the nibbles of the committed words: ak, nk and rivk.
 COMMITTED_ROW = 375
 # A committed word takes this many rows: 16 nibbles, and the word above every third.
@@ -135,8 +136,8 @@ def program(order):
             at += count
             add(CURVE, count)
         elif column == 13 and row in BYTE_ROWS:
-            take([(13, row + nibble) for nibble in range(64)])
-            add(BYTES, BYTE_ROWS.index(row))
+            take([(13, row + nibble) for nibble in range(BYTE_ROWS[row])])
+            add(BYTES, list(BYTE_ROWS).index(row))
         elif cell in steps:
             take([cell])
             add(*steps[cell])

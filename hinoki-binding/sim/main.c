@@ -370,7 +370,7 @@ static struct {
 // (app/src/witness.c) and the host never sees.
 #define WITNESS_FILE 4
 #define PUBLIC_BYTES (10 * 32)
-#define BIT_BYTES 2080
+#define BIT_BYTES 2112
 
 static uint64_t file_bytes, file_bytes_of[5], file_reads_of[5];
 static pg_stats_t last_stats;

@@ -376,6 +376,20 @@ impl DeviceKey {
             .collect()
     }
 
+    /// Whether a [`DeviceKey::prove_with_tape`] with these values would prove a true statement.
+    ///
+    /// Ledger: for checking the tape the app writes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn satisfied(&self, instance: &[&[Fp]], inputs: &[bool], tape: &[Fp]) -> bool {
+        let relation = &self.key.relation;
+        let next = core::cell::Cell::new(0);
+        let advice = |_| tape[next.replace(next.get() + 1)];
+        tape.len() == relation.advice_cells().count()
+            && relation
+                .witness_from_advice(instance, inputs, advice)
+                .is_ok_and(|(_, values, _)| relation.satisfied(&values, instance))
+    }
+
     /// Splits the key into the bytes [`DeviceKey::to_bytes`] writes, with the
     /// binary schedule's zstd frames moved out, and those frames in the form
     /// a device build reads them back in from: the frame count, each frame's

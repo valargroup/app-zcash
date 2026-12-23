@@ -13,7 +13,7 @@ use pasta_curves::{
 #[repr(C)]
 struct Input {
     key: [u8; 32],
-    extra: [u8; 32],
+    extra: [u8; 36],
     signed_message: [u8; 32],
 }
 
@@ -33,12 +33,12 @@ extern "C" fn put(part: i32, bytes: *const u8, length: u32) {
     PARTS.with_borrow_mut(|parts| parts[part as usize].extend_from_slice(bytes));
 }
 
-/// The witness the app works out, its three parts one after the other.
-pub fn app_witness(key: [u8; 32], extra: [u8; 32], signed_message: [u8; 32]) -> Vec<u8> {
+/// The three parts of the witness the app works out.
+pub fn app_witness(key: [u8; 32], extra: [u8; 36], signed_message: [u8; 32]) -> [Vec<u8>; 3] {
     // SAFETY: the input is laid out as witness.c's, and `put` is valid for the call.
     let failed = unsafe { witness_write(&Input { key, extra, signed_message }, put) };
     assert_eq!(failed, 0, "the calls below do not fail");
-    PARTS.take().concat()
+    PARTS.take()
 }
 
 /// The SDK's hash state, which here only gathers what is hashed.

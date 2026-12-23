@@ -259,8 +259,8 @@ mod hinoki {
 const DOMAIN: &[u8] = b"zcash/ironwood-key-binding/native-pallas/v1";
 const PUBLIC: usize = 10;
 const COMMITMENT_WORDS: usize = 8;
-const BITS: usize = 2080;
-const CELLS: usize = 6986;
+const BITS: usize = 2112;
+const CELLS: usize = 6994;
 
 /// Turns field elements that hold their encodings into the values they encode, in place.
 fn decode(values: &mut [Fp]) {
