@@ -38,14 +38,19 @@ typedef struct {
   const uint64_t* masks;
   const uint8_t (*kinds)[HASH_BITS_WORDS];
   const uint8_t* mix;  // The next mix's kind.
-  hash_bits_put_t put;
+  hash_bits_put_t put;            // Where the bits go, or none.
+  hash_products_put_t products;  // Where the product gates' operands go, or none.
   void* to;
   uint32_t at[2];  // The next address of each run.
+  uint32_t gate;   // The next gate's number.
   uint64_t v[16];
 } hash_bits_t;
 
-// Hands on the bits of `word` that `mask` names, lowest first, as the next of `run`.
-static void put(hash_bits_t* g, uint32_t run, uint64_t word, uint64_t mask) {
+// Hands on the bits of `word` that `mask` names, lowest first, as the next of `run`. `gates`
+// says whether a gate writes each of them, as one does a word the circuit worked out and holds
+// again: an addition's operand or a digest. An input's bits and a sum's have none.
+static void put(hash_bits_t* g, uint32_t run, uint64_t word, uint64_t mask, int gates) {
+  g->gate += gates ? (uint32_t)__builtin_popcountll(mask) : 0;
   // Most masks name a word's low bits, up to the mask's top bit.
   uint64_t bits = word & mask;
   uint32_t count = mask == 0 ? 0 : 64 - (uint32_t)__builtin_clzll(mask);
@@ -59,10 +64,19 @@ static void put(hash_bits_t* g, uint32_t run, uint64_t word, uint64_t mask) {
       }
     }
   }
-  if (count > 0) {
+  if (count > 0 && g->put != NULL) {
     g->put(g->to, g->at[run], bits, count);
     g->at[run] += count;
   }
+}
+
+// Hands on the carries `mask` names of x + y = sum, and the gates that make them. The carry
+// into bit i + 1 is (x ^ c)(y ^ c) ^ c at bit i, where c is the carries into each bit.
+static void carried(hash_bits_t* g, uint64_t x, uint64_t y, uint64_t sum, uint64_t mask) {
+  if (g->products != NULL && mask != 0) {
+    g->products(g->to, g->gate, y ^ sum, x ^ sum, mask);
+  }
+  put(g, REST, (x ^ y ^ sum) >> 1, mask, 1);
 }
 
 static uint64_t rotated(uint64_t word, uint32_t by) {
@@ -78,16 +92,16 @@ static void half(hash_bits_t* g, const uint8_t at[4], uint64_t word, const uint8
   uint64_t* v = g->v;
   uint64_t a = v[at[0]], b = v[at[1]];
   uint64_t two = a + b, sum = two + word;
-  put(g, WORDS, b, g->masks[masks[0]]);
-  put(g, WORDS, a, g->masks[masks[1]]);
-  put(g, WORDS, sum, g->masks[masks[2]]);
+  put(g, WORDS, b, g->masks[masks[0]], 1);
+  put(g, WORDS, a, g->masks[masks[1]], 1);
+  put(g, WORDS, sum, g->masks[masks[2]], 0);
   // The two bits above the sum's 64.
-  put(g, WORDS, (uint64_t)(two < a) + (sum < two), g->masks[masks[2]] & 3);
-  put(g, REST, (a ^ b ^ two) >> 1, g->masks[masks[3]]);
+  put(g, WORDS, (uint64_t)(two < a) + (sum < two), g->masks[masks[2]] & 3, 0);
+  carried(g, a, b, two, g->masks[masks[3]]);
   v[at[0]] = sum;
   v[at[3]] = rotated(v[at[3]] ^ sum, rotations[0]);
   uint64_t c = v[at[2]], d = v[at[3]];
-  put(g, REST, (c ^ d ^ (c + d)) >> 1, g->masks[masks[4]]);
+  carried(g, c, d, c + d, g->masks[masks[4]]);
   v[at[2]] = c + d;
   v[at[1]] = rotated(v[at[1]] ^ v[at[2]], rotations[1]);
 }
@@ -100,7 +114,7 @@ static void hash(hash_bits_t* g, const uint8_t* input, uint32_t length) {
   h[6] ^= PARAMETERS[1];
   h[7] ^= PARAMETERS[2];
   for (uint32_t i = 0; i < length; i++) {
-    put(g, WORDS, input[i], 0xff);
+    put(g, WORDS, input[i], 0xff, 0);
   }
   for (uint32_t done = 0; done < length;) {
     uint64_t block[16] = {0};
@@ -125,21 +139,23 @@ static void hash(hash_bits_t* g, const uint8_t* input, uint32_t length) {
     explicit_bzero(block, sizeof(block));
   }
   for (uint32_t i = 0; i < 8; i++) {
-    put(g, REST, h[i], ~(uint64_t)0);
+    put(g, REST, h[i], ~(uint64_t)0, 1);
   }
   explicit_bzero(h, sizeof(h));
 }
 
 #include "hash_sites.h"
 
-void hash_bits_write(const hash_sites_t* sites, const uint8_t input[HASH_BITS_INPUT],
-                     hash_bits_put_t put, void* to) {
+// Runs the four hashes of `input` for one of the two takers.
+static void run(const hash_sites_t* sites, const uint8_t input[HASH_BITS_INPUT],
+                hash_bits_put_t put, hash_products_put_t products, void* to) {
   // A table in the app's flash holds its parts' addresses as linked, which PIC turns into theirs
   // on the device.
   hash_bits_t g = {.masks = PIC(sites->masks),
                    .kinds = PIC(sites->kinds),
                    .mix = PIC(sites->mixes),
                    .put = put,
+                   .products = products,
                    .to = to};
   memcpy(g.at, sites->start, sizeof(g.at));
   for (uint32_t i = 0; i < sizeof(LENGTHS); i++) {
@@ -147,4 +163,14 @@ void hash_bits_write(const hash_sites_t* sites, const uint8_t input[HASH_BITS_IN
     input += LENGTHS[i];
   }
   explicit_bzero(&g, sizeof(g));
+}
+
+void hash_bits_write(const hash_sites_t* sites, const uint8_t input[HASH_BITS_INPUT],
+                     hash_bits_put_t put, void* to) {
+  run(sites, input, put, NULL, to);
+}
+
+void hash_products_write(const hash_sites_t* sites, const uint8_t input[HASH_BITS_INPUT],
+                         hash_products_put_t put, void* to) {
+  run(sites, input, NULL, put, to);
 }

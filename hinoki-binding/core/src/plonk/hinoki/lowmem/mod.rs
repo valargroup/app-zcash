@@ -529,6 +529,19 @@ impl DeviceKey {
             .collect())
     }
 
+    /// The binary circuit's product gates for `inputs`, in order: each gate's number and its
+    /// two operands.
+    ///
+    /// Ledger: `hinoki-probe` checks the app's `hash_bits.c` against these.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn binary_products(&self, inputs: &[bool]) -> Result<Vec<(usize, [bool; 2])>, &'static str> {
+        let binary = &self.key.relation.binary;
+        let compact = binary.compact.as_ref().ok_or("the key's schedule is not compact")?;
+        let mut operands = Vec::with_capacity(compact.products);
+        binary.evaluate_recording_products(inputs, |pair| operands.push(pair))?;
+        Ok(compact.product_gates().zip(operands).collect())
+    }
+
     /// Splits the key into the bytes [`DeviceKey::to_bytes`] writes, with the
     /// binary schedule's zstd frames moved out, and those frames in the form
     /// a device build reads them back in from: the frame count, each frame's

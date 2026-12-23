@@ -1,13 +1,12 @@
 // Written by hinoki-probe sites. See hash_bits.h.
 static const uint64_t SITE_MASKS[] = {
     0x0000000000000000, 0xffffffffffffffff, 0x7ffffffffffffff0, 0xfffff0ffffffffff,
-    0x7fffffffffffffff, 0x7ffffffffffffffe, 0xfffffeffffffffff, 0x01cf783df80f083d,
-    0x7fffffff00000000,
+    0x7fffffffffffffff, 0x7ffffffffffffffe, 0xfffffeffffffffff,
 };
 static const uint8_t SITE_KINDS[][HASH_BITS_WORDS] = {
     {0, 0, 1, 0, 2, 3, 0, 1, 0, 4},
     {0, 0, 1, 0, 5, 6, 0, 1, 0, 4},
-    {0, 0, 1, 7, 8, 0, 0, 0, 4, 4},
+    {0, 0, 1, 0, 5, 0, 0, 0, 4, 4},
     {0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
     {0, 0, 0, 4, 4, 0, 0, 0, 4, 4},
     {0, 0, 0, 4, 5, 0, 0, 0, 4, 4},

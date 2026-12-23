@@ -558,11 +558,14 @@ fn hash_sites() -> String {
     let (mut slot, mut bit) = (0, 0);
     let mut start = [None; 2];
     let mut next_word = addresses[0];
-    // Which of the app's next `width` bits are the circuit's, as a mask and a count.
+    // Which of the app's next `width` bits are the circuit's, as a mask and a count. The circuit
+    // folds a word of constants away, so none of its bits is one of those, whatever bits of the
+    // circuit's happen to be as constant on the samples.
     let mut take = |width: usize, rest: bool| -> (u128, usize) {
         let (mut mask, before) = (0, slot);
+        let constant = app[bit..bit + width].iter().all(|&values| values == 0 || values == !0);
         for i in 0..width {
-            let found = circuit.get(slot) == Some(&app[bit]);
+            let found = !constant && circuit.get(slot) == Some(&app[bit]);
             if found && (addresses[slot] != next_word) == rest {
                 mask |= 1u128.checked_shl(i as u32).unwrap_or(0);
                 start[usize::from(rest)].get_or_insert(addresses[slot]);
@@ -621,6 +624,31 @@ fn hash_sites() -> String {
     out
 }
 
+/// Whether the product gates hash_bits.c works out for `count` hash inputs are the circuit's:
+/// each gate's number and its two operands, in the gates' order.
+fn check_products(count: u32) -> bool {
+    let key = core_key();
+    let good = (SAMPLES..SAMPLES + count)
+        .filter(|&i| {
+            let input = hash_input(i);
+            let bits: Vec<bool> =
+                input.iter().flat_map(|byte| (0..8).map(move |bit| byte >> bit & 1 != 0)).collect();
+            let expected = key.binary_products(&bits).expect("the circuit's products");
+            let made: Vec<(usize, [bool; 2])> = sdk::app_hash_products(&input)
+                .into_iter()
+                .flat_map(|(gate, left, right, mask)| {
+                    (0..64).filter(move |i| mask >> i & 1 != 0).enumerate().map(move |(n, i)| {
+                        (gate as usize + n, [left >> i & 1 != 0, right >> i & 1 != 0])
+                    })
+                })
+                .collect();
+            made == expected
+        })
+        .count();
+    println!("hash_bits.c: {good} of {count} with the circuit's product gates");
+    good == count as usize
+}
+
 /// The transcript domain that a device key's bytes name, after their format version.
 fn domain(key: &[u8]) -> &'static [u8] {
     let (domain, _): (&[u8], _) = postcard::take_from_bytes(&key[1..]).expect("a device key");
@@ -671,7 +699,9 @@ fn main() -> ExitCode {
         }
         Some("witness") => {
             let count = args[2].parse().expect("a count");
-            ExitCode::from(u8::from(!(check_witnesses(count) & check_hash_bits(count))))
+            ExitCode::from(u8::from(
+                !(check_witnesses(count) & check_hash_bits(count) & check_products(count.min(64))),
+            ))
         }
         Some("steps") => {
             print!("{}", cell_steps());

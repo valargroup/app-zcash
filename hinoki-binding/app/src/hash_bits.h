@@ -45,4 +45,15 @@ typedef void (*hash_bits_put_t)(void* to, uint32_t address, uint64_t bits, uint3
 void hash_bits_write(const hash_sites_t* sites, const uint8_t input[HASH_BITS_INPUT],
                      hash_bits_put_t put, void* to);
 
+// Takes the product gates of one addition, the lowest bit first: for each bit of `mask`, a
+// gate multiplies that bit of `left` by that bit of `right`. `gate` is the first one's number
+// among all the circuit's gates, and the rest follow it.
+typedef void (*hash_products_put_t)(void* to, uint32_t gate, uint64_t left, uint64_t right,
+                                    uint64_t mask);
+
+// Hands the operands of every product gate of the hashes' circuit to `put`, in the gates'
+// order. A gate makes one carry of an addition the circuit checks bit by bit.
+void hash_products_write(const hash_sites_t* sites, const uint8_t input[HASH_BITS_INPUT],
+                         hash_products_put_t put, void* to);
+
 #endif

@@ -89,6 +89,38 @@ pub fn app_hash_bits(sites: &HashSites, input: &[u8; 260]) -> Vec<(usize, bool)>
 }
 
 extern "C" {
+    fn hash_products_write(
+        sites: *const HashSites,
+        input: *const u8,
+        put: extern "C" fn(*mut c_void, u32, u64, u64, u64),
+        to: *mut c_void,
+    );
+}
+
+/// Takes the product gates of one addition.
+extern "C" fn put_products(to: *mut c_void, gate: u32, left: u64, right: u64, mask: u64) {
+    // SAFETY: `app_hash_products` passes its own list.
+    let to = unsafe { &mut *to.cast::<Vec<(u32, u64, u64, u64)>>() };
+    to.push((gate, left, right, mask));
+}
+
+/// The product gates the app works out for the four hash inputs, an addition at a time: its
+/// first gate's number, the words of its gates' two operands, and the bits that have a gate.
+pub fn app_hash_products(input: &[u8; 260]) -> Vec<(u32, u64, u64, u64)> {
+    let mut additions = Vec::new();
+    // SAFETY: the sites are the app's own, and `put_products` gets the list it expects.
+    unsafe {
+        hash_products_write(
+            &raw const HASH_SITES,
+            input.as_ptr(),
+            put_products,
+            (&raw mut additions).cast(),
+        )
+    };
+    additions
+}
+
+extern "C" {
     fn cell_bits_start(
         state: *mut c_void,
         public_values: *const [u8; 32],
