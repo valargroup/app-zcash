@@ -570,7 +570,7 @@ What the feature leaves stored: the auxiliary trees, the BitZ factors, and the w
 
 ### The hashes' bits without the schedule
 
-`app/src/hash_bits.c` works out the 163,325 witness bits of the statement's four BLAKE2b hashes from the hashes' inputs, without the schedule. The app does not call it yet. It is a part for a prover that keeps nothing on its host. Such a prover makes the witness again for each pass, and can neither read 422 KB of schedule each time nor hold the 350,356 wire values an evaluation of it takes.
+`app/src/hash_bits.c` works out the 163,325 witness bits of the statement's four BLAKE2b hashes from the hashes' inputs, without the schedule. The default app does not call it. It is a part for a prover that keeps nothing on its host. Such a prover makes the witness again for each pass, and can neither read 422 KB of schedule each time nor hold the 350,356 wire values an evaluation of it takes.
 
 - It runs BLAKE2b itself. For each half of a mix the circuit commits bits of up to five words: the first addition's two operands and its sum with the two bits above, or that addition's 63 carries where the message word is a constant 0, and the second addition's 63 carries. A hash's input bits come before its mixes and its digest after.
 - The circuit commits a bit only where it is neither a constant nor committed already. `app/src/hash_sites.h` says which bits those are: 9 masks, 15 kinds of mix, and the kind of each of the 480 mixes, 710 bytes in all.
@@ -588,7 +588,7 @@ The table is a constant that holds the addresses of its three parts. An app's co
 
 ### The cells' bits without the key's program
 
-`app/src/cell_bits.c` writes the witness bits of the cells `witness.c` makes, and of the values worked out from them, each at its address. With `hash_bits.c` that is the whole packed witness. The app does not call it yet. Like `hash_bits.c` it is a part for a prover that keeps nothing on its host.
+`app/src/cell_bits.c` writes the witness bits of the cells `witness.c` makes, and of the values worked out from them, each at its address. With `hash_bits.c` that is the whole packed witness. The default app does not call it. Like `hash_bits.c` it is a part for a prover that keeps nothing on its host.
 
 The prover packs these by running the witness program in its key, 8,844 steps with a value in memory for each. For this statement 6,986 steps read a cell, 8 read a public value, 328 work a value out from earlier ones, and 1,522 look again at bits already written. `app/src/cell_steps.h` is the same program in 3,180 bytes:
 
@@ -634,7 +634,7 @@ Of the 734 ms, 361 are the 64 divisions and 160 the one multiplication for ak. E
 
 ### The commitment's rows from the message's words
 
-`app/src/commit_rows.c` makes rows of the code the prover commits its message under, 32 neighbouring rows from one pass over the message's words. The app does not call it yet. It is the arithmetic of a commit stage that keeps nothing on its host.
+`app/src/commit_rows.c` makes rows of the code the prover commits its message under, 32 neighbouring rows from one pass over the message's words. The default app does not call it. It is the arithmetic of a commit stage that keeps nothing on its host.
 
 The prover encodes the whole message at once: 8,192 words of 16 bytes into 8,192 rows of 16 words, 2 MB, which a device pages out. A row is a weighted sum of the message's 512 blocks of 16 words. For 32 neighbouring rows the weight of block `r` is the weight of block `r mod 32` times a multiplier that depends only on `r / 32`, because the basis's upper factors are the same across those rows. So a pass holds 32 rows of sums, 8 KB:
 
@@ -662,7 +662,7 @@ None of the three has run on a device.
 
 ### The commit stage from a key and six seeds
 
-`app/src/commit_stage.c` is the commit stage of a prover that keeps nothing on its host. From the spending key and six 32-byte seeds it gives the commitment's root and the two binding values, the same bytes the prover gives from those seeds. The app does not call it yet.
+`app/src/commit_stage.c` is the commit stage of a prover that keeps nothing on its host. From the spending key and six 32-byte seeds it gives the commitment's root and the two binding values, the same bytes the prover gives from those seeds. The default app does not call it.
 
 The prover builds the message once and holds it, 128 KB. It draws the six seeds on the way: for the bridge's pads, for the Pallas pads among them, for the masks, for the mixer, for the 2,048 pads and for the salts. Here each pass makes the message again and hands its words on one at a time:
 
@@ -703,7 +703,7 @@ A pass's 1.50 seconds, timed part by part on the Flex:
 
 ### The two sumchecks from a key and the seeds
 
-`app/src/gate_stage.c` and `app/src/bit_stage.c` are the two sumchecks that follow the commitment, for a prover that keeps nothing on its host. The first is the masked sumcheck over the gate equations in Pallas's field. The second carries its claim to the 64-bit field and runs 20 rounds over the witness's bits. From the spending key, the commit stage's seeds, its root and its binding values they write the proof's first nonce and the next 2,036 bytes of the proof, the same bytes the prover writes. The app does not call them yet.
+`app/src/gate_stage.c` and `app/src/bit_stage.c` are the two sumchecks that follow the commitment, for a prover that keeps nothing on its host. The first is the masked sumcheck over the gate equations in Pallas's field. The second carries its claim to the 64-bit field and runs 20 rounds over the witness's bits. From the spending key, the commit stage's seeds, its root and its binding values they write the proof's first nonce and the next 2,036 bytes of the proof, the same bytes the prover writes. The default app does not call them.
 
 The prover holds the witness, a weight for each of its 8,844 slots (280 KB), the 2,008 products' sums, and from the bit rounds' seventh on two tables of 12,288 values. Here each pass makes the witness again and keeps a small part:
 
@@ -734,7 +734,7 @@ Neither stage has run on a device or in the emulator.
 
 ### BitZ from a key and the seeds
 
-`app/src/bitz_stage.c` is the opening's first reduction, BitZ, for the same prover. It writes the opening's first stream, 10,554 bytes, the same bytes the prover writes. The app does not call it yet.
+`app/src/bitz_stage.c` is the opening's first reduction, BitZ, for the same prover. It writes the opening's first stream, 10,554 bytes, the same bytes the prover writes. The default app does not call it.
 
 BitZ proves two things about the witness's first 16 columns. The first is that the 32 row folds it announces are right (a fold is a column's bits summed under a row weight, one for each of the bit sumcheck's two coordinates). The second is that five integer equations hold between those folds, the bit stage's sums and the pads. Each is a claim about a product of 16,384 leaves: 32 lanes of witness bits, each bit choosing between one and its row's power of the generator, the folds' 32 trees and the five checks' trees. A sumcheck for each of 15 layers takes the 69 products down to the leaves.
 
@@ -762,7 +762,7 @@ Built for the Flex's processor on its own (measured, not run):
 
 The deepest frame is 1,664 bytes. The stage reads both earlier claims, so with them it is about 22.1 KB against about 23 KB. A window of every eighth row would be 4.1 KB less for 204 more witnesses, about 2.4 minutes on a Flex (estimated from a measured witness).
 
-Its time on a Flex is not measured. It has not run on a device or in the emulator.
+Its time on a Flex is not measured. It has run in the emulator inside the staged app, and not on a device.
 
 The opening's second stream starts by taking all of the first as one message. The stage keeps that stream's transcript beside its own and feeds it each byte it writes (`exchange_follow`), so the host never hands the first stream back.
 
@@ -770,7 +770,7 @@ The stage does not keep what the later stages need of its challenges, the weight
 
 ### The hashes' circuit from a key and the seeds
 
-`app/src/binary_stage.c` starts the opening's second stream. It writes the stream's first 792 bytes, the same bytes the prover writes. The app does not call it yet.
+`app/src/binary_stage.c` starts the opening's second stream. It writes the stream's first 792 bytes, the same bytes the prover writes. The default app does not call it.
 
 The hashes' circuit has 132,733 gates, and 92,947 of them multiply. The stage proves that every product gate's output is its two operands' product, with one masked sumcheck over the gates: a point of 18 coordinates weighs the gates, and 17 rounds reduce the sum to one product of two values. What is left is a sum over the circuit's bits under public weights, which the ring switch proves with the rest.
 
