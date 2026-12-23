@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "cx.h"
+#include "gen/digests.h"
 #include "gf.h"
 #include "io.h"
 #include "os.h"
@@ -21,6 +22,8 @@
 // A reason past the page cache's own: the host answered out of turn.
 #define FATAL_HOST 5
 #define FATAL_CRYPTO 6
+// A public file the host served is not the one the app was built for.
+#define FATAL_FILE 7
 
 static w2c_prover instance;
 // The run's key for sealing pages (see seal.h).
@@ -262,8 +265,14 @@ void wasm_rt_free_funcref_table(wasm_rt_funcref_table_t* table) {
 // ---------------------------------------------------------------------------------------------
 // The prover's imports.
 
+// The public files, whose sizes and digests are in the app.
+enum { FILE_KEY = 0, FILE_STEPS = 1 };
+
 u32 w2c_env_host_size(struct w2c_env* env, u32 file) {
   (void)env;
+  if (file <= FILE_STEPS) {
+    return file == FILE_KEY ? KEY_SIZE : STEPS_SIZE;
+  }
   request[0] = REQUEST_SIZE;
   request[1] = (uint8_t)file;
   if (ask(2) != 4) {
@@ -274,8 +283,28 @@ u32 w2c_env_host_size(struct w2c_env* env, u32 file) {
   return size;
 }
 
+// The digest of the bytes a module reads from a public file, which it reads only in the pieces
+// that have one, or null for a file that isn't one of those.
+static const uint8_t* digest_of(u32 file, u32 offset, u32 len) {
+  if (file > FILE_STEPS) {
+    return NULL;
+  }
+  u32 piece = file == FILE_KEY ? KEY_SIZE : STEPS_PIECE;
+  u32 size = file == FILE_KEY ? KEY_SIZE : STEPS_SIZE;
+  if (offset >= size || offset % piece != 0 || len != MIN(piece, size - offset)) {
+    pg_fatal(FATAL_FILE);
+  }
+  return DIGESTS[file == FILE_KEY ? 0 : 1 + offset / piece];
+}
+
 void w2c_env_host_read(struct w2c_env* env, u32 file, u32 offset, u32 ptr, u32 len) {
   (void)env;
+  // The module has none of these bytes until this returns, by when their digest is checked.
+  const uint8_t* digest = digest_of(file, offset, len);
+  cx_blake2b_t hash;
+  if (digest && cx_blake2b_init_no_throw(&hash, 8 * sizeof(DIGESTS[0])) != CX_OK) {
+    pg_fatal(FATAL_CRYPTO);
+  }
   while (len > 0) {
     u32 part = len < sizeof(held) ? len : sizeof(held);
     request[0] = REQUEST_READ;
@@ -288,10 +317,19 @@ void w2c_env_host_read(struct w2c_env* env, u32 file, u32 offset, u32 ptr, u32 l
     }
     // Writing to the prover's memory can swap a page, which reuses the command buffer.
     memcpy(held, answer, part);
+    if (digest && cx_blake2b_update(&hash, held, part) != CX_OK) {
+      pg_fatal(FATAL_CRYPTO);
+    }
     pg_write_slow(ptr, held, part);
     offset += part;
     ptr += part;
     len -= part;
+  }
+  if (digest) {
+    cx_blake2b_final(&hash, held);
+    if (memcmp(held, digest, sizeof(DIGESTS[0])) != 0) {
+      pg_fatal(FATAL_FILE);
+    }
   }
 }
 

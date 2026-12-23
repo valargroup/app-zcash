@@ -23,6 +23,8 @@ image=ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest
 level=${CORE_OPT:-z}
 gen=app/src/gen
 mkdir -p "$gen" app/src/rt build/dev
+sim/data.sh
+app/digests.py data > "$gen/digests.h"
 cp "$(rt/prover_wasm.sh "$level" "$level")" build/dev/prover.wasm
 wasm2c build/dev/prover.wasm -o build/dev/prover.c --module-name=prover
 python3 rt/w2c_patch.py build/dev/prover.c "$gen/prover-paged.inc"

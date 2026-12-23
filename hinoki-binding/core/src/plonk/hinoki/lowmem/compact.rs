@@ -157,8 +157,9 @@ impl core::fmt::Debug for CompactBinary {
 // far. No step carries its counters: gates, products and derived wires are numbered in order,
 // and a gate writes the slot after the last one written.
 
-/// Bytes of a step stream held at a time, one read from the host.
-const STREAM_BUFFER: usize = 240;
+/// Bytes of a step stream held at a time, one read from the host. The app checks each such piece
+/// against a digest of its own (`STEPS_PIECE` in app/digests.py).
+const STREAM_BUFFER: usize = 4080;
 /// The low bits of a repeat record.
 const REPEAT: u64 = 7;
 
