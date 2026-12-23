@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "cx.h"
+
 // The inverse of a public value: its power 2^128 - 2.
 static gf_t inverse(gf_t value) {
   gf_t result = {.lo = 1};
@@ -76,15 +78,22 @@ void commit_rows_start(commit_rows_t* g, const commit_basis_t* basis, uint32_t f
   g->basis = basis;
   g->first = first;
   commit_code_start(g->multipliers, basis, first, COMMIT_ROWS_LOG, COMMIT_BLOCKS_LOG);
+  cx_trng_get_random_data((uint8_t*)&g->mask, sizeof(g->mask));
+  for (uint32_t i = 0; i < sizeof(g->masked) / sizeof(gf_t); i++) {
+    g->masked[i] = gf_mul(g->mask, g->multipliers[i]);
+  }
 }
 
 void commit_rows_add(void* rows, uint32_t at, gf_t word) {
   commit_rows_t* g = rows;
-  uint32_t block = at / COMMIT_LANES;
-  gf_t product = gf_mul(word, g->multipliers[block >> COMMIT_ROWS_LOG]);
+  uint32_t block = at / COMMIT_LANES, run = block >> COMMIT_ROWS_LOG;
+  word.lo ^= g->mask.lo;
+  word.hi ^= g->mask.hi;
+  gf_t product = gf_mul(word, g->multipliers[run]);
   gf_t* sum = &g->rows[block % COMMIT_ROWS][at % COMMIT_LANES];
-  sum->lo ^= product.lo;
-  sum->hi ^= product.hi;
+  // The sum hides the product before the mask's own comes off: it starts from pads.
+  sum->lo = (sum->lo ^ product.lo) ^ g->masked[run].lo;
+  sum->hi = (sum->hi ^ product.hi) ^ g->masked[run].hi;
 }
 
 const gf_t* commit_rows_end(commit_rows_t* g) {

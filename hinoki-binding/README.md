@@ -822,6 +822,7 @@ The prover encodes the whole message at once: 8,192 words of 16 bytes into 8,192
 
 - `commit_rows_start` works out the 16 multipliers for the rows' positions.
 - `commit_rows_add` multiplies a word by its block's multiplier and adds it to its row and lane. The sum is linear, so the words can come in any order, and a word can come in parts.
+- A random word of the pass is added to each word before that, and its own product taken off after. Without it a run multiplies each word of the witness, the spending key's own bits among them, by 512 public numbers as it is. That is the textbook setting for reading a secret from a device's power. In a model of it (the weight of one product's bits, plus noise) one run gave up to 8 of 8 key bytes without the random word, and with it no more than guessing does. The model is not a measurement of a Flex. One random word covers a whole pass, so this does not stop an attack that joins two points of a pass, and it does nothing for the witness's own making.
 - `commit_rows_end` runs the encoder's last five stages on the 32 rows.
 
 256 passes make every row. The next section makes the message's words for them.
@@ -836,7 +837,7 @@ Built for the Flex's processor on their own:
 
 | | Flash | State | Stack |
 |---|---|---|---|
-| `commit_rows.c` | 876 bytes, on the field product in `rt/gf.c` that the app already has | 8,456 bytes, and 288 of basis | About 400 bytes |
+| `commit_rows.c` | 1,002 bytes, on the field product in `rt/gf.c` that the app already has | 8,728 bytes, and 288 of basis | About 400 bytes |
 | `commit_root.c` | 327 bytes | 560 bytes | About 860 bytes with the hash under it |
 | `blake3_chunk.c` | 820 bytes | None | In the line above |
 
@@ -1157,7 +1158,7 @@ A second review with the same two models went on 20 December, while the timed ru
 ## Limits
 
 - **The handover between the two apps is not reliable.** A Flex has finished a proof with them, but it asks for the PIN again as one app hands over to the other, and the USB link can go quiet after that until the host resets it (see The two apps on a Flex). That was before the proof app checked its caller and the call took its present form. A missing proof app has been tried only in the emulator (see Calls that are refused). No other device has run the two, nor has the emulator run any but the Flex's.
-- **The build with `STAGES=1` has run with the Zcash app on one Flex, once** (see The stages as an app). It has 736 bytes of stack to spare there, with the Zcash app's share on it. That was the build before the BitZ leaves' arithmetic lost its branches and before the proof app checked its caller. No Flex has run either change.
+- **The build with `STAGES=1` has run with the Zcash app on one Flex, once** (see The stages as an app). It has 736 bytes of stack to spare there, with the Zcash app's share on it. That was the build before the BitZ leaves' arithmetic lost its branches, before the proof app checked its caller and before the commitment's rows were masked. No Flex has run any of these. The masked rows are 0.3% more instructions in the passes that make them and no more RAM.
 - **Nothing shows the caller that the proof app is this one.** It calls whatever app has the name "Hinoki binding", which gets the Zcash app's RAM and maybe its path permission. The SDK has no way to name an app's hash or its signer, so this rests on Ledger's review of what it signs, and on the user for an app that Ledger didn't sign.
 - **The paged build doesn't work out the Bonsai public key.** It checks the call's tag, and has 1,957 bytes of flash left.
 - **The proof app has 260 bytes of stack to spare** on the Flex, with the Zcash app's share on it (measured in the emulator). The call's present form takes 96 of what was spare.

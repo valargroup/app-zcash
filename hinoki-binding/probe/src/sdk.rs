@@ -6,6 +6,7 @@ use std::{
     cell::RefCell,
     ffi::{c_char, c_void, CStr},
     slice,
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use ff::{Field, PrimeField};
@@ -268,6 +269,15 @@ pub fn app_bonsai_public_key(key: [u8; 32]) -> [u8; 36] {
     out
 }
 
+/// The only personalization witness.c hashes under.
+const PERSONAL: &[u8] = b"Zcash_ExpandSeed";
+
+/// The hash witness.c takes of `input`.
+fn prf_hash(input: &[u8]) -> [u8; 64] {
+    let hash = blake2b_simd::Params::new().hash_length(64).personal(PERSONAL).hash(input);
+    *hash.as_array()
+}
+
 /// Reads a field element from big-endian bytes, as the SDK has them.
 unsafe fn read<F: PrimeField<Repr = [u8; 32]>>(bytes: *const u8) -> F {
     let mut repr = *bytes.cast::<[u8; 32]>();
@@ -296,6 +306,14 @@ unsafe extern "C" fn cx_ecfp_scalar_mult_no_throw(
     write(point.add(1), *product.x());
     write(point.add(33), *product.y());
     0
+}
+
+/// Bytes that differ from call to call. What the stages make of them cancels out.
+#[no_mangle]
+unsafe extern "C" fn cx_trng_get_random_data(buffer: *mut u8, len: usize) {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let bytes = prf_hash(&CALLS.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    slice::from_raw_parts_mut(buffer, len).copy_from_slice(&bytes[..len]);
 }
 
 /// rt/gf.h's `gf_t`.
@@ -384,8 +402,9 @@ const COMMIT_LANES: usize = 16;
 pub fn app_code_rows(message: &[[u8; 16]], order: &[usize], positions: usize) -> Vec<[u8; 16]> {
     // More room than commit_rows.h's `commit_basis_t` and `commit_rows_t`, aligned as they are.
     let mut basis = [0u64; 64];
-    // The rows, the multipliers (512 blocks over the rows a pass) and two words before them.
-    let mut state = [0u64; 2 * COMMIT_ROWS * COMMIT_LANES + 2 * (512 / COMMIT_ROWS) + 8];
+    // The rows, the multipliers (512 blocks over the rows a pass) and as many of the mask's
+    // products, and a few words before them.
+    let mut state = [0u64; 2 * COMMIT_ROWS * COMMIT_LANES + 4 * (512 / COMMIT_ROWS) + 8];
     let mut rows = Vec::with_capacity(positions * COMMIT_LANES);
     // SAFETY: the buffers have room, and `commit_rows_end` returns COMMIT_ROWS rows of
     // COMMIT_LANES words that live until the next start.

@@ -34,6 +34,10 @@ typedef struct {
   const commit_basis_t* basis;
   uint32_t first;  // The first row's position.
   gf_t multipliers[1u << (COMMIT_BLOCKS_LOG - COMMIT_ROWS_LOG)];
+  // What these rows' words are multiplied under, see commit_rows_add: a random word, and its
+  // product with each multiplier.
+  gf_t mask;
+  gf_t masked[1u << (COMMIT_BLOCKS_LOG - COMMIT_ROWS_LOG)];
   gf_t rows[COMMIT_ROWS][COMMIT_LANES];
 } commit_rows_t;
 
@@ -55,6 +59,10 @@ void commit_rows_start(commit_rows_t* g, const commit_basis_t* basis, uint32_t f
 
 // Adds the message's word `at` to the rows, a `commit_rows_t`. Words may come in any order and
 // in parts: parts of a word add up. The time does not depend on the word.
+//
+// The multipliers are public and new for every 32 rows, and the spending key's bits are in the
+// words. So that no multiplication takes a word as it is, each takes the word plus the rows'
+// random one, whose own product then comes off.
 void commit_rows_add(void* rows, uint32_t at, gf_t word);
 
 // Finishes the rows once every word is added and returns them, COMMIT_LANES words a row.
