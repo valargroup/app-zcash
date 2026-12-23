@@ -987,7 +987,7 @@ The stages' states take turns in one block of memory, 24,520 bytes on the Flex's
 - **The host** (`host/stages.py`) passes the wallet's request to the Zcash app as `host/serve.py` does. For the proof it serves the schedule and works out the hash circuit's weights with the helper the paged prover uses. It keeps the records the device hands it, puts the proof together and writes the wallet's response around it. It holds nothing sealed, because nothing secret reaches it.
 - **Each pass tells the host** it has started, so the device listens to its screen and to USB every few seconds at most.
 
-In the emulator (`STAGES=1 host/speculos.sh flex`) a Flex with the Zcash app and this build pairs with the demo wallet, refuses the three altered key switches and makes the real one, with the key of the emulator's seed. The proof was 59,766 bytes and the demo's chain accepted the transaction (measured, one run on 23 December). A proof's size moves by a few hundred bytes with the rows it opens.
+In the emulator (`STAGES=1 host/speculos.sh flex`) a Flex with the Zcash app and this build pairs with the demo wallet, refuses the three altered key switches and makes the real one, with the key of the emulator's seed. The proof was 59,574 bytes and the demo's chain accepted the transaction (measured, one run on 23 December). A proof's size moves by a few hundred bytes with the rows it opens.
 
 | Stage | Passes | Requests |
 | --- | ---: | ---: |
@@ -999,9 +999,9 @@ In the emulator (`STAGES=1 host/speculos.sh flex`) a Flex with the Zcash app and
 | Its weights | 1 | 25,121 |
 | Ring switch | 28 | 43,661 |
 | Trace packing | 1 | 64 |
-| Opening of the commitment | 434 | 2,861 |
+| Opening of the commitment | 436 | 2,864 |
 
-That is 73,244 requests, with 17.1 MB to the device and 0.8 MB from it. The paged prover's Flex build made about 326,000 requests there, with 77 MB to the device and 45 MB from it.
+That is 73,247 requests, with 17.1 MB to the device and 0.8 MB from it. The paged prover's Flex build made about 326,000 requests there, with 77 MB to the device and 45 MB from it.
 
 Two more runs there went as they should, one each. With `REJECT=proof` the user says no at the proof app's question, and the host reports that and gets no proof. With `TAMPER=steps` the host serves a schedule with one byte spoiled, and the app stops in the weights stage, where it reads the schedule and checks its hash.
 
