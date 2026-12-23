@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# Pairs the app with the demo wallet (phone/) and makes a key switch, all in Speculos, Ledger's
-# emulator.
+# Pairs the Zcash app with the demo wallet (phone/) and makes a key switch, which the Zcash app has
+# the proof app prove, all in Speculos, Ledger's emulator.
 #
-#   host/speculos.sh [model] [app ELF] [name for the outputs in build/]
+#   host/speculos.sh [model] [proof app ELF] [name for the outputs in build/]
 #
+# The Zcash app is the one `cargo ledger build <model>` leaves in ../target.
 # The emulated device has Speculos's published test seed. host/approve.py approves on its screen,
 # which a touch model needs to have. With WEBUSB=1 the run goes over the SDK's WebUSB interface and
 # not HID. TAMPER=<key or steps> spoils a byte of that public file, which the app must notice, and
-# REJECT=1 rejects the key switch on the device.
+# REJECT=<pair, review or proof> says no to the pairing, to the key switch in the Zcash app's review,
+# or in the proof app.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 model=${1:-flex}
@@ -39,11 +41,12 @@ fi
 # The container is named and killed on exit, so stopping this script stops the emulator too.
 name=hinoki-speculos-$run-$$
 trap 'docker kill "$name" > /dev/null 2>&1 || true' EXIT
-docker run -d --rm --name "$name" -v "$PWD":/work -w /work "$image" sh -c "
+docker run -d --rm --name "$name" -v "$(dirname "$PWD")":/work -w "/work/$(basename "$PWD")" "$image" sh -c "
     cc -O2 -I rt -I build -DWEIGHTS_MAIN host/weights.c rt/gf.c -o build/weights-linux
     exec $emulator --model $model --display headless --apdu-port 9999 --api-port 5000 \
-        --seed '$phrase' --log-level apdu:WARNING $elf > $out/speculos.out 2>&1" > /dev/null
+        --seed '$phrase' --log-level apdu:WARNING \
+        -l 'Hinoki binding:$elf' ../target/$model/release/zcash > $out/speculos.out 2>&1" > /dev/null
 sleep 5
-docker exec -d "$name" sh -c "python3 host/approve.py $out ${REJECT:+--reject} > $out/screens.log 2>&1"
+docker exec -d "$name" sh -c "python3 host/approve.py $out ${REJECT:+--reject=$REJECT} > $out/screens.log 2>&1"
 "$phone" --seed "$seed" "$out" docker exec "$name" python3 -u host/serve.py "$out/data" \
     --weights build/weights-linux 2>&1 | tee "$out/run.log"

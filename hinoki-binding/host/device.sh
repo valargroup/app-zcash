@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
-# Loads the app onto a Ledger on this machine's USB, pairs it with the demo wallet (phone/) and
-# makes a key switch, with the page server here. Someone at the device unlocks it, approves the
-# install, opens the app, and then approves the pairing and the key switch.
+# Loads the proof app and the Zcash app onto a Ledger on this machine's USB, pairs it with the demo
+# wallet (phone/) and makes a key switch, with the page server here. Someone at the device unlocks
+# it, approves both installs, opens the Zcash app, and then approves the pairing, the key switch and
+# the proof.
 #
-#   host/device.sh <directory with app.apdu and app.elf> <name for the outputs in build/>
+#   host/device.sh <proof app> <Zcash app> <name for the outputs in build/>
+#
+# Each app is a directory with its app.apdu and app.elf. The Zcash app's are the zcash.apdu and
+# zcash that `cargo ledger build` leaves in ../target.
 #
 # Needs venv/ with hidapi and ledgerblue, build/gf_powers.h and data/ from sim/build.sh, and the
-# demo wallet from phone/build.sh. The load script removes an earlier copy of the app first. Set
-# LOAD=0 to run the copy already installed, WEBUSB=1 to run over the SDK's WebUSB interface and not
+# demo wallet from phone/build.sh. The load script removes an earlier copy of each app first. Set
+# LOAD=0 to run the copies already installed, WEBUSB=1 to run over the SDK's WebUSB interface and not
 # HID (needs libusb1 in venv/), RESUME=1 to carry on with a key switch whose server was stopped
-# while the app stayed open (it saves the response, but the demo wallet is gone by then),
+# while the proof app stayed open (it saves the response, but the demo wallet is gone by then),
 # STOP_AFTER to a number of seconds to time that much and stop, and PROBE=1 to time the device's
-# own costs first (host/probe.py, for a build with PROBE set).
+# own costs first (host/probe.py, for a proof app built with PROBE set).
 set -uo pipefail
 cd "$(dirname "$0")/.."
-app=$1 run=$2
+proof=$1 zcash=$2 run=$3
 py=venv/bin/python
 
 wait_for() {
@@ -24,20 +28,21 @@ wait_for() {
 {
     cc -O2 -I rt -I build -DWEIGHTS_MAIN host/weights.c rt/gf.c -o build/weights || exit 1
     if [ "${LOAD:-1}" = 1 ] && [ "${RESUME:-0}" = 0 ]; then
-        echo "[$(date +%H:%M:%S)] waiting for the unlocked dashboard"
-        wait_for BOLOS || exit 1
-        echo "[$(date +%H:%M:%S)] installing $app: approve it on the device"
-        $py -m ledgerblue.runScript --scp --fileName "$app/app.apdu" --elfFile "$app/app.elf" || exit 1
-    fi
-    if [ "${RESUME:-0}" = 0 ]; then
-        echo "[$(date +%H:%M:%S)] open Hinoki binding on the device"
-        wait_for "Hinoki binding" || exit 1
+        for app in "$proof" "$zcash"; do
+            echo "[$(date +%H:%M:%S)] waiting for the unlocked dashboard"
+            wait_for BOLOS || exit 1
+            echo "[$(date +%H:%M:%S)] installing $app: approve it on the device"
+            $py -m ledgerblue.runScript --scp --fileName "$app/app.apdu" --elfFile "$app/app.elf" || exit 1
+        done
     fi
     if [ "${PROBE:-0}" = 1 ]; then
-        echo "[$(date +%H:%M:%S)] timing the device's own costs"
-        $py host/probe.py
-        # A probe that stops the app leaves the dashboard, so wait for the app again.
+        echo "[$(date +%H:%M:%S)] open Hinoki binding on the device to time its own costs"
         wait_for "Hinoki binding" || exit 1
+        $py host/probe.py
+    fi
+    if [ "${RESUME:-0}" = 0 ]; then
+        echo "[$(date +%H:%M:%S)] open Zcash on the device"
+        wait_for Zcash || exit 1
     fi
     echo "[$(date +%H:%M:%S)] running the prover"
     out=build/run-$run

@@ -1,13 +1,13 @@
-//! The wallet's side of a key switch with the Ledger app: Vizor's key switch demo, with its phone
-//! and its chain, which takes the app for a Keystone.
+//! The wallet's side of a key switch with the Ledger apps: Vizor's key switch demo, with its phone
+//! and its chain, which takes the two apps for a Keystone.
 //!
-//!   hinoki-phone [--seed <hex>] <folder> <command to carry a request to the app>...
+//!   hinoki-phone [--seed <hex>] <folder> <command to carry a request to the apps>...
 //!
 //! The demo's phone shows a request as QR codes. This reads the payload back out of them, has the
-//! command (host/serve.py) carry it to the app, and shows the phone the app's response the same way.
-//! It pairs, tries key switches that the app must refuse, and then makes the real one, which the
-//! demo's chain has to accept. With the device's BIP 39 seed it also checks that the app has
-//! the keys that the demo's virtual Keystone derives from it.
+//! command (host/serve.py) carry it to the apps, and shows the phone their response the same way.
+//! It pairs, tries key switches that the Zcash app must refuse, and then makes the real one, which
+//! the demo's chain has to accept. With the device's BIP 39 seed it also checks that the Zcash app
+//! has the keys that the demo's virtual Keystone derives from it.
 
 use std::{
     env, fs,

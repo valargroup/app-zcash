@@ -154,6 +154,7 @@ pub const INS_PCZT_ORCHARD_ACTION: u8 = 0x56;
 pub const INS_PCZT_SIGN_ORCHARD: u8 = 0x57;
 pub const INS_PCZT_IRONWOOD_ACTION: u8 = 0x58;
 pub const INS_PCZT_SIGN_IRONWOOD: u8 = 0x59;
+pub const INS_KEY_SWITCH: u8 = 0x5A;
 
 // Measurement-only instruction, outside the range the protocol assigns and absent from a released
 // application. See `crate::heap_probe` for why it must stay that way.

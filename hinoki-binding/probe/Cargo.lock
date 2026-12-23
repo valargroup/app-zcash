@@ -449,7 +449,6 @@ dependencies = [
  "serde",
  "spin",
  "zakura-orchard",
- "zip32",
 ]
 
 [[package]]

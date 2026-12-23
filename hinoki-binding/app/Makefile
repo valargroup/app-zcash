@@ -26,10 +26,13 @@ PATH_APP_LOAD_PARAMS  = "32'/133'"
 VARIANT_PARAM  = COIN
 VARIANT_VALUES = hinoki_binding
 
+# The Zcash app calls this one (src/call.h).
+HAVE_APPLICATION_FLAG_LIBRARY = 1
+
 ENABLE_NBGL_FOR_NANO_DEVICES = 1
 DISABLE_STANDARD_U2F    = 1
 # The screens only format strings and small numbers. Leaving out the long formats saves flash,
-# which the Flex build has under a kilobyte of.
+# which the Flex build has under two kilobytes of.
 DISABLE_STANDARD_SNPRINTF = 1
 DEFINES += HAVE_SPRINTF
 

@@ -25,14 +25,10 @@ gen=app/src/gen
 mkdir -p "$gen" app/src/rt build/dev
 sim/data.sh
 app/digests.py data > "$gen/digests.h"
-# The wallet module is always at z. It runs for a minute or two of a run.
 cp "$(rt/prover_wasm.sh "$level" "$level")" build/dev/prover.wasm
-cp "$(CRATE=wallet rt/prover_wasm.sh z z)" build/dev/wallet.wasm
-for module in prover wallet; do
-    wasm2c "build/dev/$module.wasm" -o "build/dev/$module.c" --module-name="$module"
-    python3 rt/w2c_patch.py "build/dev/$module.c" "$gen/$module-paged.inc"
-    cp "build/dev/$module.h" "$gen/"
-done
+wasm2c build/dev/prover.wasm -o build/dev/prover.c --module-name=prover
+python3 rt/w2c_patch.py build/dev/prover.c "$gen/prover-paged.inc"
+cp build/dev/prover.h "$gen/"
 # The SDK has its own jmp_buf, which the C library's setjmp.h would define again.
 sed 's|#include <setjmp.h>|#include "exceptions.h"|' "$(brew --prefix wabt)/include/wasm-rt.h" \
     > "$gen/wasm-rt.h"

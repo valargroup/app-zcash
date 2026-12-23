@@ -7,6 +7,7 @@
 #include "gf.h"
 #include "io.h"
 #include "os.h"
+#include "os_hdkey.h"
 #include "os_io_legacy.h"
 #include "os_utils.h"
 #include "pg_cache.h"
@@ -15,7 +16,7 @@
 #include "seal.h"
 #include "usbd_ledger.h"
 #include "ux.h"
-#include "wallet.h"
+#include "witness.h"
 
 #define TAG_SIZE 16
 #define SEALED_SIZE (PG_SIZE + TAG_SIZE)
@@ -26,6 +27,8 @@
 #define FATAL_FILE 7
 
 static w2c_prover instance;
+// What the run proves.
+static const key_switch_t* proving;
 // The run's key for sealing pages (see seal.h).
 static uint32_t page_key[16];
 // The request being built, and the bytes of the host's last answer that are still in use. Each
@@ -61,15 +64,13 @@ static uint32_t asks;
 #define RUN_REQUESTS 306064
 #endif
 static uint32_t percent_shown;
-// Whether the prover is running. Until it does, the screen has something else on it.
-static bool proving;
 
 // Draws the run's progress when it has moved by a percent. The prover can be so deep in its stack
 // that drawing doesn't fit, and then a later call draws it.
 static void update_progress(void) {
   uint32_t percent = MIN(asks * 100 / RUN_REQUESTS, 99);
   uint8_t here;
-  if (!proving || percent == percent_shown || (uint32_t)(&here - &_stack) < SCREEN_STACK) {
+  if (percent == percent_shown || (uint32_t)(&here - &_stack) < SCREEN_STACK) {
     return;
   }
 #ifdef HAVE_SE_TOUCH
@@ -346,11 +347,12 @@ void w2c_env_host_stage(struct w2c_env* env, u32 name, u32 len) {
   ask(1 + len);
 }
 
-void session_send(uint8_t kind, uint32_t ptr, uint32_t len) {
+// Sends the host `len` bytes at `ptr` of the module's memory, as part of the response.
+static void send_response(uint32_t ptr, uint32_t len) {
   while (len > 0) {
     uint32_t part = len < sizeof(held) ? len : sizeof(held);
     pg_read_slow(ptr, held, part);
-    request[0] = kind;
+    request[0] = REQUEST_RESPONSE;
     memcpy(request + 1, held, part);
     ask(1 + part);
     ptr += part;
@@ -367,7 +369,7 @@ void w2c_env_host_proof(struct w2c_env* env, u32 ptr, u32 len) {
   memcpy(request + 1, header, sizeof(header));
   memcpy(request + 1 + sizeof(header), &len, 4);
   ask(1 + sizeof(header) + 4);
-  session_send(REQUEST_RESPONSE, ptr, len);
+  send_response(ptr, len);
 }
 
 void w2c_env_host_weights(struct w2c_env* env, u32 ptr, u32 len) {
@@ -393,11 +395,23 @@ static void witness_put(witness_part_t part, const uint8_t* bytes, uint32_t leng
   witness_at[part] += length;
 }
 
-// The witness for the device's own key and the key switch the user approved.
+#define HARDENED 0x80000000u
+
+// Derives Orchard's spending key of account 0 from the device's seed, as a Keystone does (ZIP 32,
+// m/32'/133'/0'). Returns 0, or 1 when the operating system refuses.
+static int spending_key(uint8_t key[32]) {
+  const uint32_t path[] = {HARDENED | 32, HARDENED | 133, HARDENED | 0};
+  return sys_hdkey_derive(HDKEY_DERIVE_MODE_ZIP32_ORCHARD, CX_CURVE_PALLAS, path, 3, key, 32, NULL,
+                          0, NULL, 0) != 0;
+}
+
+// The witness for the device's own key and the key switch being proved.
 void w2c_env_host_witness(struct w2c_env* env, u32 public, u32 bits, u32 cells) {
   (void)env;
   witness_input_t input;
-  int failed = wallet_statement(&input);
+  memcpy(input.extra, proving->public_key, sizeof(input.extra));
+  memcpy(input.signed_message, proving->sighash, sizeof(input.signed_message));
+  int failed = spending_key(input.key);
   witness_at[WITNESS_PUBLIC] = public;
   witness_at[WITNESS_BITS] = bits;
   witness_at[WITNESS_CELLS] = cells;
@@ -477,8 +491,9 @@ void w2c_env_host_discard(struct w2c_env* env, u32 ptr, u32 len) {
 
 #define STACK_PAINT 0xa5
 
-// Marks the unused stack, so that stack_used can tell how deep the run went.
-static void stack_paint(void) {
+// Marks the unused stack, so that stack_used can tell how deep the run went, and wipes what an
+// earlier call left there.
+void stack_paint(void) {
   volatile uint8_t here;
   for (uint8_t* at = &_stack; at < (uint8_t*)&here - 64; at++) {
     *at = STACK_PAINT;
@@ -502,23 +517,14 @@ static void new_memory(void) {
   memset(&pg_stats, 0, sizeof(pg_stats));
 }
 
-void session_run(void) {
+void session_run(const key_switch_t* key_switch) {
   stack_paint();
+  proving = key_switch;
+  asks = percent_shown = 0;
+  show_progress(0);
   new_memory();
-  proving = false;
-  u32 result = wallet_answer();
-  if (result == WALLET_PROVE) {
-    static const char stage[] = "request checked and approved";
-    request[0] = REQUEST_STAGE;
-    memcpy(request + 1, stage, sizeof(stage) - 1);
-    ask(sizeof(stage));
-    asks = percent_shown = 0;
-    proving = true;
-    show_progress(0);
-    new_memory();
-    wasm2c_prover_instantiate(&instance, 0);
-    result = w2c_prover_prove(&instance);
-  }
+  wasm2c_prover_instantiate(&instance, 0);
+  u32 result = w2c_prover_prove(&instance);
 
   uint32_t report[9] = {
       result,

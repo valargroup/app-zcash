@@ -310,42 +310,6 @@ static void put_cells(witness_t* w) {
   }
 }
 
-// Works out the trapdoor, ask, nk, rivk and ak of the spending key `key`, and writes the last
-// three to `viewing_key`.
-static void derive(witness_t* w, const uint8_t key[32], uint8_t viewing_key[96]) {
-  uint8_t hash[64];
-  prf(w, key, 0xfd, NULL, 0, hash);
-  memcpy(w->bytes[1], hash, 32);
-  explicit_bzero(hash, sizeof(hash));
-  for (uint32_t i = 0; i < 3; i++) {
-    uint64_t* word = w->word + i * STEP;
-    prf(w, key, 6 + i, NULL, 0, (uint8_t*)(word + HASH));
-    reduce(word, w->top + i * STEP, i == 1 ? BASE_MODULUS : SCALAR_MODULUS);
-    if (i > 0) {
-      memcpy(viewing_key + 32 * i, word + REMAINDER, 32);
-    }
-  }
-  multiply(w, w->word + REMAINDER);
-  reverse((uint8_t*)(w->word + AK), w->point + 1);
-  memcpy(viewing_key, w->word + AK, 32);
-}
-
-int device_keys(const uint8_t key[32], device_keys_t* keys) {
-  witness_t w;
-  uint8_t hash[64];
-  memset(&w, 0, sizeof(w));
-  derive(&w, key, keys->viewing_key);
-  memcpy(keys->trapdoor, w.bytes[1], 32);
-  prf(&w, key, 0xf0, NULL, 0, hash);
-  memcpy(keys->bonsai_secret, hash, sizeof(keys->bonsai_secret));
-  prf(&w, key, 0xf1, NULL, 0, hash);
-  memcpy(keys->bonsai_seed, hash, sizeof(keys->bonsai_seed));
-  int failed = w.failed != CX_OK;
-  explicit_bzero(&w, sizeof(w));
-  explicit_bzero(hash, sizeof(hash));
-  return failed;
-}
-
 int witness_write(const witness_input_t* input,
                   void (*put)(witness_part_t part, const uint8_t* bytes, uint32_t length)) {
   witness_t w;
@@ -355,11 +319,20 @@ int witness_write(const witness_input_t* input,
   w.put = put;
   memcpy(w.bytes[0], input->key, 32);
   memcpy(w.bytes[2], input->extra, WITNESS_EXTRA);
-  derive(&w, input->key, committed);
+  prf(&w, input->key, 0xfd, NULL, 0, hash);
+  memcpy(w.bytes[1], hash, 32);
+  for (uint32_t i = 0; i < 3; i++) {
+    prf(&w, input->key, 6 + i, NULL, 0, (uint8_t*)(w.word + i * STEP + HASH));
+    reduce(w.word + i * STEP, w.top + i * STEP, i == 1 ? BASE_MODULUS : SCALAR_MODULUS);
+    memcpy(committed + 32 * i, w.word + i * STEP + REMAINDER, 32);
+  }
+  multiply(&w, w.word + REMAINDER);
+  reverse((uint8_t*)(w.word + AK), w.point + 1);
   complement_of(w.word + AK, BASE_MODULUS, w.word + AK_COMPLEMENT, w.word + AK_CHECK);
   uint8_t modulus[32];
   reverse(modulus, (const uint8_t*)BASE_MODULUS);
   w.failed |= cx_math_invprimem_no_throw(w.bytes[3], w.point + 33, modulus, 32);
+  memcpy(committed, w.word + AK, 32);
   memcpy(committed + 96, input->extra, WITNESS_EXTRA);
   prf(&w, w.bytes[1], 0xfe, committed, sizeof(committed), hash);
 

@@ -10,8 +10,9 @@
 
 #include <stdint.h>
 
-// A W375 Bonsai public key: the public seed and the root.
-#define WITNESS_EXTRA 36
+#include "call.h"
+
+#define WITNESS_EXTRA BONSAI_PUBLIC_KEY
 
 typedef struct {
   uint8_t key[32];               // The spending key.
@@ -25,17 +26,6 @@ typedef enum {
   WITNESS_CELLS,   // 6,994 field elements.
   WITNESS_PARTS,
 } witness_part_t;
-
-// What the wallet module (wallet/) takes of a spending key's keys. It never has the key itself.
-typedef struct {
-  uint8_t viewing_key[96];    // Orchard's: ak, nk and rivk.
-  uint8_t trapdoor[32];       // The key commitment's.
-  uint8_t bonsai_secret[36];  // What the Bonsai key is built from,
-  uint8_t bonsai_seed[18];    // and its public seed.
-} device_keys_t;
-
-// Derives the keys of the spending key `key`. Returns 0, or 1 when a cryptographic call failed.
-int device_keys(const uint8_t key[32], device_keys_t* keys);
 
 // Hands each part of the witness to `put`, front to back. Returns 0, or 1 when a cryptographic
 // call failed.

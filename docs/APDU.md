@@ -447,3 +447,37 @@ must be the one this action spends from; otherwise the command returns
 `ConditionsOfUseNotSatisfied` (`0x6986`) and no signature is produced — the same
 binding as on the Orchard and transparent signing paths, and an Ironwood output
 decrypting under the internal viewing key is change just as an Orchard one is.
+
+## INS_KEY_SWITCH
+
+A prototype. Pairs with a wallet, or checks and shows the transaction that moves account 0's
+spending to a Bonsai (post-quantum) key. The transaction format is that of Vizor's key switch demo,
+not of Zcash.
+
+- INS: `0x5A`
+- P1:
+  - `0x00`: first piece of a request
+  - `0x80`: next piece
+- P2:
+  - `0x00`: more pieces follow
+  - `0x01`: last piece
+- Data: the next piece of the request, at least one byte. A request is at most 4608 bytes in all,
+  in the demo's `HWKS` version 5 encoding: `HWKS 05 01` to pair, or `HWKS 05 03` and a key switch.
+- Response:
+  - Before the last piece: empty.
+  - For a pairing: `HWKS 05 02`, the Orchard full viewing key `[u8; 96]`, the trapdoor of the key
+    commitment `[u8; 32]` and the Bonsai public key `[u8; 36]`.
+  - For a key switch: empty. `0x9000` says that the user approved it.
+
+The app asks whether to pair before it derives anything, for each pairing and for the first key
+switch of a run. The first derivation of a run also works out the Bonsai public key, with a screen
+that says so. A rejection there or in the review returns `Deny`. A key switch that is not the one
+its notes make, or that registers another key, returns `IncorrectData`. Every request draws on the
+same per-run derivation cap as `INS_GET_SHIELD_ADDR`. A next piece with no first one returns
+`BadState`. Under swap the command returns `InsNotSupported`.
+
+After it answers `0x9000` for a key switch, the app calls the "Hinoki binding" app
+(`hinoki-binding/app/src/call.h`), which asks the user once more and takes over the link with a
+protocol of its own (`hinoki-binding/app/src/session.h`). The device drops off USB and comes back
+in between, so the host has to open it again. When the proof is done or refused, the Zcash app
+closes.
