@@ -1,0 +1,81 @@
+#include "commit_rows.h"
+
+#include <string.h>
+
+// The inverse of a public value: its power 2^128 - 2.
+static gf_t inverse(gf_t value) {
+  gf_t result = {.lo = 1};
+  for (uint32_t i = 1; i < 128; i++) {
+    value = gf_mul(value, value);
+    result = gf_mul(result, value);
+  }
+  return result;
+}
+
+// The basis's factor `index` at a position. It is the same for positions that differ only in
+// bits below `index`.
+static gf_t factor(const commit_basis_t* basis, uint32_t index, uint32_t position) {
+  gf_t value = {.lo = position};
+  for (uint32_t i = 0; i < index; i++) {
+    gf_t next = {value.lo ^ basis->normalizers[i].lo, value.hi ^ basis->normalizers[i].hi};
+    value = gf_mul(value, next);
+  }
+  return gf_mul(value, basis->inverses[index]);
+}
+
+void commit_basis_start(commit_basis_t* basis) {
+  for (uint32_t i = 0; i < COMMIT_BLOCKS_LOG; i++) {
+    gf_t value = {.lo = 1u << i};
+    for (uint32_t j = 0; j < i; j++) {
+      gf_t next = {value.lo ^ basis->normalizers[j].lo, value.hi ^ basis->normalizers[j].hi};
+      value = gf_mul(value, next);
+    }
+    basis->normalizers[i] = value;
+    basis->inverses[i] = inverse(value);
+  }
+}
+
+void commit_rows_start(commit_rows_t* g, const commit_basis_t* basis, uint32_t first) {
+  memset(g, 0, sizeof(*g));
+  g->basis = basis;
+  g->first = first;
+  // A block's multiplier is the product of the factors its upper bits pick, which these rows
+  // share.
+  g->multipliers[0].lo = 1;
+  for (uint32_t bit = 0; bit < COMMIT_BLOCKS_LOG - COMMIT_ROWS_LOG; bit++) {
+    gf_t upper = factor(basis, COMMIT_ROWS_LOG + bit, first);
+    for (uint32_t i = 0; i < 1u << bit; i++) {
+      g->multipliers[(1u << bit) + i] = gf_mul(g->multipliers[i], upper);
+    }
+  }
+}
+
+void commit_rows_add(commit_rows_t* g, uint32_t at, gf_t word) {
+  uint32_t block = at / COMMIT_LANES;
+  gf_t product = gf_mul(word, g->multipliers[block >> COMMIT_ROWS_LOG]);
+  gf_t* sum = &g->rows[block % COMMIT_ROWS][at % COMMIT_LANES];
+  sum->lo ^= product.lo;
+  sum->hi ^= product.hi;
+}
+
+const gf_t* commit_rows_end(commit_rows_t* g) {
+  // The encoder's last COMMIT_ROWS_LOG stages, on these rows alone.
+  for (uint32_t stage = COMMIT_ROWS_LOG; stage-- > 0;) {
+    uint32_t half = 1u << stage;
+    for (uint32_t start = 0; start < COMMIT_ROWS; start += 2 * half) {
+      gf_t twiddle = factor(g->basis, stage, g->first + start);
+      for (uint32_t row = start; row < start + half; row++) {
+        for (uint32_t lane = 0; lane < COMMIT_LANES; lane++) {
+          gf_t* low = &g->rows[row][lane];
+          gf_t* high = &g->rows[row + half][lane];
+          gf_t product = gf_mul(*high, twiddle);
+          low->lo ^= product.lo;
+          low->hi ^= product.hi;
+          high->lo ^= low->lo;
+          high->hi ^= low->hi;
+        }
+      }
+    }
+  }
+  return &g->rows[0][0];
+}

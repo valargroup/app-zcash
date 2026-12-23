@@ -125,6 +125,23 @@ fn check_witnesses(count: u32) -> bool {
     good == count && packed == count
 }
 
+/// Whether the app's commit_rows.c makes the prover's rows of the code from a made-up message,
+/// taking the message's words out of order.
+fn check_rows() -> bool {
+    const WORDS: usize = 8192;
+    let mut bytes = vec![0u8; WORDS * 16];
+    blake3::Hasher::new().update(b"message words").finalize_xof().fill(&mut bytes);
+    let message: Vec<[u8; 16]> = bytes.as_chunks().0.to_vec();
+    // An odd step visits every word once.
+    let order: Vec<usize> = (0..WORDS).map(|i| (i * 5003 + 17) % WORDS).collect();
+    let positions: Vec<usize> = (0..WORDS).collect();
+    let expected = core_key().code_rows(&message, &positions).expect("the code's rows");
+    let made = sdk::app_code_rows(&message, &order, WORDS);
+    let same = expected.chunks(16).zip(made.chunks(16)).filter(|(a, b)| a == b).count();
+    println!("commit_rows.c: {same} of {WORDS} rows the same as the prover's");
+    same == WORDS && made.len() == expected.len()
+}
+
 /// The bytes of each of the statement's four hash inputs, and of all of them.
 const HASH_BYTES: [usize; 4] = [33, 33, 33, 161];
 const INPUT_BYTES: usize = 260;
@@ -482,6 +499,7 @@ fn main() -> ExitCode {
             print!("{}", hash_sites());
             ExitCode::SUCCESS
         }
+        Some("rows") => ExitCode::from(u8::from(!check_rows())),
         Some("cells") => {
             let (key, _) = KeySwitchAuthDeviceKey::new().expect("the statement's key").into_split();
             let key = DeviceKey::from_bytes(&key, domain(&key)).expect("the key reads back");
@@ -494,6 +512,7 @@ fn main() -> ExitCode {
             eprintln!("usage: hinoki-probe export <directory> [key byte]");
             eprintln!("       hinoki-probe verify <proof> [key byte]");
             eprintln!("       hinoki-probe witness <count>");
+            eprintln!("       hinoki-probe rows");
             eprintln!("       hinoki-probe cells");
             eprintln!("       hinoki-probe sites");
             eprintln!("       hinoki-probe steps");

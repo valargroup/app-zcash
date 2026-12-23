@@ -161,7 +161,7 @@ impl Code {
         }
     }
 
-    fn evaluate_rows(self, message: &[F], positions: &[usize]) -> Vec<F> {
+    pub(super) fn evaluate_rows(self, message: &[F], positions: &[usize]) -> Vec<F> {
         let lanes = self.lanes();
         let log = self.message_log - self.lanes_log;
         let basis = NovelBasis::new(log);

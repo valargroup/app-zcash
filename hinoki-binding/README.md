@@ -582,7 +582,7 @@ The table comes from matching values, not from the BLAKE2b gadget's rules. Where
 
 Built for the Flex's processor on its own (`arm-none-eabi-gcc -Os -mcpu=cortex-m35p`) it is 2,340 bytes, 986 of them tables, and uses 528 bytes of stack. In the app the linker leaves it out while nothing calls it, so the Flex app is the same 404,067 bytes.
 
-The table is a constant that holds the addresses of its three parts. An app's constants are linked at one address and run at another, so the generator reads those addresses through the SDK's `PIC`. Neither the Mac nor the emulator can show a missing `PIC`, since both run the code where it was linked. One call takes 9.9 microseconds on the build machine. It has not run on a device.
+The table is a constant that holds the addresses of its three parts. An app's constants are linked at one address and run at another, so the generator reads those addresses through the SDK's `PIC`. Neither the Mac nor the emulator can show a missing `PIC`, since both run the code where it was linked. One call takes 9.9 microseconds on the build machine and 16.1 ms on a Flex, where it writes the same bits (see the cells' section).
 
 ### The cells' bits without the key's program
 
@@ -596,9 +596,27 @@ The prover packs these by running the witness program in its key, 8,844 steps wi
 
 `hinoki-probe steps` writes `cell_steps.h` from the key's program, so it is derived, where `hash_sites.h` is matched. `hinoki-probe witness <count>` has `witness.c` make the witness for that many spending keys, packs it with `hash_bits.c` and `cell_bits.c`, and compares every word with the prover's own packed witness. 2,000 keys were the same, and with one constant of the table changed none of 5 keys was. `sim/check.sh` runs 300 and checks that `cell_steps.h` is what `steps` writes.
 
-Built for the Flex's processor on its own it is 4,639 bytes, 3,459 of them tables, with 560 bytes of state and about 400 of stack. In the app the linker leaves it out while nothing calls it, and the Flex app is the same 404,067 bytes. It has not run on a device.
+Built for the Flex's processor on its own it is 4,639 bytes, 3,459 of them tables, with 560 bytes of state and about 400 of stack. In the app the linker leaves it out while nothing calls it, and the Flex app is the same 404,067 bytes.
 
-What it does not change is the time `witness.c` takes to make the cells, 20.7 seconds on the Flex, nearly all of it the 128 curve multiplications. A prover that made the witness again for each pass could not pay that each time.
+On a Flex, in a small app of their own that only times them, `hash_bits.c` takes 16.1 ms and `cell_bits.c` 1,325 ms, and both write the same bits as on this machine (measured on 22 December). The SDK's multiplication is 3.55 ms a call, so the 346 of them are 1.23 seconds of that. A prover that makes the witness again for each pass needs a multiplication in the app's own code.
+
+What it does not change is the time `witness.c` takes to make the cells, 20.7 seconds on the Flex, nearly all of it the 128 curve multiplications. A prover that made the witness again for each pass could not pay that each time. The SDK's point addition is no way out at 38.7 ms. A table of each window's 16 multiples in flash, with the running sum added by formula, is one inversion an addition, and the SDK's inversion is 5.6 ms.
+
+### The commitment's rows from the message's words
+
+`app/src/commit_rows.c` makes rows of the code the prover commits its message under, 32 neighbouring rows from one pass over the message's words. The app does not call it yet. It is the arithmetic of a commit stage that keeps nothing on its host.
+
+The prover encodes the whole message at once: 8,192 words of 16 bytes into 8,192 rows of 16 words, 2 MB, which a device pages out. A row is a weighted sum of the message's 512 blocks of 16 words. For 32 neighbouring rows the weight of block `r` is the weight of block `r mod 32` times a multiplier that depends only on `r / 32`, because the basis's upper factors are the same across those rows. So a pass holds 32 rows of sums, 8 KB:
+
+- `commit_rows_start` works out the 16 multipliers for the rows' positions.
+- `commit_rows_add` multiplies a word by its block's multiplier and adds it to its row and lane. The sum is linear, so the words can come in any order, and a word can come in parts.
+- `commit_rows_end` runs the encoder's last five stages on the 32 rows.
+
+256 passes make every row. Hashing the rows into leaves, the message's pads and mixer, and the binding sums are not written.
+
+`hinoki-probe rows` takes a made-up message, adds its words out of order, and compares all 8,192 rows with the prover's own `evaluate_rows`. They are the same, also at 16 and 64 rows a pass, and none is with one twiddle spoiled. `sim/check.sh` runs it.
+
+Built for the Flex's processor on its own it is 876 bytes, with 8,456 bytes of state, 288 of basis and about 400 of stack, on the field product in `rt/gf.c` that the app already has. It has not run on a device.
 
 ## Ideas tried and dropped
 

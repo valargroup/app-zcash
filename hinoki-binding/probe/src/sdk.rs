@@ -209,6 +209,53 @@ unsafe extern "C" fn cx_ecfp_scalar_mult_no_throw(
     0
 }
 
+/// rt/gf.h's `gf_t`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Gf {
+    lo: u64,
+    hi: u64,
+}
+
+extern "C" {
+    fn commit_basis_start(basis: *mut c_void);
+    fn commit_rows_start(rows: *mut c_void, basis: *const c_void, first: u32);
+    fn commit_rows_add(rows: *mut c_void, at: u32, word: Gf);
+    fn commit_rows_end(rows: *mut c_void) -> *const Gf;
+}
+
+/// commit_rows.h's COMMIT_ROWS and COMMIT_LANES.
+const COMMIT_ROWS: usize = 32;
+const COMMIT_LANES: usize = 16;
+
+/// The `positions` rows of the code that the app's commit_rows.c makes from `message`, with the
+/// words added in `order`, each row as its words' bytes.
+pub fn app_code_rows(message: &[[u8; 16]], order: &[usize], positions: usize) -> Vec<[u8; 16]> {
+    // More room than commit_rows.h's `commit_basis_t` and `commit_rows_t`, aligned as they are.
+    let mut basis = [0u64; 64];
+    // The rows, the multipliers (512 blocks over the rows a pass) and two words before them.
+    let mut state = [0u64; 2 * COMMIT_ROWS * COMMIT_LANES + 2 * (512 / COMMIT_ROWS) + 8];
+    let mut rows = Vec::with_capacity(positions * COMMIT_LANES);
+    // SAFETY: the buffers have room, and `commit_rows_end` returns COMMIT_ROWS rows of
+    // COMMIT_LANES words that live until the next start.
+    unsafe {
+        commit_basis_start(basis.as_mut_ptr().cast());
+        for first in (0..positions).step_by(COMMIT_ROWS) {
+            commit_rows_start(state.as_mut_ptr().cast(), basis.as_ptr().cast(), first as u32);
+            for &at in order {
+                let bits = u128::from_le_bytes(message[at]);
+                let word = Gf { lo: bits as u64, hi: (bits >> 64) as u64 };
+                commit_rows_add(state.as_mut_ptr().cast(), at as u32, word);
+            }
+            let made = commit_rows_end(state.as_mut_ptr().cast());
+            for word in slice::from_raw_parts(made, COMMIT_ROWS * COMMIT_LANES) {
+                rows.push((u128::from(word.lo) | u128::from(word.hi) << 64).to_le_bytes());
+            }
+        }
+    }
+    rows
+}
+
 #[no_mangle]
 unsafe extern "C" fn cx_math_multm_no_throw(
     r: *mut u8,

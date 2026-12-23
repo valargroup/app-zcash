@@ -206,6 +206,25 @@ impl Policy {
         self.params(0, self.packed_log)
     }
 
+    /// Ledger: the rows of the first code at `positions` for a message of field words, as the
+    /// prover encodes them. `hinoki-probe` checks the app's commit_rows.c against these.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::plonk::hinoki) fn code_rows(
+        &self,
+        message: &[[u8; 16]],
+        positions: &[usize],
+    ) -> Option<Vec<[u8; 16]>> {
+        let code = self.initial_params();
+        if message.len() != 1 << code.message_log
+            || positions.iter().any(|&position| position >= code.positions())
+        {
+            return None;
+        }
+        let message: Vec<F> = message.iter().map(|&word| F::from_bytes(word)).collect();
+        let rows = code.evaluate_rows(&message, positions);
+        Some(rows.into_iter().map(F::to_bytes).collect())
+    }
+
     pub(in crate::plonk::hinoki) fn final_log(&self) -> usize {
         self.packed_log
             - self

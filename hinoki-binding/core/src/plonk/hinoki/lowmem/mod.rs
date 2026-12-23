@@ -405,6 +405,13 @@ impl DeviceKey {
         Ok(packed.words)
     }
 
+    /// Ledger: rows of the commitment's code for a message, for `hinoki-probe`. See
+    /// `Policy::code_rows`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn code_rows(&self, message: &[[u8; 16]], positions: &[usize]) -> Option<Vec<[u8; 16]>> {
+        self.key.beep.code_rows(message, positions)
+    }
+
     /// The binary circuit's bits for `inputs` in slot order, each with its address in the
     /// packed witness.
     ///

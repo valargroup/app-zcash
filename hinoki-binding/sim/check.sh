@@ -16,6 +16,7 @@ probe/target/release/hinoki-probe verify build/proof.bin
 # The app's own witness and its bits by address, for other keys and inputs, and the tables they
 # follow.
 probe/target/release/hinoki-probe witness 300
+probe/target/release/hinoki-probe rows
 probe/target/release/hinoki-probe cells | app/order.py | cmp - app/src/order.h && echo "order.h: up to date"
 probe/target/release/hinoki-probe sites | cmp - app/src/hash_sites.h && echo "hash_sites.h: up to date"
 probe/target/release/hinoki-probe steps | cmp - app/src/cell_steps.h && echo "cell_steps.h: up to date"
