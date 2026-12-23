@@ -200,7 +200,7 @@ fn check_stages(count: u32) -> bool {
     let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
     let phone = KeySwitchAuthKey::new().expect("the statement's key");
     let core = core_key();
-    let (mut verified, mut gate, mut bit, mut bitz) = (0, 0, 0, 0);
+    let (mut verified, mut gate, mut bit, mut bitz, mut binary) = (0, 0, 0, 0, 0);
     for ([key, extra, message], instance, bits, tape) in made_up(&device).take(count as usize) {
         let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
         let first = hinoki::DRAWN.load(Ordering::Relaxed);
@@ -237,20 +237,29 @@ fn check_stages(count: u32) -> bool {
         bit += u32::from(expected.starts_with(&bytes));
         expected = &expected[bytes.len()..];
         // The opening's first stream, after its length.
-        let Some((bytes, _claim)) =
-            sdk::app_bitz_stage(key, extra, message, &seeds, &root, &values, &mut handed, &claim)
-        else {
+        let mut opening = [0; 128];
+        let Some((bytes, _claim)) = sdk::app_bitz_stage(
+            key, extra, message, &seeds, &root, &values, &mut handed, &claim, &mut opening,
+        ) else {
             continue;
         };
         let mut made = (bytes.len() as u32).to_le_bytes().to_vec();
         made.extend(bytes);
         bitz += u32::from(expected.starts_with(&made));
+        // The opening's second stream, after its length.
+        expected = &expected[made.len() + 4..];
+        let Some((bytes, _claim)) = sdk::app_binary_stage(key, extra, message, &seeds, &mut opening)
+        else {
+            continue;
+        };
+        binary += u32::from(expected.starts_with(&bytes));
     }
     println!("prover core on this machine: {verified} of {count} proofs verify");
     println!("gate stage: {gate} of {count} the same bytes as the prover's proof");
     println!("bit stage: {bit} of {count} the same bytes as the prover's proof");
     println!("BitZ stage: {bitz} of {count} the same bytes as the prover's proof");
-    verified == count && gate == count && bit == count && bitz == count
+    println!("binary stage: {binary} of {count} the same bytes as the prover's proof");
+    verified == count && gate == count && bit == count && bitz == count && binary == count
 }
 
 /// The app's commit_layout.h, from the prover's key.

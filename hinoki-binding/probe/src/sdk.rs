@@ -313,7 +313,16 @@ extern "C" {
         out: *mut u8,
         length: *mut u32,
     ) -> i32;
-    fn bitz_stage_end(stage: *mut c_void, claim: *mut c_void);
+    fn bitz_stage_end(stage: *mut c_void, claim: *mut c_void, opening: *mut c_void);
+    fn binary_stage_start(stage: *mut c_void, opening: *const c_void, input: *const Input) -> i32;
+    /// Returns a `binary_stage_result_t`.
+    fn binary_stage_pass(
+        stage: *mut c_void,
+        seeds: *const [[u8; 32]; 6],
+        out: *mut u8,
+        length: *mut u32,
+    ) -> i32;
+    fn binary_stage_end(stage: *mut c_void, claim: *mut c_void, opening: *mut c_void);
 }
 
 /// commit_rows.h's COMMIT_ROWS and COMMIT_LANES.
@@ -458,7 +467,8 @@ pub fn app_bit_stage(
 
 /// The bytes of the opening's first stream that the app's BitZ stage writes for a key after
 /// its bit stage, whose claim it takes with the gate stage's, and the claim it leaves, as the
-/// app lays it out. It draws the opening's context from the transcript, which moves on.
+/// app lays it out. It draws the opening's context from the transcript, which moves on, and
+/// leaves the transcript of the opening's second stream in `opening`.
 pub fn app_bitz_stage(
     key: [u8; 32],
     extra: [u8; 32],
@@ -468,10 +478,11 @@ pub fn app_bitz_stage(
     values: &[u8; 32],
     handed: &mut Handed,
     bits: &[u64],
+    opening: &mut [u64; 128],
 ) -> Option<(Vec<u8>, Vec<u64>)> {
     let input = Input { key, extra, signed_message };
     // More room than bitz_stage.h's `bitz_stage_t` and `bitz_claim_t`, aligned as they are,
-    // and than a pass's BITZ_STAGE_OUT bytes.
+    // and than a pass's BITZ_STAGE_OUT bytes. `opening` has more than a `transcript_t`.
     let mut stage = vec![0u64; 8192];
     let (mut proof, mut claim) = (Vec::new(), vec![0u64; 512]);
     let (mut context, mut out, mut length) = ([0; 32], [0; 1024], 0);
@@ -495,7 +506,40 @@ pub fn app_bitz_stage(
                 break result;
             }
         };
-        bitz_stage_end(stage.as_mut_ptr().cast(), claim.as_mut_ptr().cast());
+        bitz_stage_end(stage.as_mut_ptr().cast(), claim.as_mut_ptr().cast(), opening.as_mut_ptr().cast());
+        (result == 1).then_some((proof, claim))
+    }
+}
+
+/// The bytes of the opening's second stream that the app's binary stage writes for a key
+/// after its BitZ stage, whose transcript of that stream it takes and leaves moved on, and
+/// the claim it leaves, as the app lays it out.
+pub fn app_binary_stage(
+    key: [u8; 32],
+    extra: [u8; 32],
+    signed_message: [u8; 32],
+    seeds: &[[u8; 32]; 6],
+    opening: &mut [u64; 128],
+) -> Option<(Vec<u8>, Vec<u64>)> {
+    let input = Input { key, extra, signed_message };
+    // More room than binary_stage.h's `binary_stage_t` and `binary_claim_t`, aligned as they
+    // are, and than a pass's BINARY_STAGE_OUT bytes.
+    let mut stage = vec![0u64; 2048];
+    let (mut proof, mut claim) = (Vec::new(), vec![0u64; 512]);
+    let (mut out, mut length) = ([0; 256], 0);
+    // SAFETY: each state has room, and the input and the seeds are laid out as the app's.
+    unsafe {
+        if binary_stage_start(stage.as_mut_ptr().cast(), opening.as_ptr().cast(), &input) != 0 {
+            return None;
+        }
+        let result = loop {
+            let result = binary_stage_pass(stage.as_mut_ptr().cast(), seeds, out.as_mut_ptr(), &mut length);
+            proof.extend(&out[..length as usize]);
+            if result != 0 {
+                break result;
+            }
+        };
+        binary_stage_end(stage.as_mut_ptr().cast(), claim.as_mut_ptr().cast(), opening.as_mut_ptr().cast());
         (result == 1).then_some((proof, claim))
     }
 }

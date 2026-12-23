@@ -19,4 +19,8 @@ int witness_bits_public(const witness_input_t* input, hash_bits_put_t put, void*
 // the hashes' bits. Returns as witness_bits_write.
 int witness_values_write(const witness_input_t* input, cell_bits_made_t made, void* to);
 
+// Writes only the bytes that the statement's four hashes take for `input`, as hash_bits.h has
+// them. Returns as witness_bits_write.
+int witness_bits_hashed(const witness_input_t* input, uint8_t hashed[HASH_BITS_INPUT]);
+
 #endif

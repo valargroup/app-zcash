@@ -105,6 +105,14 @@ void transcript_absorb(transcript_t* t, const void* message, uint32_t length) {
   update(t, message, length);
 }
 
+void transcript_absorb_open(transcript_t* t, uint32_t length) {
+  frame(t, 0, length);
+}
+
+void transcript_absorb_part(transcript_t* t, const void* part, uint32_t length) {
+  update(t, part, length);
+}
+
 void transcript_sample(transcript_t* t, void* out, uint32_t length) {
   frame(t, 1, length);
   output(t, out, length);

@@ -13,7 +13,7 @@
 
 #include "blake3_chunk.h"
 
-enum { TRANSCRIPT_LEVELS = 16 };  // Room for 2^16 chunks, 64 MB.
+enum { TRANSCRIPT_LEVELS = 12 };  // Room for 2^12 chunks, 4 MB.
 
 typedef struct {
   blake3_chunk_t mode;
@@ -31,6 +31,11 @@ void transcript_start(transcript_t* t, const char* domain);
 
 // Takes a message, as the prover's `absorb_slice`.
 void transcript_absorb(transcript_t* t, const void* message, uint32_t length);
+
+// Starts a message of `length` bytes that comes in parts, and takes the next part of it. The
+// parts together are one transcript_absorb.
+void transcript_absorb_open(transcript_t* t, uint32_t length);
+void transcript_absorb_part(transcript_t* t, const void* part, uint32_t length);
 
 // Draws `length` bytes, as the prover's `fill_sampling_bytes`.
 void transcript_sample(transcript_t* t, void* out, uint32_t length);

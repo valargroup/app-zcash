@@ -609,6 +609,8 @@ void bitz_stage_start(bitz_stage_t* s, const uint8_t context[32], const uint8_t 
                       const gate_claim_t* gates, const bit_claim_t* bits) {
   memset(s, 0, sizeof(*s));
   exchange_start(&s->stream, "Halo2 BitZ Akita reduction v1", context, root, mixer, values);
+  exchange_follow(&s->opening, "Halo2 BitZ ring switch v1", context, root, mixer, values,
+                  BITZ_STAGE_PROOF);
   s->gates = gates;
   s->bits = bits;
   small_equality(s->rows, bits->point, 5);
@@ -622,6 +624,7 @@ bitz_stage_result_t bitz_stage_pass(bitz_stage_t* s, const witness_input_t* inpu
   int failed = 0, done = 0;
   s->stream.out = out;
   s->stream.length = 0;
+  s->stream.next = &s->opening;
   if (!s->folded) {
     failed = witness_rows_fill(&s->work.window, input, s->pass);
     if (!failed) {
@@ -658,7 +661,8 @@ bitz_stage_result_t bitz_stage_pass(bitz_stage_t* s, const witness_input_t* inpu
   return failed ? BITZ_STAGE_FAILED : done ? BITZ_STAGE_DONE : BITZ_STAGE_MORE;
 }
 
-void bitz_stage_end(bitz_stage_t* s, bitz_claim_t* claim) {
+void bitz_stage_end(bitz_stage_t* s, bitz_claim_t* claim, transcript_t* opening) {
+  *opening = s->opening;
   memcpy(claim->point, s->lanes, sizeof(s->lanes));
   memcpy(claim->point + BITZ_LANE_LOG, s->point, sizeof(s->point));
   claim->branch = s->branch;

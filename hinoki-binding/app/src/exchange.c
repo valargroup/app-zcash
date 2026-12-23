@@ -5,12 +5,12 @@
 // The logs of the witness grid's rows and columns.
 static const uint8_t SHAPE[2] = {14, 6};
 
-void exchange_start(exchange_t* e, const char* domain, const uint8_t context[32],
-                    const uint8_t root[32], const uint8_t mixer[32], const uint8_t values[32]) {
+// Starts a transcript under `domain` and binds it to the proof so far.
+static void bind(transcript_t* t, const char* domain, const uint8_t context[32],
+                 const uint8_t root[32], const uint8_t mixer[32], const uint8_t values[32]) {
   static const char COMPACT[] = "compact opening work v1";
   static const char BINARY[] = "masked binary reduction v1";
   static const char PRODUCTS[] = "masked GKR products v1";
-  transcript_t* t = &e->transcript;
   transcript_start(t, domain);
   transcript_absorb(t, context, 32);
   transcript_absorb(t, root, 32);
@@ -23,14 +23,42 @@ void exchange_start(exchange_t* e, const char* domain, const uint8_t context[32]
   }
   transcript_absorb(t, BINARY, sizeof(BINARY) - 1);
   transcript_absorb(t, PRODUCTS, sizeof(PRODUCTS) - 1);
+}
+
+void exchange_start(exchange_t* e, const char* domain, const uint8_t context[32],
+                    const uint8_t root[32], const uint8_t mixer[32], const uint8_t values[32]) {
+  bind(&e->transcript, domain, context, root, mixer, values);
   e->out = NULL;
   e->length = 0;
+  e->next = NULL;
+}
+
+void exchange_follow(transcript_t* next, const char* domain, const uint8_t context[32],
+                     const uint8_t root[32], const uint8_t mixer[32], const uint8_t values[32],
+                     uint32_t length) {
+  bind(next, domain, context, root, mixer, values);
+  transcript_absorb_open(next, length);
+}
+
+void exchange_resume(exchange_t* e, const transcript_t* transcript) {
+  e->transcript = *transcript;
+  e->out = NULL;
+  e->length = 0;
+  e->next = NULL;
+}
+
+// Hands on bytes the stream has written.
+static void written(exchange_t* e, uint32_t length) {
+  if (e->next != NULL) {
+    transcript_absorb_part(e->next, e->out, length);
+  }
+  e->out += length;
+  e->length += length;
 }
 
 void exchange_write(exchange_t* e, const void* message, uint32_t length) {
   memcpy(e->out, message, length);
-  e->out += length;
-  e->length += length;
+  written(e, length);
   transcript_absorb(&e->transcript, message, length);
 }
 
@@ -44,8 +72,7 @@ void exchange_work(exchange_t* e, uint32_t count) {
   uint64_t nonce = transcript_grind(&e->transcript, bits);
   // The transcript took all of the nonce. The stream has the bytes that a nonce fills.
   memcpy(e->out, &nonce, COMMIT_WORK_BYTES);
-  e->out += COMMIT_WORK_BYTES;
-  e->length += COMMIT_WORK_BYTES;
+  written(e, COMMIT_WORK_BYTES);
 }
 
 gf_t exchange_draw(exchange_t* e) {

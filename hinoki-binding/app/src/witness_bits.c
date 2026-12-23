@@ -27,7 +27,7 @@ static void part(witness_part_t part, const uint8_t* bytes, uint32_t length) {
     for (uint32_t i = 0; i < length; i++, current.bits++) {
       current.input[current.bits / 8] |= (uint8_t)(bytes[i] << (current.bits % 8));
     }
-  } else {
+  } else if (current.put != NULL || current.made != NULL) {
     if (!current.started) {
       current.started = 1;
       if (current.made != NULL) {
@@ -42,6 +42,7 @@ static void part(witness_part_t part, const uint8_t* bytes, uint32_t length) {
 }
 
 // Runs witness.c for the bits or for the values, and copies the public values out if asked.
+// With neither it copies the hashes' inputs to `to`.
 static int run(const witness_input_t* input, hash_bits_put_t put, cell_bits_made_t made, void* to,
                uint8_t public_values[CELL_BITS_PUBLIC][32]) {
   memset(&current, 0, sizeof(current));
@@ -49,7 +50,11 @@ static int run(const witness_input_t* input, hash_bits_put_t put, cell_bits_made
   current.made = made;
   current.to = to;
   int failed = witness_write(input, part);
-  failed |= cell_bits_end(&current.cells);
+  if (put != NULL || made != NULL) {
+    failed |= cell_bits_end(&current.cells);
+  } else {
+    memcpy(to, current.input, sizeof(current.input));
+  }
   if (public_values != NULL) {
     memcpy(public_values, current.public_values, sizeof(current.public_values));
   }
@@ -68,4 +73,8 @@ int witness_bits_public(const witness_input_t* input, hash_bits_put_t put, void*
 
 int witness_values_write(const witness_input_t* input, cell_bits_made_t made, void* to) {
   return run(input, NULL, made, to, NULL);
+}
+
+int witness_bits_hashed(const witness_input_t* input, uint8_t hashed[HASH_BITS_INPUT]) {
+  return run(input, NULL, NULL, hashed, NULL);
 }

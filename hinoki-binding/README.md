@@ -578,7 +578,9 @@ What the feature leaves stored: the auxiliary trees, the BitZ factors, and the w
 
 `hinoki-probe sites` writes `hash_sites.h`. It has `hash_bits.c` write every bit of every word for 128 made-up inputs, and keeps the bits that are the circuit's next one, in the same run of addresses, on all of them. `hinoki-probe witness <count>` then compares what `hash_bits.c` writes with the prover's own evaluation of the schedule, bit and address, for that many other inputs. 4,000 were the same. `sim/check.sh` runs 300 and checks that `hash_sites.h` is what `sites` writes.
 
-The table comes from matching values, not from the BLAKE2b gadget's rules. Where the circuit commits a bit that is the same for every input, the table may take it from an earlier word with the same value. A bit that differed from its match on very few inputs would pass both steps. A table derived from the gadget's rules would rule that out, and has not been written.
+The table comes from matching values, not from the BLAKE2b gadget's rules. Where the circuit commits a bit that is the same for every input, the table could take it from an earlier word with the same value. That happened once: in the third mix of a 33-byte hash, 31 carries of the second addition never change, and the table had them under the first addition, whose operands are constants. The witness was the same either way. `sites` now leaves out a word that is constant on every sample, since the circuit folds those away.
+
+`hash_bits.c` also hands on the circuit's 92,947 product gates, for the stage that proves them (see The hashes' circuit from a key and the seeds). A product gate makes one carry of an addition the circuit checks bit by bit: the carry into bit i + 1 is (x ^ c)(y ^ c) ^ c at bit i, where c is the carries. So a gate's operands are the addition's two words under its carries, and its number among the circuit's 132,733 gates is the count of bits written before it by a gate: carries, the operands a word addition holds again, and digests. `hinoki-probe witness` compares each gate's number and operands with the circuit's own for up to 64 inputs. That check is what found the 31 carries, and it ties each carry in the table to the addition it belongs to.
 
 Built for the Flex's processor on its own (`arm-none-eabi-gcc -Os -mcpu=cortex-m35p`) it is 2,340 bytes, 986 of them tables, and uses 528 bytes of stack. In the app the linker leaves it out while nothing calls it, so the Flex app is the same 404,067 bytes.
 
@@ -754,15 +756,35 @@ Built for the Flex's processor on its own (measured, not run):
 
 | | Flash | State |
 |---|---|---|
-| `bitz_stage.c` | 10,276 bytes | 18,960 bytes, with a window or the pads, the stream and the checks |
+| `bitz_stage.c` | 10,364 bytes | 19,368 bytes, with a window or the pads, the two streams' transcripts and the checks |
 | `bitz_checks.c` | 8,043 bytes, 3,296 of them `bitz_powers.h` | in the stage's |
 | `exchange.c`, `gf_ops.c` | 746 bytes | |
 
-The deepest frame is 1,664 bytes. The stage reads both earlier claims, so with them it is about 21.7 KB against about 23 KB. A window of every eighth row would be 4.1 KB less for 204 more witnesses, about 2.4 minutes on a Flex (estimated from a measured witness).
+The deepest frame is 1,664 bytes. The stage reads both earlier claims, so with them it is about 22.1 KB against about 23 KB. A window of every eighth row would be 4.1 KB less for 204 more witnesses, about 2.4 minutes on a Flex (estimated from a measured witness).
 
 Its time on a Flex is not measured. It has not run on a device or in the emulator.
 
-The stage does not keep what the later stages need of its challenges, the weights of the 540 masks, which would be another 6 KB. They are public and follow from the stream's bytes, so a later stage can replay the stream, which its host holds, against the transcript's hash that the device keeps. That is not built.
+The opening's second stream starts by taking all of the first as one message. The stage keeps that stream's transcript beside its own and feeds it each byte it writes (`exchange_follow`), so the host never hands the first stream back.
+
+The stage does not keep what the later stages need of its challenges, the weights of the 540 masks, which would be another 6 KB. They are public and follow from the stream's bytes, so a later stage can replay the stream, which its host holds, against the second transcript, which is a hash of it. That is not built.
+
+### The hashes' circuit from a key and the seeds
+
+`app/src/binary_stage.c` starts the opening's second stream. It writes the stream's first 792 bytes, the same bytes the prover writes. The app does not call it yet.
+
+The hashes' circuit has 132,733 gates, and 92,947 of them multiply. The stage proves that every product gate's output is its two operands' product, with one masked sumcheck over the gates: a point of 18 coordinates weighs the gates, and 17 rounds reduce the sum to one product of two values. What is left is a sum over the circuit's bits under public weights, which the ring switch proves with the rest.
+
+The prover holds every gate's operands and folds two tables of them, a megabyte at first. Here a sweep runs the four hashes again, 260 bytes of input, and `hash_bits.c` turns each addition into its gates' operands. A round binds the gates' lowest free coordinate, so after some rounds an entry of the prover's tables is a run of gates next to each other. A sweep holds the entry it is filling and the one before it, and leaves what one round sends. It is 18 passes: one for each round, and one for the last two values.
+
+- A gate's weight is a product of three entries, from tables of 64 for six coordinates each, and so is the weight of its place in an entry. The parts that 64 gates in a row share are kept, so a gate costs three products.
+- The operands are secret. Each one keeps a value or drops it under a mask, and which gates there are is public.
+- The stage makes one witness, for the hashes' inputs, and keeps those 260 bytes until it ends.
+
+`hinoki-probe stages` checks it with the stages before it.
+
+Built for the Flex's processor on its own (measured, not run): 3,603 bytes of flash, a state of 8,240 bytes and a deepest frame of 824. `hash_bits.c` is 2,516 bytes with the gates. It is about 4.6 million field products (counted from the code, not run), which is about 78 seconds at the Flex's measured 16.84 microseconds a product.
+
+The claim it leaves does not have the constants of the gates' forms yet, and the bits' weights are not worked out. Both need the circuit's wires, which the next stage reads (not built).
 
 ## Ideas tried and dropped
 

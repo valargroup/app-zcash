@@ -63,6 +63,7 @@ typedef struct {
 
 typedef struct {
   exchange_t stream;
+  transcript_t opening;  // The next stream's transcript, which takes this one's bytes.
   const gate_claim_t* gates;
   const bit_claim_t* bits;
   bitz_checks_t checks;
@@ -115,7 +116,8 @@ bitz_stage_result_t bitz_stage_pass(bitz_stage_t* s, const witness_input_t* inpu
                                     const commit_seeds_t* seeds, uint8_t out[BITZ_STAGE_OUT],
                                     uint32_t* length);
 
-// Writes the claim once the stage is done, and forgets the rest.
-void bitz_stage_end(bitz_stage_t* s, bitz_claim_t* claim);
+// Writes the claim once the stage is done, and the transcript of the opening's second stream,
+// which has taken all of this one. Forgets the rest.
+void bitz_stage_end(bitz_stage_t* s, bitz_claim_t* claim, transcript_t* opening);
 
 #endif
