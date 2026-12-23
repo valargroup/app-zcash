@@ -149,7 +149,7 @@ Working out the Bonsai public key is 1,024 one-time keys, or about 296,000 BLAKE
 
 ### The two apps on a Flex
 
-A short check on 22 December, over HID, with the device's own key.
+Short checks on 22 December, over HID, with the device's own key.
 
 | | Time |
 |---|---|
@@ -159,7 +159,8 @@ A short check on 22 December, over HID, with the device's own key.
 
 - In the first try the Zcash app closed 34 seconds into pairing. It handled none of the device's events while it built the Bonsai key, and a device most likely closes an app for that. The app now handles one every 16 leaves and before each note it checks, and the second try paired.
 - The call from one app to the other works, and so does the change of USB stack with it.
-- The device locked within 4 seconds of the call, and again within 4 seconds of the proof being stopped. Its own auto-lock is 2 minutes. Both came right after `os_io_stop`, but the cause is not known. After an unlock the proof app carried on.
+- The device asks for its PIN again as one app hands over to the other: within about 2 seconds of the user signing in the Zcash app, in all four tries, and within about 5 seconds of "Hold to stop", in all three. Its own auto-lock is 2 minutes, and two of the stops came just after that one too. After the PIN the proof app carried on.
+- The cause is not known. Three changes did not stop it: leaving USB up around the call, putting the lock off by 2 minutes at each handover, and waiting for the user's finger to leave the screen. Only the first is kept, because Ledger's Exchange app calls coin apps that way and it is less code. Two small test apps that made the same kind of call did not lock in the 8 seconds they waited.
 - While the proof app waits for an answer to its question it does not put the lock off, so the auto-lock can come there too.
 
 ### Flash
@@ -630,7 +631,7 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **No device has finished a proof with the two apps.** A Flex ran the first two minutes of one, and it locks as one app hands over to the other (see The two apps on a Flex). A missing proof app has not been tried. No other device has run the two, nor has the emulator run any but the Flex's.
+- **No device has finished a proof with the two apps.** A Flex ran the first two minutes of one, and it asks for the PIN again as one app hands over to the other (see The two apps on a Flex). A missing proof app has not been tried. No other device has run the two, nor has the emulator run any but the Flex's.
 - **The proof app trusts its caller.** Any app on the device can call it with a Bonsai key and a SigHash of its own, and it asks the user only whether to start. With the viewing key, a proof the user agreed to there could move the account's spending to someone else's key. Ledger's Exchange app and the coin apps rely on Ledger's review of each app in the same way, and an app allowed the path 32'/133' could derive the spending key itself. The proof app could derive the Bonsai key and refuse any other, but has 1,965 bytes left.
 - **The proof app has 356 bytes of stack to spare** on the Flex, with the Zcash app's share on it.
 - **The demo's chain is not Zcash.** It checks the proofs and the key switch as Vizor's demo does. Signing a payment with the new key is not here.

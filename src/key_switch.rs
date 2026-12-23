@@ -11,7 +11,7 @@
 use arrayvec::ArrayVec;
 use ledger_device_sdk::hash::{HashInit as _, blake2::Blake2b_256};
 use ledger_device_sdk::log::error;
-use ledger_device_sdk::sys::{os_io_stop, os_lib_call};
+use ledger_device_sdk::sys::os_lib_call;
 use ledger_zcash_crypto::bonsai::{BONSAI_PUBLIC_KEY_SIZE, bonsai_public_key};
 use ledger_zcash_crypto::orchard::{
     ORCHARD_ENC_CIPHERTEXT_SIZE, ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE, ORCHARD_NOTE_PLAINTEXT_SIZE,
@@ -655,9 +655,6 @@ pub fn prove(key_switch: &KeySwitch) -> ! {
         &raw const key_switch as u32,
     ];
     // SAFETY: the call's pointers are to this frame, which outlives it. No static is read after it.
-    unsafe {
-        os_io_stop();
-        os_lib_call(call.as_mut_ptr());
-    }
+    unsafe { os_lib_call(call.as_mut_ptr()) };
     ledger_device_sdk::sys::exit_app(0)
 }

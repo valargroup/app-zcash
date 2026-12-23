@@ -376,7 +376,6 @@ static NORETURN void answer_call(const call_t* call) {
       }
     }
     END_TRY;
-    os_io_stop();
   }
   // The caller gets all of this app's RAM back, and the run left secrets in it.
   stack_paint();

@@ -337,7 +337,7 @@ def main():
             open(args.response, "wb").write(data)
             print(f"paired, response {len(data)} bytes")
             sys.exit(0)
-        print("the user approved the key switch in the Zcash app", flush=True)
+        print("the user approved the key switch in the Zcash app, and has to tap Start in the proof app", flush=True)
         # The proof app sets USB up again, and a command sent before that is lost.
         if not link.reconnect():
             sys.exit("the device did not come back")
