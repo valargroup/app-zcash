@@ -85,7 +85,8 @@ gate_stage_result_t gate_stage_pass(gate_stage_t* s, const witness_input_t* inpu
                                     const commit_seeds_t* seeds);
 
 // Writes what the stage made once it is done, and forgets the rest: the transcript for the
-// next stage, the proof's first nonce, the stage's bytes of the proof, and the claim.
+// next stage, the proof's first nonce, the stage's bytes of the proof, and the claim. With
+// no `proof` the caller has taken the bytes from the stage's own `proof` already.
 void gate_stage_end(gate_stage_t* s, transcript_t* transcript, uint64_t* nonce,
                     uint8_t proof[GATE_STAGE_PROOF], gate_claim_t* claim);
 

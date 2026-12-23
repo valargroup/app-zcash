@@ -5,3 +5,4 @@ __pycache__/
 *.dSYM/
 # Written by sim/build.sh: the statement's files, from orchard.
 data/
+curve_table.h

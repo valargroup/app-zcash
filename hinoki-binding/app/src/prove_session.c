@@ -1,0 +1,292 @@
+// One run of prove.c's prover, for a build with STAGES. Every secret stays on the device: the
+// host holds public data, which the stages check when they read it back, and takes the proof.
+// The requests are in session.h.
+
+#ifdef STAGES
+
+#include <string.h>
+
+#include "cx.h"
+#include "io.h"
+#include "os.h"
+#include "os_io_legacy.h"
+#include "os_utils.h"
+#include "prove.h"
+#include "screen.h"
+#include "session.h"
+#include "usbd_ledger.h"
+#include "ux.h"
+
+// The run's memory, what it drew at random and the key it proves. All are cleared when the
+// run ends.
+static prove_t memory;
+static prove_seeds_t seeds;
+static witness_input_t input;
+
+// The request being built: a header, and a record with its tag at most.
+#define REQUEST_HEADER 6
+#define REQUEST_BYTES (HOST_BUFFER + HOST_TAG)
+static uint8_t request[REQUEST_HEADER + REQUEST_BYTES];
+// The bytes of the host's last answer, in the command buffer.
+static const uint8_t* answer;
+
+// As session.c's: requests between the calls that put off the device's auto-lock and
+// power-off, and how far each call puts off the lock.
+#define LOCK_DELAY_EVERY 64
+#define LOCK_DELAY_MS 120000
+// The requests this run has made.
+static uint32_t asks;
+
+// The stage the run is in and the passes it has made of it.
+static prove_stage_t stage_now;
+static uint32_t stage_passes;
+static uint32_t percent_shown;
+
+// For the host's log.
+static const char* const STAGE_NAMES[PROVE_STAGES] = {
+    "Commitment",     "Pallas gates", "Bit sumcheck",  "Opening: BitZ",       "Opening: hash circuit",
+    "Opening: weights", "Opening: ring switch", "Opening: trace packing", "Opening: rows",
+};
+// A stage's passes, from `hinoki-probe stages`, and about its share of a run's time in
+// percent, from the emulator. Only the progress on the screen depends on either.
+static const uint16_t STAGE_PASSES[PROVE_STAGES] = {272, 9, 61, 514, 18, 1, 28, 1, 433};
+static const uint8_t STAGE_SHARE[PROVE_STAGES] = {20, 1, 5, 22, 1, 10, 18, 1, 22};
+
+// Bounds of the app's stack, from the linker.
+extern uint8_t _stack;
+extern uint8_t _estack;
+
+#define STACK_PAINT 0xa5
+
+// Marks the unused stack, so that stack_used can tell how deep the run went.
+static void stack_paint(void) {
+  volatile uint8_t here;
+  for (uint8_t* at = &_stack; at < (uint8_t*)&here - 64; at++) {
+    *at = STACK_PAINT;
+  }
+}
+
+// The most stack used since stack_paint, in bytes.
+static uint32_t stack_used(void) {
+  uint8_t* at = &_stack;
+  while (at < &_estack && *at == STACK_PAINT) {
+    at++;
+  }
+  return (uint32_t)(&_estack - at);
+}
+
+// Puts off the device's auto-lock and restarts its power-off timer. A run outlasts both, and
+// a locked device refuses the host's answers.
+static void stay_awake(void) {
+  G_ux_params.ux_id = BOLOS_UX_DELAY_LOCK;
+  G_ux_params.u.lock_delay.delay_ms = LOCK_DELAY_MS;
+  G_ux_params.len = sizeof(G_ux_params.u.lock_delay);
+  os_ux(&G_ux_params);
+  G_ux_params.ux_id = BOLOS_UX_WAKE_UP;
+  G_ux_params.len = 0;
+  os_ux(&G_ux_params);
+}
+
+// Starts to send `length` bytes of `request` and a status, as session.c's send_request.
+static void send_request(uint32_t length, uint16_t status) {
+  bool webusb = G_io_app.apdu_media == IO_APDU_MEDIA_USB_WEBUSB;
+  memcpy(G_io_tx_buffer, request, length);
+  U2BE_ENCODE(G_io_tx_buffer, length, status);
+  USBD_LEDGER_send(webusb ? USBD_LEDGER_CLASS_WEBUSB : USBD_LEDGER_CLASS_HID,
+                   webusb ? OS_IO_PACKET_TYPE_USB_WEBUSB_APDU : OS_IO_PACKET_TYPE_USB_HID_APDU,
+                   G_io_tx_buffer, length + 2, 0);
+  os_io_set_reply_pending(false);
+}
+
+// Sends `length` bytes of `request`, again for each REPEAT command, and waits for the host's
+// answer, a CONTINUE command in the short form or the extended one. Returns the answer's
+// length and leaves `answer` at its bytes, or returns -1 when the host answered out of turn.
+static int ask(uint32_t length) {
+  if (++asks % LOCK_DELAY_EVERY == 0) {
+    stay_awake();
+  }
+  send_request(length, 0x9000);
+  int received = io_recv_command();
+  while (received >= 4 && G_io_apdu_buffer[0] == SESSION_CLA &&
+         G_io_apdu_buffer[1] == SESSION_INS_REPEAT) {
+    send_request(length, SESSION_SW_REPEATED);
+    received = io_recv_command();
+  }
+  if (received < 5 || G_io_apdu_buffer[0] != SESSION_CLA ||
+      G_io_apdu_buffer[1] != SESSION_INS_CONTINUE) {
+    return -1;
+  }
+  if (G_io_apdu_buffer[4] == received - 5) {
+    answer = G_io_apdu_buffer + 5;
+    return received - 5;
+  }
+  if (received < 7 || G_io_apdu_buffer[4] != 0 ||
+      (G_io_apdu_buffer[5] << 8 | G_io_apdu_buffer[6]) != received - 7) {
+    return -1;
+  }
+  answer = G_io_apdu_buffer + 7;
+  return received - 7;
+}
+
+// Sends the first `header` bytes of `request` and `length` more after them. The host answers
+// with nothing. Returns 0, or 1 when the host fails.
+static int put(uint32_t header, const uint8_t* bytes, uint32_t length) {
+  memcpy(request + header, bytes, length);
+  return ask(header + length) != 0;
+}
+
+// host_data.h's `ask`.
+static int host_ask(void* to, const uint8_t* bytes, uint32_t length) {
+  UNUSED(to);
+  while (length > 0) {
+    uint32_t part = MIN(length, (uint32_t)REQUEST_BYTES);
+    request[0] = REQUEST_WEIGHTS;
+    request[1] = length > part;
+    if (put(2, bytes, part)) {
+      return 1;
+    }
+    bytes += part;
+    length -= part;
+  }
+  return 0;
+}
+
+// host_data.h's `read`.
+static int host_read(void* to, host_stream_t stream, uint32_t offset, uint8_t* out,
+                     uint32_t length) {
+  UNUSED(to);
+  while (length > 0) {
+    uint32_t part = MIN(length, (uint32_t)REQUEST_BYTES);
+    request[0] = REQUEST_READ;
+    request[1] = (uint8_t)stream;
+    memcpy(request + 2, &offset, 4);
+    request[6] = (uint8_t)part;
+    request[7] = (uint8_t)(part >> 8);
+    if (ask(8) != (int)part) {
+      return 1;
+    }
+    memcpy(out, answer, part);
+    out += part;
+    offset += part;
+    length -= part;
+  }
+  return 0;
+}
+
+// host_data.h's `write`.
+static int host_write(void* to, host_stream_t stream, uint32_t offset, const uint8_t* data,
+                      uint32_t length) {
+  UNUSED(to);
+  while (length > 0) {
+    uint32_t part = MIN(length, (uint32_t)REQUEST_BYTES);
+    request[0] = REQUEST_KEEP;
+    request[1] = (uint8_t)stream;
+    memcpy(request + 2, &offset, 4);
+    if (put(REQUEST_HEADER, data, part)) {
+      return 1;
+    }
+    data += part;
+    offset += part;
+    length -= part;
+  }
+  return 0;
+}
+
+// prove.h's `proof`.
+static int on_proof(void* to, int second, const uint8_t* bytes, uint32_t length) {
+  UNUSED(to);
+  while (length > 0) {
+    uint32_t part = MIN(length, (uint32_t)REQUEST_BYTES);
+    request[0] = second ? REQUEST_SECOND : REQUEST_PROOF;
+    if (put(1, bytes, part)) {
+      return 1;
+    }
+    bytes += part;
+    length -= part;
+  }
+  return 0;
+}
+
+// Draws the run's progress when it has moved by a percent.
+static void update_progress(void) {
+  uint32_t before = 0;
+  for (uint32_t stage = 0; stage < stage_now; stage++) {
+    before += STAGE_SHARE[stage];
+  }
+  uint32_t passes = STAGE_PASSES[stage_now];
+  uint32_t percent = before + STAGE_SHARE[stage_now] * MIN(stage_passes, passes) / passes;
+  percent = MIN(percent, 99);
+  if (percent == percent_shown) {
+    return;
+  }
+#ifdef HAVE_SE_TOUCH
+  // A new screen would start a hold of its button over.
+  io_touch_info_t touch;
+  touch_get_last_info(&touch);
+  if (touch.state == SEPROXYHAL_TAG_FINGER_EVENT_TOUCH) {
+    return;
+  }
+#endif
+  show_progress(percent);
+  percent_shown = percent;
+}
+
+// prove.h's `pass`: tells the host of the pass, with the stage's name when it is the stage's
+// first. That keeps the device listening to its screen and to USB between passes, which can
+// be seconds apart with no other request.
+static int on_pass(void* to, prove_stage_t stage) {
+  UNUSED(to);
+  uint32_t length = 1;
+  if (stage != stage_now) {
+    stage_now = stage;
+    stage_passes = 0;
+    const char* name = (const char*)PIC(STAGE_NAMES[stage]);
+    length += strlen(name);
+    memcpy(request + 1, name, length - 1);
+  }
+  stage_passes++;
+  stay_awake();
+  update_progress();
+  request[0] = REQUEST_STAGE;
+  return ask(length) != 0;
+}
+
+void session_wipe(void) {
+  explicit_bzero(&memory, sizeof(memory));
+  explicit_bzero(&seeds, sizeof(seeds));
+  explicit_bzero(&input, sizeof(input));
+}
+
+// The key is made up, as session.c's: PROTOTYPE_KEY is `hinoki-probe`'s default, so that it
+// can check the proof.
+#define PROTOTYPE_KEY 0x17
+void session_run(void) {
+  // A constant that holds addresses is linked at one address and runs at another.
+  const prove_link_t link = {
+      .host = {.ask = PIC(host_ask), .read = PIC(host_read), .write = PIC(host_write)},
+      .proof = PIC(on_proof),
+      .pass = PIC(on_pass),
+  };
+  memset(input.key, PROTOTYPE_KEY, sizeof(input.key));
+  memset(input.extra, 0x2a, sizeof(input.extra));
+  memset(input.signed_message, 0x5c, sizeof(input.signed_message));
+  cx_trng_get_random_data((uint8_t*)&seeds, sizeof(seeds));
+  asks = percent_shown = 0;
+  stage_now = PROVE_STAGES;
+  stack_paint();
+  show_progress(0);
+  int stopped = prove_run(&memory, &input, &seeds, &link);
+  session_wipe();
+
+  uint32_t report[3] = {(uint32_t)(stopped == 0 ? 1 : -stopped), stack_used(), asks};
+  request[0] = REQUEST_DONE;
+  memcpy(request + 1, report, sizeof(report));
+  io_send_response_pointer(request, 1 + sizeof(report), 0x9000);
+}
+
+void session_failed(uint16_t status) {
+  session_wipe();
+  io_send_sw(status);
+}
+
+#endif

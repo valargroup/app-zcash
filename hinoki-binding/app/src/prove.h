@@ -65,7 +65,7 @@ typedef struct {
   transcript_t transcript;  // The proof's, then the second stream's.
   uint8_t root[32];
   uint8_t values[32];             // The commitment's binding values.
-  uint8_t out[GATE_STAGE_PROOF];  // The most of the proof that a pass writes.
+  uint8_t out[BITZ_STAGE_OUT];    // The most of the proof that a pass writes.
   union {
     gate_claim_t gates;
     trace_claim_t trace;
@@ -98,6 +98,10 @@ typedef struct {
     open_stage_t open;
   } rest;
 } prove_t;
+
+_Static_assert(BIT_STAGE_OUT <= BITZ_STAGE_OUT && BINARY_STAGE_OUT <= BITZ_STAGE_OUT &&
+                   RING_STAGE_OUT <= BITZ_STAGE_OUT && OPEN_STAGE_OUT <= BITZ_STAGE_OUT,
+               "a pass's bytes fit");
 
 // Writes the proof for `input` through `link`. Returns 0, or one more than the stage that
 // stopped: a call failed, or the host's data did not pass a check. Clears `p` either way.

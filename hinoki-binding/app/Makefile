@@ -15,6 +15,14 @@ APPVERSION   = "$(APPVERSION_M).$(APPVERSION_N).$(APPVERSION_P)"
 
 APP_SOURCE_PATH += src
 
+# STAGES=1 builds another app from these sources: prove.c's prover, which keeps every secret
+# on the device and has no paged memory (src/prove_session.c). It has a name of its own so that
+# a device can hold both.
+ifeq ($(STAGES),1)
+APPNAME = "Hinoki stages"
+DEFINES += STAGES WITNESS_TABLE
+endif
+
 ICON_NANOSP = icons/app_14px.gif
 ICON_NANOX  = icons/app_14px.gif
 ICON_STAX   = icons/app_32px.gif
@@ -74,6 +82,14 @@ CFLAGS += -Oz
 # The seal runs for every page that crosses USB, the page cache for every memory access and the
 # field arithmetic for every product, so those are built for speed.
 %cx_chacha.o %cx_blake3.o %cx_blake3_ref.o %pg_cache.o %gf.o: CFLAGS += -O2
+# A build with STAGES has flash to spare, and a run is these files' loops.
+ifeq ($(STAGES),1)
+STAGE_FILES = blake3_chunk field witness witness_bits witness_window hash_bits cell_bits \
+    commit_message commit_rows commit_root commit_bind commit_stage transcript exchange gf_ops \
+    gate_key gate_stage bit_stage bitz_checks bitz_stage binary_stage host_data steps \
+    weight_check project_stage ring_stage trace_stage open_weights open_stage
+$(addprefix %,$(addsuffix .o,$(STAGE_FILES))): CFLAGS += -O2
+endif
 # FAST=1 builds the generated prover for speed too. Like a store, that takes more flash than the
 # SDK allows an app (see FLASH in build.sh).
 ifeq ($(FAST),1)

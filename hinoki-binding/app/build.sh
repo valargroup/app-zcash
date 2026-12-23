@@ -31,6 +31,8 @@ cp build/dev/prover.h "$gen/"
 sed 's|#include <setjmp.h>|#include "exceptions.h"|' "$(brew --prefix wabt)/include/wasm-rt.h" \
     > "$gen/wasm-rt.h"
 python3 rt/gf_tables.py app/src/rt/gf_powers.h
+# A build with STAGES=1 makes the witness from a table.
+python3 app/curve_table.py > "$gen/curve_table.h"
 cp rt/pg.h rt/pg_cache.h rt/pg_cache.c rt/pg_override.h rt/gf.h rt/gf.c app/src/rt/
 
 case "$target" in

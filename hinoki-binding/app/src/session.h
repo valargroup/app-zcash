@@ -25,13 +25,35 @@
 // with, the app answers 0x6d00.
 //
 // The commands come over HID or the SDK's WebUSB interface, whichever the host uses.
+//
+// A build with STAGES is another prover behind the same commands: prove.c's, which keeps every
+// secret on the device (prove_session.c). Its class byte is its own, so that neither app takes
+// a command meant for the other. Its requests:
+//
+//   REQUEST_READ    as above, of one of host_data.h's streams.
+//   REQUEST_KEEP    a stream, an offset (u32) and bytes, which the host keeps at that offset of
+//                   the stream for a later REQUEST_READ. The host answers with nothing.
+//   REQUEST_WEIGHTS as above. The host then serves the derived wires' weights as the stream
+//                   HOST_DERIVED, and the slots' as HOST_SLOTS in the order of the slots'
+//                   addresses.
+//   REQUEST_STAGE   the name of the stage that starts, or no name for one more pass of the
+//                   stage the run is in. The host answers with nothing.
+//   REQUEST_PROOF   the proof's next bytes, up to the opening's second stream.
+//   REQUEST_SECOND  the next bytes of that stream, which the proof holds after their length
+//                   (u32). The host writes the length when the run is done.
+//   REQUEST_DONE    the result (i32), which is 1 or minus one more than the stage that
+//                   stopped (prove.h), then the stack used and the requests made.
 
 #ifndef SESSION_H
 #define SESSION_H
 
 #include <stdint.h>
 
+#ifdef STAGES
+#define SESSION_CLA 0xd8
+#else
 #define SESSION_CLA 0xe0
+#endif
 #define SESSION_INS_START 0x10
 #define SESSION_INS_CONTINUE 0x11
 #define SESSION_INS_REPEAT 0x12
@@ -45,6 +67,8 @@ enum {
   REQUEST_PROOF = 5,
   REQUEST_DONE = 6,
   REQUEST_WEIGHTS = 7,
+  REQUEST_KEEP = 8,
+  REQUEST_SECOND = 9,
 };
 
 // Runs the prover to its end, answering the START command and every command after it.

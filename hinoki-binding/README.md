@@ -40,10 +40,10 @@ A build can also keep pages in the app's own flash, between RAM and the host (`P
 
 - `core/` is the prover as a `wasm32` library. `core/src/plonk/hinoki` is halo2's prover, at the path its own visibility rules expect. The changes made for the Ledger are marked `Ledger:`.
 - `rt/` is the paged memory (`pg_cache.c`), the hooks that point `wasm2c`'s loads and stores at it, and the native field arithmetic (`gf.c`). `rt/prover_wasm.sh` builds the prover's WebAssembly as a device gets it, for the app, the simulator and the leak check alike.
-- `app/` is the Ledger app. `app/src/session.h` describes the protocol. `app/src/witness.c` makes the witness, in the order `app/order.py` writes to `order.h`.
-- `host/serve.py` is the host side. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs the app in the emulator, and `host/device.sh` loads it on a Ledger and runs it there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_webusb.py` has the emulator serve WebUSB's endpoints.
+- `app/` is the Ledger app. `app/src/session.h` describes the protocol. `app/src/witness.c` makes the witness, in the order `app/order.py` writes to `order.h`. `app/src/prove.c` is another prover, which keeps every secret on the device, and `STAGES=1` builds the app around it (see The stages as an app).
+- `host/serve.py` is the host side, and `host/stages.py` is the host side of a build with `STAGES=1`. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs the app in the emulator, and `host/device.sh` loads it on a Ledger and runs it there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_webusb.py` has the emulator serve WebUSB's endpoints.
 - `sim/` runs the same paged prover on the Mac with counters and a miss profile. `sim/trace.sh` checks whether page requests follow secrets, and `sim/diverge.py` finds the first access that does. `sim/check.sh` runs that and the proof check after a rebuild. `sim/profile.sh` prints where a stage's page misses come from. `sim/model.c` replays a page trace under other cache sizes and policies. `sim/public.py` compares the pages moved by runs under different secrets, to find the ones whose contents are public.
-- `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream and, for the simulator, a witness. `sites` writes `app/src/hash_sites.h` and `steps` writes `app/src/cell_steps.h` (see The hashes' bits without the schedule and The cells' bits without the key's program). `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard. `stages` checks the app's stages after the commitment against the prover's own proof (see The two sumchecks from a key and the seeds).
+- `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream, the slots' addresses for `host/stages.py` and, for the simulator, a witness. `sites` writes `app/src/hash_sites.h` and `steps` writes `app/src/cell_steps.h` (see The hashes' bits without the schedule and The cells' bits without the key's program). `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard. `stages` checks the app's stages after the commitment against the prover's own proof (see The two sumchecks from a key and the seeds).
 - `data/` is written by `sim/data.sh` with the probe: those files for a made-up spending key, and for two more.
 
 ## Build and run
@@ -584,7 +584,7 @@ The table comes from matching values, not from the BLAKE2b gadget's rules. Where
 
 Built for the Flex's processor on its own (`arm-none-eabi-gcc -Os -mcpu=cortex-m35p`) it is 2,340 bytes, 986 of them tables, and uses 528 bytes of stack. In the app the linker leaves it out while nothing calls it, so the Flex app is the same 404,067 bytes.
 
-The table is a constant that holds the addresses of its three parts. An app's constants are linked at one address and run at another, so the generator reads those addresses through the SDK's `PIC`. Neither the Mac nor the emulator can show a missing `PIC`, since both run the code where it was linked. One call takes 9.9 microseconds on the build machine and 16.1 ms on a Flex, where it writes the same bits (see the cells' section).
+The table is a constant that holds the addresses of its three parts. An app's constants are linked at one address and run at another, so the generator reads those addresses through the SDK's `PIC`. The Mac cannot show a missing `PIC`, and the emulator did not show this one. One call takes 9.9 microseconds on the build machine and 16.1 ms on a Flex, where it writes the same bits (see the cells' section).
 
 ### The cells' bits without the key's program
 
@@ -848,7 +848,49 @@ Built for the Flex's processor (measured, not run): 9,114 bytes of flash and 918
 
 What the host does for this prover, all of it public and all of it checked on the device: it holds the schedule, works out the hash circuit's weights, and keeps the masks' weights and the trees' hashes that the device hands it. No secret leaves the device, sealed or not.
 
-The app does not call these stages yet.
+### The stages as an app
+
+`app/src/prove.c` runs the stages in the proof's order, from a key and a run's seeds (`prove_run`). It hands its caller the proof's bytes, calls it before each pass, and asks it for the host's data.
+
+The stages' states take turns in one block of memory, 24,520 bytes on the Flex's processor. So do the claims the stages leave, each kept until the last stage that reads it.
+
+| Claim | Bytes | Written by | Last read by |
+| --- | ---: | --- | --- |
+| Gates | 1,760 | gate stage | ring switch |
+| Bits | 952 | bit stage | ring switch |
+| BitZ | 1,144 | BitZ stage | ring switch |
+| Binary | 1,248 | binary stage | trace packing |
+| Projection | 96 | projection | ring switch |
+| Ring switch | 368 | ring switch | trace packing |
+| Trace packing | 1,624 | trace packing | opening |
+
+`app/build.sh flex STAGES=1` builds another app from the same sources, "Hinoki stages", with `app/src/prove_session.c` where the paged prover's session is. It has no paged memory and none of the generated prover. The default build is the same 404,067 bytes as before.
+
+- **The device** draws the run's seeds from its random generator, runs `prove_run`, and clears the block when the run ends or stops. The key is made up, as the paged app's.
+- **The host** (`host/stages.py`) serves the schedule and works out the hash circuit's weights with the helper the paged prover uses. It keeps the records the device hands it and puts the proof together. It holds nothing sealed, because nothing secret reaches it.
+- **Each pass tells the host** it has started, so the device listens to its screen and to USB every few seconds at most.
+
+In the emulator (`STAGES=1 host/speculos.sh flex build/stages/app.elf stages`) the app writes a proof of 59,990 bytes and the verifier accepts it. A proof's size moves by a few hundred bytes with the rows it opens.
+
+| Stage | Passes | Requests |
+| --- | ---: | ---: |
+| Commitment | 272 | 275 |
+| Pallas gates | 9 | 15 |
+| Bit sumcheck | 61 | 83 |
+| BitZ | 514 | 1,128 |
+| Hash circuit | 18 | 36 |
+| Its weights | 1 | 25,119 |
+| Ring switch | 28 | 43,653 |
+| Trace packing | 1 | 64 |
+| Opening of the commitment | 432 | 2,876 |
+
+That is 73,249 requests, with 17.1 MB to the device and 0.8 MB from it. The paged prover's Flex build made 325,529 requests in the emulator, with 77 MB to the device and 45 MB from it.
+
+The app is 376,418 bytes of flash, of which 198 KB are the gate stage's tables and the witness's curve table. Its data take 29,464 of the Flex's 36,864 bytes of RAM, which leaves a stack of 7,400. The run used 5,920 of it (measured in the emulator).
+
+It has not run on a device, and the emulator does not say how long a device takes.
+
+The session's callbacks are a constant that holds addresses, so it passes them through the SDK's `PIC`. The emulator stopped at the first call without it.
 
 ## Ideas tried and dropped
 

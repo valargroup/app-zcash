@@ -44,20 +44,21 @@ static int stages(prove_t* p, const witness_input_t* input, const prove_seeds_t*
     return 1 + PROVE_COMMIT;
   }
 
-  // The proof's first nonce and the stage's bytes after their length.
+  // The proof's first nonce and the stage's bytes after their length, from the stage's own
+  // state, which has them whole.
   gate_stage_t* gates = &p->rest.claims.stage.gate;
   uint8_t head[12];
   uint64_t nonce;
   uint32_t size = GATE_STAGE_PROOF;
   gate_stage_start(gates, p->root, p->values);
   PASSES(PROVE_GATES, gate_stage_pass(gates, input, commit), 0);
-  gate_stage_end(gates, &p->transcript, &nonce, p->out, &p->first.gates);
-  memcpy(head, &nonce, 8);
+  memcpy(head, &gates->nonce, 8);
   memcpy(head + 8, &size, 4);
   if (link->proof(link->to, 0, head, sizeof(head)) ||
-      link->proof(link->to, 0, p->out, GATE_STAGE_PROOF)) {
+      link->proof(link->to, 0, gates->proof, GATE_STAGE_PROOF)) {
     return 1 + PROVE_GATES;
   }
+  gate_stage_end(gates, &p->transcript, &nonce, NULL, &p->first.gates);
 
   bit_stage_t* bits = &p->rest.claims.stage.bit;
   bit_stage_start(bits, &p->transcript, &p->first.gates);

@@ -420,7 +420,9 @@ void gate_stage_end(gate_stage_t* s, transcript_t* transcript, uint64_t* nonce,
                     uint8_t proof[GATE_STAGE_PROOF], gate_claim_t* claim) {
   memcpy(transcript, &s->transcript, sizeof(*transcript));
   *nonce = s->nonce;
-  memcpy(proof, s->proof, GATE_STAGE_PROOF);
+  if (proof != NULL) {
+    memcpy(proof, s->proof, GATE_STAGE_PROOF);
+  }
   memcpy(claim, &s->claim, sizeof(*claim));
   explicit_bzero(s, sizeof(*s));
 }

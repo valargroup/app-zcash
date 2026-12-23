@@ -1,3 +1,6 @@
+// The paged prover's run. A build with STAGES has prove_session.c in its place.
+#ifndef STAGES
+
 #include "session.h"
 
 #include <string.h>
@@ -479,3 +482,5 @@ void session_failed(uint16_t status) {
   session_wipe();
   io_send_sw(status);
 }
+
+#endif

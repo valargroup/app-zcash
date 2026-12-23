@@ -915,7 +915,13 @@ fn main() -> ExitCode {
                 witness.len()
             );
             fs::create_dir_all(directory).expect("the directory");
-            for (name, bytes) in [("key", key), ("steps", steps), ("witness", witness)] {
+            // Where each slot's weight goes in what a host serves the staged prover: see
+            // host/stages.py.
+            let addresses: Vec<u8> =
+                core_key().binary_addresses().into_iter().flat_map(u32::to_le_bytes).collect();
+            for (name, bytes) in
+                [("key", key), ("steps", steps), ("witness", witness), ("addresses", addresses)]
+            {
                 fs::write(directory.join(format!("binding_{name}.bin")), bytes).expect("a file");
             }
             ExitCode::SUCCESS
