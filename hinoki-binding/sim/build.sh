@@ -6,6 +6,8 @@
 # STORE=<pages> adds a store of that many pages (see the store in rt/pg_cache.c). CORE_OPT=<z, s,
 # 2 or 3> takes the prover as a device build at that level gets it (see rt/prover_wasm.sh).
 # Without it the prover is built at level 3 with no size pass, which is quicker to build and run.
+# CORE_FEATURES=<features> turns on features of the prover core (see rt/prover_wasm.sh). Without
+# CORE_OPT, add REBUILD=1 when the features change.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # In the Zcash app's repository cargo also reads the app's settings, whose flags need a nightly
@@ -24,7 +26,8 @@ wasm=core/target/wasm32-unknown-unknown/release/hinoki_core.wasm
 if [ -n "${CORE_OPT:-}" ]; then
     wasm=$(rt/prover_wasm.sh "$CORE_OPT" "$CORE_OPT")
 elif [ ! -f build/prover.c ] || [ "${REBUILD:-}" = 1 ]; then
-    (cd core && cargo +1.97.1 build --release --target wasm32-unknown-unknown)
+    (cd core && cargo +1.97.1 build --release --target wasm32-unknown-unknown \
+        ${CORE_FEATURES:+--features "$CORE_FEATURES"})
 fi
 if [ ! -f build/prover.c ] || [ "$wasm" -nt build/prover.c ] || [ "${REBUILD:-}" = 1 ]; then
     wasm2c "$wasm" -o build/prover.c --module-name=prover
