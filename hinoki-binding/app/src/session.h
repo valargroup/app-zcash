@@ -32,8 +32,8 @@
 // The commands come over HID or the SDK's WebUSB interface, whichever the host uses.
 //
 // A build with STAGES is another prover behind the same commands: prove.c's, which keeps every
-// secret on the device (prove_session.c). Its class byte is its own, so that neither app takes
-// a command meant for the other. Its requests:
+// secret on the device (prove_session.c). Its class byte is its own, so that neither build takes
+// a command from the other's host. Its requests:
 //
 //   REQUEST_READ    as above, of one of host_data.h's streams.
 //   REQUEST_KEEP    a stream, an offset (u32) and bytes, which the host keeps at that offset of
