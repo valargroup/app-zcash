@@ -762,7 +762,7 @@ Built for the Flex's processor on its own (measured, not run):
 
 The deepest frame is 1,664 bytes. The stage reads both earlier claims, so with them it is about 22.1 KB against about 23 KB. A window of every eighth row would be 4.1 KB less for 204 more witnesses, about 2.4 minutes on a Flex (estimated from a measured witness).
 
-Its time on a Flex is not measured. It has run in the emulator inside the staged app, and not on a device.
+On a Flex it takes 21 minutes 22 seconds inside the staged app (measured, see The stages as an app).
 
 The opening's second stream starts by taking all of the first as one message. The stage keeps that stream's transcript beside its own and feeds it each byte it writes (`exchange_follow`), so the host never hands the first stream back.
 
@@ -888,7 +888,26 @@ That is 73,249 requests, with 17.1 MB to the device and 0.8 MB from it. The page
 
 The app is 376,418 bytes of flash, of which 198 KB are the gate stage's tables and the witness's curve table. Its data take 29,464 of the Flex's 36,864 bytes of RAM, which leaves a stack of 7,400. The run used 5,920 of it (measured in the emulator).
 
-It has not run on a device, and the emulator does not say how long a device takes.
+On a Flex over HID, on 23 December, the app wrote a proof of 59,286 bytes in 58 minutes 23 seconds, and the verifier accepts it (measured). The paged prover took 105 minutes 51 seconds on the same Flex over the same link.
+
+| Stage | Passes | Requests | Time |
+| --- | ---: | ---: | ---: |
+| Commitment | 272 | 275 | 6 min 57 s |
+| Pallas gates | 9 | 15 | 10 s |
+| Bit sumcheck | 61 | 83 | 1 min 50 s |
+| BitZ | 514 | 1,128 | 21 min 22 s |
+| Hash circuit | 18 | 36 | 1 min 23 s |
+| Its weights | 1 | 25,119 | 6 min 12 s |
+| Ring switch | 28 | 43,653 | 12 min 11 s |
+| Trace packing | 1 | 64 | 6 s |
+| Opening of the commitment | 432 | 2,826 | 8 min 11 s |
+
+- **The run** made 73,199 requests, with 17.1 MB to the device and 0.8 MB from it. The Flex did not lock and the link did not drop.
+- **The stack** went 5,928 bytes deep of 7,400, eight more than in the emulator.
+- **The weights and the ring switch are mostly the link.** Their 68,772 requests took 18 minutes 23 seconds, 16.0 ms each. At the paged prover's packet times the whole run's link time is about 15 minutes (estimated, this run did not time its packets).
+- **The emulator's times were no guide.** The Flex took 8 to 13 times as long as the emulator for the stages that mostly hash and make the witness, 32 times for BitZ and 104 times for the hash circuit, whose time is products in the large field.
+
+The app's code takes 735 blocks of 512 bytes on the device, 376,320 bytes (from its install script).
 
 The session's callbacks are a constant that holds addresses, so it passes them through the SDK's `PIC`. The emulator stopped at the first call without it.
 
