@@ -10,19 +10,15 @@
 #define STEPS_H
 
 #include "host_data.h"
+#include "schedule.h"
 #include "transcript.h"
 
 enum {
-  STEPS_LENGTH = 421552,  // The schedule's bytes.
-  STEPS_BUFFER = 240,     // The bytes of one read.
-  STEPS_WIRES = 96,       // The most wires the forms of one step have together.
-  STEPS_GATES = 132733,
-  STEPS_PRODUCTS = 92947,
-  STEPS_DERIVED = 187031,
-  STEPS_SLOTS = 163325,
-  STEP_GATE = 1,          // A step's kinds: a gate with one form,
-  STEP_PRODUCT = 2,       // a gate with a form and two factors,
-  STEP_DERIVATION = 3,    // and a derived wire's form.
+  STEPS_BUFFER = 240,   // The bytes of one read.
+  STEPS_WIRES = 96,     // The most wires the forms of one step have together.
+  STEP_GATE = 1,        // A step's kinds: a gate with one form,
+  STEP_PRODUCT = 2,     // a gate with a form and two factors,
+  STEP_DERIVATION = 3,  // and a derived wire's form.
 };
 
 // A wire is a slot's number, or a derived wire's with this bit.

@@ -42,4 +42,4 @@ static const uint8_t SITE_MIXES[] = {
     4, 7, 4, 7, 7, 9, 9, 4, 4, 4, 9, 7, 9, 9, 4, 7, 4, 4, 9, 7, 9, 4, 11, 4,
     9, 9, 4, 7, 4, 4, 7, 9, 8, 8, 7, 4, 4, 4, 4, 4, 4, 7, 4, 4, 7, 8, 4, 9,
 };
-const hash_sites_t HASH_SITES = {{189052, 262144}, SITE_MASKS, SITE_KINDS, SITE_MIXES};
+const hash_sites_t HASH_SITES = {{189084, 262144}, SITE_MASKS, SITE_KINDS, SITE_MIXES};

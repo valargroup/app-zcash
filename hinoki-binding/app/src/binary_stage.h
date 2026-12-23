@@ -16,12 +16,13 @@
 #include "commit_message.h"
 #include "exchange.h"
 #include "hash_bits.h"
+#include "schedule.h"
 #include "witness.h"
 
 enum {
-  BINARY_GATE_LOG = 18,     // The circuit's 132,733 gates have a point of this many coordinates.
-  BINARY_PRODUCTS = 92947,  // Its product gates,
-  BINARY_ROUNDS = 17,       // and the coordinates that number them, a round each.
+  BINARY_GATE_LOG = 18,              // The circuit's gates have a point of this many coordinates.
+  BINARY_PRODUCTS = STEPS_PRODUCTS,  // Its product gates,
+  BINARY_ROUNDS = 17,                // and the coordinates that number them, a round each.
   // The masks: the sum's, two for each round, and six for the product of the last two values.
   BINARY_MASKS = 1 + 2 * BINARY_ROUNDS + 6,
   BINARY_STAGE_PASSES = BINARY_ROUNDS + 1,  // A sweep for each round, and one for the end.

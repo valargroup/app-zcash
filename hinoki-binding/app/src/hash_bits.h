@@ -14,8 +14,8 @@
 
 enum {
   // The four inputs one after the other, as witness.c writes their bits: the spending key and a
-  // domain byte three times, then the commitment's 161 bytes.
-  HASH_BITS_INPUT = 3 * 33 + 161,
+  // domain byte three times, then the commitment's 165 bytes.
+  HASH_BITS_INPUT = 3 * 33 + 165,
   // A block's mixes, and the words of a mix that can have bits in the witness.
   HASH_BITS_MIXES = 12 * 8,
   HASH_BITS_WORDS = 10,

@@ -1125,6 +1125,39 @@ fn bindings() -> String {
     out + "};\n\n#endif\n"
 }
 
+/// The app's schedule.h: the hash circuit's counts, and where its slots are in the packed
+/// witness. The word additions' slots follow each other, and so do the rest.
+fn schedule() -> String {
+    let key = core_key();
+    let [gates, products, derived] = key.binary_counts().expect("a compact schedule");
+    let addresses = key.binary_addresses();
+    let rest = 1 << 18;
+    let words = addresses.iter().filter(|&&address| address < rest);
+    let (first, words_end) = (words.clone().min().expect("slots"), words.max().expect("slots") + 1);
+    let end = addresses.iter().max().expect("slots") + 1;
+    let runs = (words_end - first + end - rest) as usize;
+    assert_eq!(runs, addresses.len(), "two runs of slots");
+    format!(
+        "// The hash circuit's schedule: its counts, and where its slots are in the packed witness.\n\
+         // `hinoki-probe schedule` writes this.\n\n\
+         #ifndef SCHEDULE_H\n#define SCHEDULE_H\n\n\
+         enum {{\n  \
+         STEPS_LENGTH = {},  // The schedule's bytes.\n  \
+         STEPS_GATES = {gates},\n  \
+         STEPS_PRODUCTS = {products},\n  \
+         STEPS_DERIVED = {derived},\n  \
+         STEPS_SLOTS = {},\n  \
+         // The slots' addresses: the word additions' follow each other, and so do the rest.\n  \
+         PROJECT_FIRST = {first},\n  \
+         PROJECT_WORDS_END = {words_end},\n  \
+         PROJECT_REST = {rest},\n  \
+         PROJECT_END = {end},\n\
+         }};\n\n#endif\n",
+        hinoki::STEPS.get().expect("the step stream").len(),
+        addresses.len(),
+    )
+}
+
 /// The transcript domain that a device key's bytes name, after their format version.
 fn domain(key: &[u8]) -> &'static [u8] {
     let (domain, _): (&[u8], _) = postcard::take_from_bytes(&key[1..]).expect("a device key");
@@ -1183,6 +1216,10 @@ fn main() -> ExitCode {
         }
         Some("steps") => {
             print!("{}", cell_steps());
+            ExitCode::SUCCESS
+        }
+        Some("schedule") => {
+            print!("{}", schedule());
             ExitCode::SUCCESS
         }
         Some("pin") => {

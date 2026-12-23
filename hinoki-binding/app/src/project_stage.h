@@ -19,14 +19,8 @@
 #include "steps.h"
 #include "weight_check.h"
 
-enum {
-  // The slots' addresses: the word additions' follow each other, and so do the rest.
-  PROJECT_FIRST = 189052,
-  PROJECT_WORDS_END = 257382,
-  PROJECT_REST = 262144,
-  PROJECT_END = 357139,
-  PROJECT_WORDS = PROJECT_WORDS_END - PROJECT_FIRST,
-};
+// The slots' addresses are schedule.h's.
+enum { PROJECT_WORDS = PROJECT_WORDS_END - PROJECT_FIRST };
 
 // What the stage leaves. The target and the seed are public.
 typedef struct {

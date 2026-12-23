@@ -31,7 +31,7 @@ static const uint8_t ROTATIONS[4] = {32, 24, 16, 63};
 // PRF^expand's parameters: a 64-byte digest, no key, and "Zcash_ExpandSeed".
 static const uint64_t PARAMETERS[3] = {0x01010040, 0x78455f687361635a, 0x64656553646e6170};
 // The bytes of each hash's input.
-static const uint8_t LENGTHS[4] = {33, 33, 33, 161};
+static const uint8_t LENGTHS[4] = {33, 33, 33, 165};
 
 typedef struct {
   // The table's parts, where the device has them.

@@ -543,6 +543,15 @@ impl DeviceKey {
             .collect())
     }
 
+    /// The binary circuit's gates, product gates and derived wires.
+    ///
+    /// Ledger: `hinoki-probe schedule` writes the app's schedule.h from these.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn binary_counts(&self) -> Option<[usize; 3]> {
+        let compact = self.key.relation.binary.compact.as_ref()?;
+        Some([compact.gates, compact.products, compact.derived])
+    }
+
     /// The witness address of every slot of the binary circuit, in the slots' order.
     ///
     /// Ledger: `hinoki-probe witness` checks the app's hash bits come in this order.
