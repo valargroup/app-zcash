@@ -1,5 +1,5 @@
-// The few calls app/src/witness.c and cell_bits.c take from Ledger's SDK, for running them off a
-// device. They are defined in ../src/sdk.rs.
+// The few calls app/src/witness.c takes from Ledger's SDK, for running it off a device. They are
+// defined in ../src/sdk.rs.
 
 #pragma once
 
@@ -25,5 +25,3 @@ cx_err_t cx_blake2b_final(cx_blake2b_t* hash, uint8_t* digest);
 cx_err_t cx_ecfp_scalar_mult_no_throw(cx_curve_t curve, uint8_t* point, const uint8_t* scalar,
                                       size_t scalar_len);
 cx_err_t cx_math_invprimem_no_throw(uint8_t* r, const uint8_t* a, const uint8_t* m, size_t len);
-cx_err_t cx_math_multm_no_throw(uint8_t* r, const uint8_t* a, const uint8_t* b, const uint8_t* m,
-                                size_t len);

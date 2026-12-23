@@ -21,6 +21,8 @@ struct Input {
 
 extern "C" {
     fn witness_write(input: *const Input, put: extern "C" fn(i32, *const u8, u32)) -> i32;
+    /// witness.c built with `WITNESS_TABLE`.
+    fn witness_write_table(input: *const Input, put: extern "C" fn(i32, *const u8, u32)) -> i32;
 }
 
 thread_local! {
@@ -35,10 +37,17 @@ extern "C" fn put(part: i32, bytes: *const u8, length: u32) {
     PARTS.with_borrow_mut(|parts| parts[part as usize].extend_from_slice(bytes));
 }
 
-/// The witness the app works out, its three parts one after the other.
-pub fn app_witness(key: [u8; 32], extra: [u8; 32], signed_message: [u8; 32]) -> Vec<u8> {
+/// The witness the app works out, its three parts one after the other. `table` takes the build
+/// of witness.c with its curve points from the table.
+pub fn app_witness(
+    key: [u8; 32],
+    extra: [u8; 32],
+    signed_message: [u8; 32],
+    table: bool,
+) -> Vec<u8> {
+    let write = if table { witness_write_table } else { witness_write };
     // SAFETY: the input is laid out as witness.c's, and `put` is valid for the call.
-    let failed = unsafe { witness_write(&Input { key, extra, signed_message }, put) };
+    let failed = unsafe { write(&Input { key, extra, signed_message }, put) };
     assert_eq!(failed, 0, "the calls below do not fail");
     PARTS.take().concat()
 }
@@ -254,18 +263,6 @@ pub fn app_code_rows(message: &[[u8; 16]], order: &[usize], positions: usize) ->
         }
     }
     rows
-}
-
-#[no_mangle]
-unsafe extern "C" fn cx_math_multm_no_throw(
-    r: *mut u8,
-    a: *const u8,
-    b: *const u8,
-    _m: *const u8,
-    _len: usize,
-) -> u32 {
-    write(r, read::<Base>(a) * read::<Base>(b));
-    0
 }
 
 #[no_mangle]

@@ -591,16 +591,44 @@ The table is a constant that holds the addresses of its three parts. An app's co
 The prover packs these by running the witness program in its key, 8,844 steps with a value in memory for each. For this statement 6,986 steps read a cell, 8 read a public value, 328 work a value out from earlier ones, and 1,522 look again at bits already written. `app/src/cell_steps.h` is the same program in 3,180 bytes:
 
 - A run of cells has a width of 1, 4, 64 or 255 bits and goes to one address after another. The table gives the address where a run starts, 170 times.
-- A worked-out value is a constant, a sum of earlier values, and products of such sums, in Pallas's base field. There are 9 shapes of it and 3 constants. The C adds and subtracts, and the SDK multiplies, 346 times a witness.
+- A worked-out value is a constant, a sum of earlier values, and products of such sums, in Pallas's base field. There are 9 shapes of it and 3 constants. That is 346 multiplications a witness, by `field.c` (see The witness made for each pass).
 - Only a value a later one reads is kept, and a value names what it reads by how many were kept since. That is never more than 15 back, so the state is 560 bytes.
 
 `hinoki-probe steps` writes `cell_steps.h` from the key's program, so it is derived, where `hash_sites.h` is matched. `hinoki-probe witness <count>` has `witness.c` make the witness for that many spending keys, packs it with `hash_bits.c` and `cell_bits.c`, and compares every word with the prover's own packed witness. 2,000 keys were the same, and with one constant of the table changed none of 5 keys was. `sim/check.sh` runs 300 and checks that `cell_steps.h` is what `steps` writes.
 
-Built for the Flex's processor on its own it is 4,639 bytes, 3,459 of them tables, with 560 bytes of state and about 400 of stack. In the app the linker leaves it out while nothing calls it, and the Flex app is the same 404,067 bytes.
+Built for the Flex's processor on its own it is 4,331 bytes, 3,459 of them tables, with 560 bytes of state and about 400 of stack. In the app the linker leaves it out while nothing calls it, and the Flex app is the same 404,067 bytes.
 
-On a Flex, in a small app of their own that only times them, `hash_bits.c` takes 16.1 ms and `cell_bits.c` 1,325 ms, and both write the same bits as on this machine (measured on 22 December). The SDK's multiplication is 3.55 ms a call, so the 346 of them are 1.23 seconds of that. A prover that makes the witness again for each pass needs a multiplication in the app's own code.
+On a Flex, in a small app of their own that only times them, `hash_bits.c` takes 16.1 ms, and `cell_bits.c` took 1,325 ms while the SDK multiplied for it, 3.55 ms a call (measured on 22 December). Both write the same bits as on this machine.
 
-What it does not change is the time `witness.c` takes to make the cells, 20.7 seconds on the Flex, nearly all of it the 128 curve multiplications. A prover that made the witness again for each pass could not pay that each time. The SDK's point addition is no way out at 38.7 ms. A table of each window's 16 multiples in flash, with the running sum added by formula, is one inversion an addition, and the SDK's inversion is 5.6 ms.
+What it does not change is the time `witness.c` takes to make the cells, 20.7 seconds on the Flex, nearly all of it the 128 curve multiplications.
+
+### The witness made for each pass
+
+A prover that keeps nothing on its host makes the witness again for each pass, some hundreds of times, and can pay neither figure above each time. Two parts bring a witness down. The app uses the first only in `cell_bits.c`, which it does not call yet, and is built without the second.
+
+**`app/src/field.c`** adds, subtracts and multiplies in Pallas's base field. The multiplication is Montgomery's, on 32-bit words, twice over so that values stay as they are written. `cell_bits.c` multiplies with it, and makes no SDK call now.
+
+**`witness.c` built with `WITNESS_TABLE`** takes the curve points from a table. ak = ask G is worked out 4 bits of ask at a time, and the witness has each window's own multiple of G and the sum so far, 127 points. The default build multiplies for each, 161 ms a time on a Flex. This build multiplies once, for ak, and then:
+
+- A window's multiple comes from `curve_table.h`, which `app/curve_table.py` writes: 64 windows of 16 points, 64 KB. Below the last window a point is (digit + 2) 16^window G. The last window's is (digit 16^63 - 2 (16^63 - 1) / 15) G, which takes the twos back off, so it needs no multiplication either. The C reads all 16 points of a window and keeps one under a mask, so that no address depends on a digit.
+- A sum is the sum before it plus the window's multiple, by the formula for two points with different x: one division, which is the SDK's at 5.6 ms on a Flex, and three multiplications of `field.c`. The sum before a window is a smaller multiple of G than the window's own, so the two never have the same x below the last window. At the last they could for about one ask in 2^250, which the statement's own addition does not take either.
+
+With the table, the additions that build ak from ask's digits are the app's own arithmetic, where the default build leaves them to the SDK. The prover's arithmetic on the witness, ask's bits included, is the app's own already (see Limits).
+
+`hinoki-probe witness <count>` builds `witness.c` both ways and compares the two witnesses, and both with orchard's. They are the same for 2,000 keys, and with one point of the table spoiled 11 of 300 are not. In the emulator a Flex build gives orchard's witness for the made-up key, and 300 products of `field.c` are the same as Python's. The app as it is built is the same bytes as before.
+
+Built for the Flex, `field.c` is 714 bytes and this `witness.c` 69,128, of which 65,536 are the table, against 3,330 for the default build.
+
+On a Flex, in the app that only times them (measured on 22 December):
+
+| | Time |
+|---|---|
+| A multiplication of `field.c` | 0.118 ms |
+| `cell_bits.c` | 129 ms |
+| `witness.c` with the table | 604 ms |
+| A whole witness, through `hash_bits.c` and `cell_bits.c` | 734 ms |
+
+Of the 734 ms, 361 are the 64 divisions and 160 the one multiplication for ak. Every answer was the one this machine gave.
 
 ### The commitment's rows from the message's words
 

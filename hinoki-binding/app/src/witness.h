@@ -4,6 +4,10 @@
 // values of the 6,986 witness cells in the order it reads them. No branch or address here depends
 // on a secret, and the curve and hash calls are the SDK's. `hinoki-probe witness` checks what this
 // makes against orchard's own witness.
+//
+// The 127 curve multiplications take 20 seconds on a Flex. Built with WITNESS_TABLE, all but one
+// are an addition to a point from curve_table.h, 64 KB that ../curve_table.py writes. That is for a
+// prover that makes the witness again for each pass.
 
 #ifndef WITNESS_H
 #define WITNESS_H

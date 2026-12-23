@@ -3,57 +3,25 @@
 #include <string.h>
 
 #include "cell_steps.h"
-#include "cx.h"
+#include "field.h"
 #include "os_utils.h"
-#include "words.h"
 
 enum { SEEK, READ, PUBLIC, VALUE };
 
 // The widths a cell can have.
 static const uint8_t WIDTHS[4] = {1, 4, 64, 255};
 
-// Sets `a` to a + b in the field.
-static void add(uint64_t a[4], const uint64_t b[4]) {
-  uint64_t less[4];
-  add_masked(a, b, ~(uint64_t)0);
-  // Keeps the sum less the modulus unless that borrowed.
-  uint64_t keep = subtract(less, a, BASE_MODULUS) - 1;
-  for (int i = 0; i < 4; i++) {
-    a[i] = (less[i] & keep) | (a[i] & ~keep);
-  }
-}
-
-// Sets `a` to a - b in the field.
-static void sub(uint64_t a[4], const uint64_t b[4]) {
-  uint64_t borrow = subtract(a, a, b);
-  add_masked(a, BASE_MODULUS, 0 - borrow);
-}
-
-// Sets `a` to a * b in the field, with the SDK's multiplication.
-static void multiply(cell_bits_t* g, uint64_t a[4], const uint64_t b[4]) {
-  uint8_t x[32], y[32], modulus[32], product[32];
-  reverse(x, (const uint8_t*)a);
-  reverse(y, (const uint8_t*)b);
-  reverse(modulus, (const uint8_t*)BASE_MODULUS);
-  g->failed |= cx_math_multm_no_throw(product, x, y, modulus, sizeof(product)) != CX_OK;
-  reverse((uint8_t*)a, product);
-  explicit_bzero(x, sizeof(x));
-  explicit_bzero(y, sizeof(y));
-  explicit_bzero(product, sizeof(product));
-}
-
 // Adds `value` to `sum` under a shape's weight.
-static void add_weighted(cell_bits_t* g, uint64_t sum[4], uint32_t weight,
-                         const uint64_t value[4]) {
+static void add_weighted(uint64_t sum[4], uint32_t weight, const uint64_t value[4]) {
   if (weight == 0) {
-    add(sum, value);
+    field_add(sum, value);
   } else if (weight == 1) {
-    sub(sum, value);
+    field_sub(sum, value);
   } else {
     uint64_t scaled[4];
     memcpy(scaled, value, sizeof(scaled));
-    multiply(g, scaled, CELL_WEIGHTS[weight - 2]);
-    add(sum, scaled);
+    field_mul(scaled, CELL_WEIGHTS[weight - 2]);
+    field_add(sum, scaled);
     explicit_bzero(scaled, sizeof(scaled));
   }
 }
@@ -63,7 +31,7 @@ static void sum_of(cell_bits_t* g, const uint8_t** shape, uint64_t sum[4]) {
   memset(sum, 0, 4 * sizeof(uint64_t));
   for (uint32_t terms = *(*shape)++; terms > 0; terms--) {
     uint32_t back = CELL_PROGRAM[g->at++];
-    add_weighted(g, sum, *(*shape)++, g->values[(g->kept - back) % CELL_BITS_KEPT]);
+    add_weighted(sum, *(*shape)++, g->values[(g->kept - back) % CELL_BITS_KEPT]);
   }
 }
 
@@ -73,7 +41,7 @@ static void value_of(cell_bits_t* g, const uint8_t* shape, uint64_t value[4]) {
   uint32_t constant = *shape++;
   sum_of(g, &shape, value);
   if (constant > 0) {
-    add(value, CELL_WEIGHTS[constant - 1]);
+    field_add(value, CELL_WEIGHTS[constant - 1]);
   }
   for (uint32_t products = *shape++; products > 0; products--) {
     uint32_t weight = *shape++;
@@ -81,9 +49,9 @@ static void value_of(cell_bits_t* g, const uint8_t* shape, uint64_t value[4]) {
     sum_of(g, &shape, product);
     for (sums--; sums > 0; sums--) {
       sum_of(g, &shape, sum);
-      multiply(g, product, sum);
+      field_mul(product, sum);
     }
-    add_weighted(g, value, weight, product);
+    add_weighted(value, weight, product);
   }
   explicit_bzero(sum, sizeof(sum));
   explicit_bzero(product, sizeof(product));

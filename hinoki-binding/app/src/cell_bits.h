@@ -51,7 +51,7 @@ void cell_bits_start(cell_bits_t* g, const uint8_t public_values[CELL_BITS_PUBLI
 // those of every value that follows from the cells so far.
 void cell_bits_cell(cell_bits_t* g, const uint8_t cell[32]);
 
-// Forgets the values. Returns 0, or 1 when a call failed or the cells were not the program's.
+// Forgets the values. Returns 0, or 1 when the cells were not the program's.
 int cell_bits_end(cell_bits_t* g);
 
 #endif

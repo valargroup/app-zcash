@@ -7,6 +7,11 @@
 #include "os_utils.h"
 #include "words.h"
 
+#ifdef WITNESS_TABLE
+#include "curve_table.h"
+#include "field.h"
+#endif
+
 // The table of 64-bit words that the cells are read from. For each of the three reductions, of
 // the hashes for ask, nk and rivk, there are the hash, its quotient by the modulus, the
 // remainder, the modulus less one less the remainder, and the carries that check the first two
@@ -50,7 +55,13 @@ typedef struct {
   // scalar of the sum so far, and the point last worked out, as the SDK gives it.
   uint32_t window;
   uint32_t cell;
+#ifdef WITNESS_TABLE
+  // In place of the scalar, the window's multiple and the sum so far, each x then y.
+  uint64_t multiple[8];
+  uint64_t total[8];
+#else
   uint64_t sum[4];
+#endif
   uint8_t point[65];
   int failed;
 } witness_t;
@@ -166,6 +177,65 @@ static void put_bits(witness_t* w, const uint8_t* bytes, uint32_t length) {
   }
 }
 
+#ifdef WITNESS_TABLE
+
+// Leaves `from`, x then y, as the point last worked out.
+static void show(witness_t* w, const uint64_t from[8]) {
+  reverse(w->point + 1, (const uint8_t*)from);
+  reverse(w->point + 33, (const uint8_t*)(from + 4));
+}
+
+// Takes a window's own multiple of the generator from curve_table.h. It reads all 16 the window
+// has, so that no address depends on the digit.
+static void curve_multiple(witness_t* w, uint32_t digit) {
+  memset(w->multiple, 0, sizeof(w->multiple));
+  for (uint32_t i = 0; i < 16; i++) {
+    uint64_t mask = 0 - (((uint64_t)(i ^ digit) - 1) >> 63);
+    for (uint32_t j = 0; j < 8; j++) {
+      w->multiple[j] |= CURVE_TABLE[w->window][i][j] & mask;
+    }
+  }
+  if (w->window == 0) {
+    memcpy(w->total, w->multiple, sizeof(w->total));
+  }
+  show(w, w->multiple);
+}
+
+// Adds the window's multiple to the sum so far. The two have different x for every ask the
+// statement's own addition takes, so one division gives the slope of the line through them.
+static void curve_sum(witness_t* w) {
+  uint64_t slope[4], run[4], x[4];
+  uint8_t divisor[32], inverse[32], modulus[32];
+  memcpy(run, w->multiple, sizeof(run));
+  field_sub(run, w->total);
+  reverse(divisor, (const uint8_t*)run);
+  reverse(modulus, (const uint8_t*)BASE_MODULUS);
+  w->failed |= cx_math_invprimem_no_throw(inverse, divisor, modulus, sizeof(inverse));
+  reverse((uint8_t*)run, inverse);
+  memcpy(slope, w->multiple + 4, sizeof(slope));
+  field_sub(slope, w->total + 4);
+  field_mul(slope, run);
+  // x = slope^2 - x1 - x2, and y = slope (x1 - x) - y1.
+  memcpy(x, slope, sizeof(x));
+  field_mul(x, slope);
+  field_sub(x, w->total);
+  field_sub(x, w->multiple);
+  memcpy(run, w->total, sizeof(run));
+  field_sub(run, x);
+  field_mul(run, slope);
+  field_sub(run, w->total + 4);
+  memcpy(w->total, x, sizeof(x));
+  memcpy(w->total + 4, run, sizeof(run));
+  show(w, w->total);
+  explicit_bzero(slope, sizeof(slope));
+  explicit_bzero(run, sizeof(run));
+  explicit_bzero(x, sizeof(x));
+  explicit_bzero(divisor, sizeof(divisor));
+  explicit_bzero(inverse, sizeof(inverse));
+}
+
+#else
+
 // Works out a window's own multiple of the generator. Below the last window it is 16^window
 // times the digit plus two, so that no sum meets a special case, and the last makes up for it.
 static void curve_multiple(witness_t* w, uint32_t digit) {
@@ -189,6 +259,13 @@ static void curve_multiple(witness_t* w, uint32_t digit) {
   explicit_bzero(scalar, sizeof(scalar));
 }
 
+// Works out the sum of the multiples so far.
+static void curve_sum(witness_t* w) {
+  multiply(w, w->sum);
+}
+
+#endif
+
 // Writes the multiplication's next cell. A window has its multiple's x, the digit's four bits and
 // the multiple's y, then the sum's x and y. The first window has no sum, and the last has three
 // zeros before it.
@@ -205,7 +282,7 @@ static void put_curve(witness_t* w) {
   } else if (w->window == 63 && cell < 9) {
     put_word(w, 0, 0);
   } else if (cell == (w->window == 63 ? 9 : 6)) {
-    multiply(w, w->sum);
+    curve_sum(w);
     put_coordinate(w, w->point + 1);
   } else {
     put_coordinate(w, w->point + 33);

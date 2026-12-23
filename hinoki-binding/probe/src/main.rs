@@ -8,8 +8,9 @@
 //!   hinoki-probe sites
 //!   hinoki-probe steps
 //!
-//! `witness` runs the app's witness.c against orchard's witness for that many spending keys, and
-//! the packed witness its hash_bits.c and cell_bits.c make from it against the prover's. It also
+//! `witness` runs the app's witness.c, built both ways, against orchard's witness for that many
+//! spending keys, and the packed witness its hash_bits.c and cell_bits.c make from it against the
+//! prover's. It also
 //! runs hash_bits.c against the prover's own bits for that many hash inputs. `cells` lists the
 //! witness cells in the order the prover reads them, for app/order.py. `sites` writes the app's
 //! hash_sites.h, and `steps` its cell_steps.h.
@@ -107,11 +108,12 @@ fn check_witnesses(count: u32) -> bool {
         let key = part(b"key", i);
         Some((i, key, Option::<SpendingKey>::from(SpendingKey::from_bytes(key))?))
     });
-    let (mut good, mut packed) = (0, 0);
+    let (mut good, mut tabled, mut packed) = (0, 0, 0);
     for (i, key, sk) in keys.take(count as usize) {
         let (extra, message) = (part(b"extra", i), part(b"message", i));
         let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&sk);
-        let made = sdk::app_witness(key, extra, message);
+        let made = sdk::app_witness(key, extra, message, false);
+        tabled += u32::from(sdk::app_witness(key, extra, message, true) == made);
         let extra = KeyCommitmentExtra::from_bytes(extra);
         let (instance, bits, tape) =
             device.tape(&sk, &extra, &trapdoor, &message).expect("the witness");
@@ -121,8 +123,9 @@ fn check_witnesses(count: u32) -> bool {
         packed += u32::from(sdk::app_packed_witness(&made, expected.len()) == expected);
     }
     println!("witness.c: {good} of {count} the same as orchard's");
+    println!("witness.c with the curve table: {tabled} of {count} the same again");
     println!("hash_bits.c and cell_bits.c: {packed} of {count} the same packed witness as the prover's");
-    good == count && packed == count
+    good == count && tabled == count && packed == count
 }
 
 /// Whether the app's commit_rows.c makes the prover's rows of the code from a made-up message,
