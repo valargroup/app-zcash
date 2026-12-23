@@ -35,7 +35,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
     path::Path,
-    process::ExitCode,
+    process::{Command, ExitCode, Stdio},
     sync::atomic::Ordering,
 };
 
@@ -449,6 +449,342 @@ fn check_stages(count: u32) -> bool {
     println!("prove.c, every stage in one run: {proofs} of {count} proofs the prover's own, and accepted");
     println!("prove.c, the passes of each stage: {passes:?}");
     spoiled && [verified, gate, bit, bitz, binary, ring, trace, open, proofs] == [count; 9]
+}
+
+/// Runs this program `jobs` times at once, job `i` with `arguments(i)`, and returns what each
+/// printed. A process checks one run of the app's code at a time, since the app's witness
+/// keeps its state in a static.
+fn fan_out(jobs: usize, arguments: impl Fn(usize) -> Vec<String>) -> Vec<String> {
+    let program = env::current_exe().expect("this program's path");
+    let children: Vec<_> = (0..jobs)
+        .map(|job| {
+            Command::new(&program).args(arguments(job)).stdout(Stdio::piped()).spawn().expect("a process")
+        })
+        .collect();
+    let output = |child: std::process::Child| {
+        let output = child.wait_with_output().expect("the process ends");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        // A process that found a failure printed it and returned 1. Any other end is a fault.
+        match output.status.code() {
+            Some(0 | 1) => text,
+            _ => text + &format!("FAILED: a process ended with {}\n", output.status),
+        }
+    };
+    children.into_iter().map(output).collect()
+}
+
+/// Whether prove.c writes the prover's proof, byte for byte, for the made-up keys `first` to
+/// `first + count`, each from the seeds the prover drew, which differ for every key. With
+/// `edges`, for keys, public keys and messages of all zeros and all ones as well. Prints a
+/// line for each proof that differs, then the count of those that are the same.
+fn check_same(first: u32, count: u32, edges: bool) -> bool {
+    let phone = KeySwitchAuthKey::new().expect("the statement's key");
+    let core = core_key();
+    let steps = hinoki::STEPS.get().expect("the step stream");
+    let addresses = core.binary_addresses();
+    let named = |i: u32| (format!("key {i}"), made_up().nth(i as usize).expect("a key"));
+    let mut inputs: Vec<_> = (first..first + count).map(named).collect();
+    if edges {
+        for key in [0x00, 0xff, 0x01, 0x80] {
+            for (extra, message) in [(0x00, 0x00), (0xff, 0xff), (0x00, 0xff)] {
+                let name = format!("key of {key:#04x}, public key of {extra:#04x}, message of {message:#04x}");
+                if bool::from(SpendingKey::from_bytes([key; 32]).is_some()) {
+                    inputs.push((name, ([key; 32], [extra; EXTRA], [message; 32])));
+                }
+            }
+        }
+    }
+    let total = inputs.len();
+    let mut same = 0;
+    for (place, (name, (key, extra, message))) in inputs.into_iter().enumerate() {
+        // Seeds no other key of this check or of another process's gets.
+        let drawn = (u64::from(first) + place as u64) << 8 | u64::from(edges) << 40;
+        hinoki::DRAWN.store(drawn, Ordering::Relaxed);
+        let (instance, bits, tape) = tape(&sdk::app_witness(key, extra, message, false));
+        let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
+        let proof = core.prove_with_tape(&instance, &bits, tape).expect("a proof").to_bytes();
+        // The prover's eight: commit_message.h's six, one for its check of the host's weights
+        // and one for the second tree's salts.
+        assert_eq!(hinoki::DRAWN.load(Ordering::Relaxed), drawn + 8, "one chance in 2^52");
+        let accepted =
+            phone.verify(&commitment(key, extra), &message, &KeySwitchAuthProof::from_bytes(proof.clone()));
+        // prove.h's nine. The point of the app's own check and the key of its tags are not
+        // the prover's, and neither shows in the proof.
+        let seeds: [[u8; 32]; 9] =
+            core::array::from_fn(|i| hinoki::seed(drawn + [0, 1, 2, 3, 4, 5, 7, 16, 17][i]));
+        let mut host = sdk::Host::new(steps, &addresses);
+        let made = sdk::app_prove(key, extra, message, &seeds, &mut host).map(|(made, _)| made);
+        if accepted && made.as_ref() == Some(&proof) {
+            same += 1;
+        } else {
+            let made = made.map_or("stopped".into(), |made| format!("wrote {} other bytes", made.len()));
+            println!("FAILED: {name}: the prover's proof is {}accepted, and prove.c {made}", if accepted { "" } else { "not " });
+        }
+    }
+    println!("same {same} {total}");
+    same == total
+}
+
+/// `check_same` for `count` keys in `jobs` processes, the edges in the first.
+fn check_same_all(count: u32, jobs: usize) -> bool {
+    let share = count.div_ceil(jobs as u32);
+    let outputs = fan_out(jobs, |job| {
+        let first = (job as u32 * share).min(count);
+        let edges = if job == 0 { "edges" } else { "" };
+        ["same-part".into(), first.to_string(), share.min(count - first).to_string(), edges.into()].into()
+    });
+    let (mut same, mut total, mut failed) = (0, 0, false);
+    for line in outputs.iter().flat_map(|output| output.lines()) {
+        match *line.split(' ').collect::<Vec<_>>() {
+            ["same", good, of] => {
+                same += good.parse::<u32>().expect("a count");
+                total += of.parse::<u32>().expect("a count");
+            }
+            _ => {
+                println!("{line}");
+                failed = true;
+            }
+        }
+    }
+    println!("prove.c against the prover, each key with its own seeds: {same} of {total} proofs the same bytes, and accepted");
+    !failed && same == total && total >= count
+}
+
+/// host_data.h's streams.
+const STREAMS: [&str; 7] =
+    ["schedule", "derived weights", "slot weights", "round records", "layer records", "mask records", "sibling records"];
+
+/// Up to ten places among `count`: the first two, the last two, and six spread between.
+fn places(count: usize) -> BTreeSet<usize> {
+    let spread = (1..7).map(|i| i * count / 7);
+    [0, 1, count.saturating_sub(2), count.saturating_sub(1)].into_iter().chain(spread).filter(|&at| at < count).collect()
+}
+
+/// The cases of `check_hostile`: for each, the call it twists, how, and the twists. `honest`
+/// is the run they are set against, and `other` an honest run with other seeds.
+fn hostile_cases(honest: &sdk::Told, other: &sdk::Told) -> Vec<(String, &'static str, Vec<(usize, sdk::Twist)>)> {
+    use sdk::{Sent, Twist};
+    let mut cases = Vec::new();
+    // The reads of each stream, and the other calls of each kind, by their place in the run.
+    let reads = |told: &sdk::Told, stream: u32| -> Vec<usize> {
+        let of = |(at, sent): (usize, &Sent)| matches!(sent, Sent::Read(s, ..) if *s == stream).then_some(at);
+        told.sent.iter().enumerate().filter_map(of).collect()
+    };
+    for (stream, name) in STREAMS.iter().enumerate() {
+        let (calls, others) = (reads(honest, stream as u32), reads(other, stream as u32));
+        for place in places(calls.len()) {
+            let at = calls[place];
+            let answer = &honest.answers[at];
+            let mut add = |twist: &'static str, twists: Vec<(usize, Twist)>| {
+                // An answer that is the honest one is no case.
+                if !matches!(&twists[0].1, Twist::Bytes(bytes) if bytes == answer) {
+                    cases.push((format!("read of the {name}"), twist, twists));
+                }
+            };
+            for bit in [0, 4 * answer.len() + 3, 8 * answer.len() - 1] {
+                let mut wrong = answer.clone();
+                wrong[bit / 8] ^= 1 << (bit % 8);
+                add("a bit flipped", vec![(at, Twist::Bytes(wrong))]);
+            }
+            add("all zeros", vec![(at, Twist::Bytes(vec![0; answer.len()]))]);
+            add("refused", vec![(at, Twist::Refuse)]);
+            add("cut short", vec![(at, Twist::Short(answer.len() / 2))]);
+            // Another read's answer: the next one's of this stream, or the one's before.
+            let same_length = |near: Option<&usize>| near.filter(|&&near| honest.answers[near].len() == answer.len()).copied();
+            let next = same_length(calls.get(place + 1));
+            let before = same_length(place.checked_sub(1).and_then(|before| calls.get(before)));
+            if let Some(near) = next.or(before) {
+                add("another read's answer", vec![(at, Twist::Bytes(honest.answers[near].clone()))]);
+            }
+            if let Some(before) = before {
+                add("the answer before, again", vec![(at, Twist::Bytes(honest.answers[before].clone()))]);
+            }
+            if let Some(next) = next {
+                let swapped = vec![
+                    (at, Twist::Bytes(honest.answers[next].clone())),
+                    (next, Twist::Bytes(answer.clone())),
+                ];
+                add("two answers in the other order", swapped);
+            }
+            // What the host of a run with other seeds holds at the same place.
+            if let Some(&stale) = others.get(place).filter(|&&stale| other.sent[stale] == honest.sent[at]) {
+                add("another run's answer", vec![(at, Twist::Bytes(other.answers[stale].clone()))]);
+            }
+        }
+    }
+    // The calls that are not reads, refused.
+    let mut kinds: Vec<(String, Vec<usize>)> = vec![
+        ("request for the weights".into(), Vec::new()),
+        ("proof bytes".into(), Vec::new()),
+        ("pass".into(), Vec::new()),
+    ];
+    kinds.extend(STREAMS.iter().map(|name| (format!("{name} to keep"), Vec::new())));
+    for (at, sent) in honest.sent.iter().enumerate() {
+        let kind = match sent {
+            Sent::Ask(_) => 0,
+            Sent::Proof(..) => 1,
+            Sent::Pass(_) => 2,
+            Sent::Write(stream, ..) => 3 + *stream as usize,
+            Sent::Read(..) => continue,
+        };
+        kinds[kind].1.push(at);
+    }
+    for (name, calls) in kinds {
+        for place in places(calls.len()) {
+            cases.push((name.clone(), "refused", vec![(calls[place], Twist::Refuse)]));
+        }
+    }
+    cases
+}
+
+/// The seeds of a run of prove.c on a hostile host: prove.h's nine.
+fn hostile_seeds(set: u8) -> [[u8; 32]; 9] {
+    core::array::from_fn(|i| {
+        *blake3::Hasher::new().update(b"a hostile seed").update(&[set, i as u8]).finalize().as_bytes()
+    })
+}
+
+/// Runs prove.c on a host that lies, for the cases of `hostile_cases` whose number is `part`
+/// modulo `parts`, and prints a line for each. A twisted call has to stop the run, in one of
+/// two ways. Its calls and the proof's bytes are the start of the honest run's ("stopped").
+/// Or it read other places than the honest run, and what it worked out and sent, which is
+/// every call but its reads and passes, is the start of the honest run's ("read on"). A run
+/// that goes on to its end as the honest one ("ignored") took an answer it did not check.
+///
+/// A run with the same seeds can then only send what the honest run sends, so no host gets a
+/// mask or a pad under two values. The honest run must also hand over no record twice.
+fn check_hostile(part: usize, parts: usize) -> bool {
+    use sdk::Sent;
+    let phone = KeySwitchAuthKey::new().expect("the statement's key");
+    let core = core_key();
+    let steps = hinoki::STEPS.get().expect("the step stream");
+    let addresses = core.binary_addresses();
+    let (key, extra, message) = made_up().next().expect("a key");
+    let run = |set, twists: &[(usize, sdk::Twist)]| {
+        sdk::app_hostile(key, extra, message, &hostile_seeds(set), steps, &addresses, twists)
+    };
+    let (honest, other) = (run(0, &[]), run(1, &[]));
+    // The honest run's proof, put together as host/stages.py does.
+    let bytes = |second: bool| -> Vec<u8> {
+        let of = |sent: &Sent| match sent {
+            Sent::Proof(stream, bytes) if *stream == second => bytes.clone(),
+            _ => Vec::new(),
+        };
+        honest.sent.iter().flat_map(of).collect()
+    };
+    let (mut proof, second) = (bytes(false), bytes(true));
+    proof.extend((second.len() as u32).to_le_bytes());
+    proof.extend(second);
+    let proved = KeySwitchAuthProof::from_bytes(proof);
+    let mut good = honest.stopped == 0 && other.stopped == 0 && phone.verify(&commitment(key, extra), &message, &proved);
+    if !good {
+        println!("FAILED: the honest runs returned {} and {}, or the proof is not accepted", honest.stopped, other.stopped);
+    }
+    // A record handed over twice would give the host two answers that both pass their tag.
+    let mut kept = BTreeSet::new();
+    for sent in &honest.sent {
+        if let Sent::Write(stream, offset, _) = sent {
+            if !kept.insert((*stream, *offset)) {
+                good = false;
+                println!("FAILED: the honest run hands over byte {offset} of stream {stream} twice");
+            }
+        }
+    }
+    // A run's calls without the proof's bytes, those of them the device worked out (a request
+    // for the weights, a record), and the bytes of the proof's two streams: a pass that stops
+    // hands over the bytes it made before it stopped, so a call can hold fewer.
+    let split = |told: &sdk::Told| -> (Vec<Sent>, Vec<Sent>, [Vec<u8>; 2]) {
+        let (mut calls, mut made, mut proof) = (Vec::new(), Vec::new(), [Vec::new(), Vec::new()]);
+        for sent in &told.sent {
+            match sent {
+                Sent::Proof(second, bytes) => proof[usize::from(*second)].extend(bytes),
+                Sent::Read(..) | Sent::Pass(_) => calls.push(sent.clone()),
+                Sent::Ask(_) | Sent::Write(..) => {
+                    calls.push(sent.clone());
+                    made.push(sent.clone());
+                }
+            }
+        }
+        (calls, made, proof)
+    };
+    let (honest_calls, honest_made, honest_proof) = split(&honest);
+    for (number, (call, twist, twists)) in hostile_cases(&honest, &other).into_iter().enumerate() {
+        if number % parts != part {
+            continue;
+        }
+        let told = run(0, &twists);
+        let (calls, made, proof) = split(&told);
+        let starts = |all: &[Sent], start: &[Sent]| all.starts_with(start);
+        let proved = (0..2).all(|stream| honest_proof[stream].starts_with(&proof[stream]));
+        let outcome = if told.stopped == 0 {
+            if told.sent == honest.sent { "ignored".to_owned() } else { good = false; "FAILED: went on to its end as another run".to_owned() }
+        } else if proved && starts(&honest_calls, &calls) {
+            "stopped".to_owned()
+        } else if proved && starts(&honest_made, &made) {
+            // It read other places than the honest run before it stopped.
+            "read on".to_owned()
+        } else {
+            good = false;
+            let what = if proved { "records or a request for weights" } else { "proof bytes" };
+            format!("FAILED: stopped having sent {what} that the honest run does not, {} calls after the twist", told.sent.len() - twists[0].0)
+        };
+        println!("case\t{call}\t{twist}\t{outcome}");
+    }
+    good
+}
+
+/// `check_hostile` in `jobs` processes, and a table of what the cases did.
+fn check_hostile_all(jobs: usize) -> bool {
+    let outputs = fan_out(jobs, |job| ["hostile-part".into(), job.to_string(), jobs.to_string()].into());
+    let mut table = BTreeMap::<(String, String), [usize; 4]>::new();
+    let mut failed = false;
+    for line in outputs.iter().flat_map(|output| output.lines()) {
+        match *line.split('\t').collect::<Vec<_>>() {
+            ["case", call, twist, outcome] => {
+                let column = match outcome {
+                    "stopped" => 0,
+                    "read on" => 1,
+                    "ignored" => 2,
+                    _ => {
+                        println!("{call}, {twist}: {outcome}");
+                        3
+                    }
+                };
+                // The projection stage and the opening's reader of the masks' weights look at
+                // whether a read failed only at the end of a pass, and read on until then.
+                // Where they read follows the schedule's bytes and the layout of the masks'
+                // weights, which are public.
+                const READ_ON: [&str; 4] = [
+                    "request for the weights",
+                    "read of the schedule",
+                    "read of the derived weights",
+                    "read of the mask records",
+                ];
+                failed |= column == 1 && !READ_ON.contains(&call);
+                table.entry((call.to_owned(), twist.to_owned())).or_default()[column] += 1;
+            }
+            _ => {
+                println!("{line}");
+                failed = true;
+            }
+        }
+    }
+    println!("{:<32} {:<31} {:>7} {:>7} {:>7} {:>6}", "call", "twist", "stopped", "read on", "ignored", "FAILED");
+    let mut sums = [0; 4];
+    for ((call, twist), counts) in &table {
+        println!("{call:<32} {twist:<31} {:>7} {:>7} {:>7} {:>6}", counts[0], counts[1], counts[2], counts[3]);
+        (0..4).for_each(|i| sums[i] += counts[i]);
+    }
+    println!(
+        "prove.c on a hostile host: {} cases. {} stopped having made only an honest run's calls, {} stopped having \
+         read elsewhere and sent nothing else, {} ran on as the honest run, {} FAILED",
+        sums.iter().sum::<usize>(),
+        sums[0],
+        sums[1],
+        sums[2],
+        sums[3]
+    );
+    !failed && sums[2] == 0 && sums[3] == 0 && sums[0] > 0
 }
 
 /// The stages of prove.c's run, as prove.h's `prove_stage_t`.
@@ -1305,6 +1641,23 @@ fn main() -> ExitCode {
             let count = args.get(2).map_or(1, |count| count.parse().expect("a count"));
             if check_stages(count) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
         }
+        Some("same") => {
+            let count = args.get(2).map_or(1, |count| count.parse().expect("a count"));
+            let jobs = args.get(3).map_or(1, |jobs| jobs.parse().expect("a count of processes"));
+            ExitCode::from(u8::from(!check_same_all(count, jobs)))
+        }
+        Some("same-part") => {
+            let number = |i: usize| args[i].parse().expect("a number");
+            ExitCode::from(u8::from(!check_same(number(2), number(3), args.get(4).is_some_and(|edges| edges == "edges"))))
+        }
+        Some("hostile") => {
+            let jobs = args.get(2).map_or(1, |jobs| jobs.parse().expect("a count of processes"));
+            ExitCode::from(u8::from(!check_hostile_all(jobs)))
+        }
+        Some("hostile-part") => {
+            let number = |i: usize| args[i].parse().expect("a number");
+            ExitCode::from(u8::from(!check_hostile(number(2), number(3))))
+        }
         Some("program") => {
             print!("{}", gates::gate_program(&core_key()));
             ExitCode::SUCCESS
@@ -1334,6 +1687,8 @@ fn main() -> ExitCode {
             eprintln!("       hinoki-probe program");
             eprintln!("       hinoki-probe stages [count]");
             eprintln!("       hinoki-probe view [directory]");
+            eprintln!("       hinoki-probe same [count] [processes]");
+            eprintln!("       hinoki-probe hostile [processes]");
             eprintln!("       hinoki-probe bonsai <count>");
             ExitCode::from(2)
         }

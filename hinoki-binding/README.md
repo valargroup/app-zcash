@@ -523,6 +523,34 @@ This is a test, not a proof, and it covers these five runs.
 - **The session's last report is not in it**: the result, the stack's depth and the number of requests, which `app/src/prove_session.c` sends on a device. All three follow the branches taken.
 - **With the real transcript the challenges follow the proof**, and so do the calls and the work: which rows the opening reads, and how long a proof of work takes.
 
+### A host that lies
+
+`hinoki-probe view` has an honest host. Two more checks cover the rest of what a host can do to `prove.c`, and neither is in `sim/check.sh`, because they take longer.
+
+`hinoki-probe same <count> <processes>` compares `prove.c` with the prover byte for byte, each key with its own nine seeds, where `stages` runs two keys. It adds twelve keys and inputs of one repeated byte. The proof has to be the prover's own and the verifier has to accept it.
+
+`hinoki-probe hostile <processes>` runs `prove.c` on a host that answers wrongly. For each of the seven streams it takes ten of the run's reads, from the first to the last, and answers each in ten ways: one flipped bit in three places, zeros, a refusal, a short answer, another read's answer, the answer before again, two answers in the other order, and the answer of a run with other seeds. It also refuses the request for the weights, the proof's bytes, a pass, and a write of each kind of record. Every run has to stop, and what it sent before it stopped has to be the start of what the honest run sends: the proof's bytes, the records and the request. A run may read on before it stops in the four places where a reader looks at its failures at the end of a pass (the projection stage's three reads and the opening's read of the masks' weights). The check also fails if the honest run hands a record over twice, since the host would then hold two answers that pass, or if `prove.c` leaves anything in its memory when it returns.
+
+`sim/hostile.sh` runs the same with the app's C built with the address and undefined behavior sanitizers. `sim/fuzz.sh <seconds>` fuzzes the code that reads a host's bytes before any check of them has passed: the projection stage, with its reader of the schedule and of the weights, and the read of a record (`probe/fuzz/host_data.c`, with libFuzzer and the same sanitizers).
+
+The first run of `hostile`, on 23 December, found three places where the device went on with a host's answer before it had checked it. All three are fixed, and the proof's bytes did not change.
+
+- **The BitZ stage worked out records from a read that had failed.** `finish` only noted a failed read of a layer's or a round's record, and went on to hand the host the masks' weights, made from the buffer the read should have filled. After a first failed read that buffer is stack memory nobody set. Now the stage stops there, and `host_record_get` leaves zeros when it fails.
+- **The opening sent folds over weights that were lost.** A mask's weight that did not come back counted as zero, and the folds were sent before anyone looked. Now the batch's grind and each fold look first.
+- **The reader of the schedule took any wire's number.** The weight check indexes a table by a wire's upper bits, so a corrupt schedule read up to 16 MB outside it before the schedule's hash was checked. The sanitizer found it. Now `steps_next` fails on a wire or a slot the circuit does not have.
+
+| Check | Result (measured on the Mac, 23 December) |
+| --- | --- |
+| `hinoki-probe same 320` | 332 of 332 proofs are the prover's own bytes, and accepted |
+| `hinoki-probe hostile` | 707 runs: 585 stopped having made only the honest run's calls, 122 read on and sent nothing else, none went on to its end |
+| `sim/hostile.sh` | The same 707 outcomes and no fault, in 11 minutes 35 seconds on seven processes |
+| `sim/fuzz.sh 420` with four processes | 8,800 inputs, no fault. On the reader before its fix it finds the read outside the table within a minute |
+| `hostile` on the code before the three fixes, a third of its runs | 81 of 236 fail |
+| `same` with one mask used for two values of the ring switch | 0 of 16 proofs are the prover's bytes |
+| `hostile` with a record's tag left unchecked, a sixth of its runs | 42 of 118 fail |
+
+These are tests on this machine's build of the C, with the same limits as `view` above. `hostile` twists one call at a time, at ten places a stream, so a fault that needs two wrong answers, or one at a place between those, would not show.
+
 ## The witness
 
 The prover reads 6,994 values: bits, nibbles, words and curve coordinates that all follow from the spending key. halo2 makes them by running the circuit, which as WebAssembly takes twice the flash an app may have, and whose table lookups by secret digits would show in the page requests. `app/src/witness.c` works them out directly instead:

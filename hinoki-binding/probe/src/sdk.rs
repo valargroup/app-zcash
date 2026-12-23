@@ -1003,6 +1003,153 @@ pub fn app_prove(
     (stopped == 0).then_some((head, passes))
 }
 
+/// What prove.c sends its host in one call.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Sent {
+    /// What the weights follow from.
+    Ask(Vec<u8>),
+    /// A read of a stream: the stream, the offset and the length.
+    Read(u32, u32, u32),
+    /// Bytes to keep: the stream, the offset and the bytes.
+    Write(u32, u32, Vec<u8>),
+    /// The proof's next bytes, and whether they are its second stream's.
+    Proof(bool, Vec<u8>),
+    /// A pass of a stage.
+    Pass(u32),
+}
+
+/// What a hostile host does with one call.
+#[derive(Clone, Debug)]
+pub enum Twist {
+    /// Answers a read with these bytes.
+    Bytes(Vec<u8>),
+    /// Writes this many bytes of a read's answer and fails, as a link that drops part way.
+    Short(usize),
+    /// Fails the call.
+    Refuse,
+}
+
+/// A run of prove.c as its host saw it: each call, the answer to each (empty but for a
+/// read), and what `prove_run` returned.
+pub struct Told {
+    pub sent: Vec<Sent>,
+    pub answers: Vec<Vec<u8>>,
+    pub stopped: i32,
+}
+
+/// A host that keeps every call and twists the ones it was told to, each by its place among
+/// the run's calls.
+struct Hostile<'a> {
+    host: Host<'a>,
+    twists: &'a [(usize, Twist)],
+    sent: Vec<Sent>,
+    answers: Vec<Vec<u8>>,
+}
+
+impl Hostile<'_> {
+    /// Keeps a call, and returns the twist for it.
+    fn take(&mut self, sent: Sent) -> Option<Twist> {
+        let at = self.sent.len();
+        self.sent.push(sent);
+        self.answers.push(Vec::new());
+        self.twists.iter().find(|(place, _)| *place == at).map(|(_, twist)| twist.clone())
+    }
+}
+
+/// The hostile host a call was given.
+fn hostile<'a>(to: *mut c_void) -> &'a mut Hostile<'a> {
+    // SAFETY: the app passes the host it was given.
+    unsafe { &mut *to.cast() }
+}
+
+/// host_data.h's `ask` on a hostile host.
+extern "C" fn hostile_ask(to: *mut c_void, request: *const u8, length: u32) -> i32 {
+    let hostile = hostile(to);
+    // SAFETY: the app passes a request of `length` bytes.
+    let bytes = unsafe { slice::from_raw_parts(request, length as usize) };
+    if hostile.take(Sent::Ask(bytes.to_vec())).is_some() {
+        return 1;
+    }
+    host_ask((&mut hostile.host as *mut Host).cast(), request, length)
+}
+
+/// host_data.h's `read` on a hostile host. A failed read leaves the rest of `out` as it was,
+/// as the device's own read does when a later part of a long answer fails.
+extern "C" fn hostile_read(to: *mut c_void, stream: u32, offset: u32, out: *mut u8, length: u32) -> i32 {
+    let hostile = hostile(to);
+    let twist = hostile.take(Sent::Read(stream, offset, length));
+    let mut answer = vec![0; length as usize];
+    let failed = host_read((&mut hostile.host as *mut Host).cast(), stream, offset, answer.as_mut_ptr(), length);
+    let (kept, failed) = match twist {
+        None => (if failed == 0 { answer.len() } else { 0 }, failed),
+        Some(Twist::Bytes(bytes)) => {
+            answer = bytes;
+            assert_eq!(answer.len(), length as usize, "an answer of the length asked for");
+            (answer.len(), 0)
+        }
+        Some(Twist::Short(kept)) => (kept.min(answer.len()), 1),
+        Some(Twist::Refuse) => (0, 1),
+    };
+    // SAFETY: the app passes room for `length` bytes.
+    unsafe { slice::from_raw_parts_mut(out, kept) }.copy_from_slice(&answer[..kept]);
+    *hostile.answers.last_mut().expect("the call was kept") = answer;
+    failed
+}
+
+/// host_data.h's `write` on a hostile host.
+extern "C" fn hostile_write(to: *mut c_void, stream: u32, offset: u32, data: *const u8, length: u32) -> i32 {
+    let hostile = hostile(to);
+    // SAFETY: the app passes `length` bytes.
+    let bytes = unsafe { slice::from_raw_parts(data, length as usize) };
+    if hostile.take(Sent::Write(stream, offset, bytes.to_vec())).is_some() {
+        return 1;
+    }
+    host_write((&mut hostile.host as *mut Host).cast(), stream, offset, data, length)
+}
+
+/// prove.h's `proof` on a hostile host.
+extern "C" fn hostile_proof(to: *mut c_void, second: i32, bytes: *const u8, length: u32) -> i32 {
+    // SAFETY: the app passes `length` bytes.
+    let bytes = unsafe { slice::from_raw_parts(bytes, length as usize) };
+    i32::from(hostile(to).take(Sent::Proof(second != 0, bytes.to_vec())).is_some())
+}
+
+/// prove.h's `pass` on a hostile host.
+extern "C" fn hostile_pass(to: *mut c_void, stage: u32) -> i32 {
+    i32::from(hostile(to).take(Sent::Pass(stage)).is_some())
+}
+
+/// A run of prove.c on a host that twists the calls `twists` names, each by its place among
+/// the run's calls, and is honest with the rest. The other arguments are `app_view`'s.
+pub fn app_hostile(
+    key: [u8; 32],
+    extra: [u8; 36],
+    signed_message: [u8; 32],
+    seeds: &[[u8; 32]; 9],
+    steps: &[u8],
+    addresses: &[u32],
+    twists: &[(usize, Twist)],
+) -> Told {
+    let input = Input { key, extra, signed_message };
+    let mut hostile =
+        Hostile { host: Host::new(steps, addresses), twists, sent: Vec::new(), answers: Vec::new() };
+    let to: *mut c_void = (&mut hostile as *mut Hostile).cast();
+    let link = Link {
+        host: HostData { ask: hostile_ask, read: hostile_read, write: hostile_write, to },
+        proof: hostile_proof,
+        pass: hostile_pass,
+        to,
+    };
+    // More room than prove.h's `prove_t`, aligned as it is.
+    let mut memory = vec![0u64; 8192];
+    // SAFETY: the memory has room, and the input, the seeds and the link are laid out as the
+    // app's.
+    let stopped = unsafe { prove_run(memory.as_mut_ptr().cast(), &input, seeds, &link) };
+    // However the run ended, prove.c left nothing in the memory it worked in.
+    assert!(memory.iter().all(|word| *word == 0), "the prover's memory is wiped");
+    Told { sent: hostile.sent, answers: hostile.answers, stopped }
+}
+
 extern "C" {
     /// `prove_run` in the view build (build.rs): its transcript ignores its messages, and it
     /// calls view/edges.c at each branch.

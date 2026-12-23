@@ -18,7 +18,29 @@ fn main() {
     // The binary field is ../rt's, with the table of powers the app's build writes for it.
     let powers = Command::new("python3").arg("../rt/gf_tables.py").arg(out.join("gf_powers.h")).status().expect("python3");
     assert!(powers.success(), "gf_tables.py failed");
-    cc::Build::new()
+    // HINOKI_SANITIZE builds the app's C with the address and undefined behavior sanitizers,
+    // which stop the program at the first fault they see. sim/hostile.sh sets it.
+    println!("cargo:rerun-if-env-changed=HINOKI_SANITIZE");
+    let sanitize = env::var_os("HINOKI_SANITIZE").is_some();
+    if sanitize {
+        // rustc links without the compiler's own libraries, so the sanitizers' runtime is
+        // named here: on a Mac one library has both.
+        let runtime = Command::new("cc")
+            .arg("-print-file-name=libclang_rt.asan_osx_dynamic.dylib")
+            .output()
+            .expect("cc");
+        let runtime = PathBuf::from(String::from_utf8(runtime.stdout).expect("a path").trim());
+        println!("cargo:rustc-link-arg={}", runtime.display());
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", runtime.parent().expect("a folder").display());
+    }
+    let build = || {
+        let mut build = cc::Build::new();
+        if sanitize {
+            build.flag("-fsanitize=address,undefined").flag("-fno-sanitize-recover=all").flag("-fno-omit-frame-pointer");
+        }
+        build
+    };
+    build()
         .file("../app/src/witness.c")
         .define("WITNESS_TABLE", None)
         .define("witness_write", "witness_write_table")
@@ -60,7 +82,7 @@ fn main() {
         "../app/src/prove.c",
         "../rt/gf.c",
     ];
-    cc::Build::new()
+    build()
         .files(stages)
         // The host's part of the ring switch, for the prover the checks compare against.
         .file("../host/weights.c")
@@ -97,7 +119,7 @@ fn main() {
     let rename: String =
         names.iter().map(|name| format!("#define {name} view_{name}\n")).collect();
     fs::write(out.join("view_rename.h"), rename).expect("the names are written");
-    cc::Build::new()
+    build()
         .files(stages.iter().filter(|file| !["transcript.c", "steps.c"].iter().any(|own| file.ends_with(own))))
         .files(["view/transcript.c", "view/steps.c"])
         .define("WITNESS_TABLE", None)
