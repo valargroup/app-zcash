@@ -129,7 +129,7 @@ fn check_witnesses(count: u32) -> bool {
 }
 
 /// Whether the app's commit_rows.c makes the prover's rows of the code from a made-up message,
-/// taking the message's words out of order.
+/// taking the message's words out of order, and its commit_root.c the prover's root of them.
 fn check_rows() -> bool {
     const WORDS: usize = 8192;
     let mut bytes = vec![0u8; WORDS * 16];
@@ -142,7 +142,11 @@ fn check_rows() -> bool {
     let made = sdk::app_code_rows(&message, &order, WORDS);
     let same = expected.chunks(16).zip(made.chunks(16)).filter(|(a, b)| a == b).count();
     println!("commit_rows.c: {same} of {WORDS} rows the same as the prover's");
-    same == WORDS && made.len() == expected.len()
+    let seed = *blake3::hash(b"salt seed").as_bytes();
+    let root = core_key().commit_root(&message, seed).expect("the commitment's root");
+    let rooted = sdk::app_commit_root(&made, &seed) == root;
+    println!("commit_root.c: the root is {}", if rooted { "the prover's" } else { "NOT the prover's" });
+    same == WORDS && made.len() == expected.len() && rooted
 }
 
 /// The bytes of each of the statement's four hash inputs, and of all of them.

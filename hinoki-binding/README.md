@@ -640,11 +640,23 @@ The prover encodes the whole message at once: 8,192 words of 16 bytes into 8,192
 - `commit_rows_add` multiplies a word by its block's multiplier and adds it to its row and lane. The sum is linear, so the words can come in any order, and a word can come in parts.
 - `commit_rows_end` runs the encoder's last five stages on the 32 rows.
 
-256 passes make every row. Hashing the rows into leaves, the message's pads and mixer, and the binding sums are not written.
+256 passes make every row. The message's pads and mixer, and the binding sums, are not written.
 
-`hinoki-probe rows` takes a made-up message, adds its words out of order, and compares all 8,192 rows with the prover's own `evaluate_rows`. They are the same, also at 16 and 64 rows a pass, and none is with one twiddle spoiled. `sim/check.sh` runs it.
+`app/src/commit_root.c` makes the tree's root from the rows in order. The prover keeps every level of the tree over the 8,192 leaves, 512 KB. Taken in order, the leaves need one hash kept for each level, 13 of them: a new hash joins the one waiting at its level for as long as there is one. A leaf is the hash of a row and its salt, and the salt is 32 bytes from the row's place in a keyed stream.
 
-Built for the Flex's processor on its own it is 876 bytes, with 8,456 bytes of state, 288 of basis and about 400 of stack, on the field product in `rt/gf.c` that the app already has. It has not run on a device.
+`app/src/blake3_chunk.c` is the hash under both: BLAKE3 for an input of one chunk, with its output read from any byte on. The SDK's BLAKE3 writes a stream only from its start, so a salt or a pad could not be made again from its place.
+
+`hinoki-probe rows` takes a made-up message, adds its words out of order, and compares all 8,192 rows with the prover's own `evaluate_rows`. They are the same, also at 16 and 64 rows a pass, and none is with one twiddle spoiled. It then compares the root `commit_root.c` makes of those rows with the prover's own for the same salt seed. It is the same, and is not with one row's salt spoiled. `sim/check.sh` runs it.
+
+Built for the Flex's processor on their own:
+
+| | Flash | State | Stack |
+|---|---|---|---|
+| `commit_rows.c` | 876 bytes, on the field product in `rt/gf.c` that the app already has | 8,456 bytes, and 288 of basis | About 400 bytes |
+| `commit_root.c` | 327 bytes | 560 bytes | About 860 bytes with the hash under it |
+| `blake3_chunk.c` | 820 bytes | None | In the line above |
+
+None of the three has run on a device.
 
 ## Ideas tried and dropped
 

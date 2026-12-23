@@ -412,6 +412,13 @@ impl DeviceKey {
         self.key.beep.code_rows(message, positions)
     }
 
+    /// Ledger: the root of the commitment to a message, for `hinoki-probe`. See
+    /// `Policy::commit_root`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn commit_root(&self, message: &[[u8; 16]], seed: [u8; 32]) -> Option<[u8; 32]> {
+        self.key.beep.commit_root(message, seed)
+    }
+
     /// The binary circuit's bits for `inputs` in slot order, each with its address in the
     /// packed witness.
     ///

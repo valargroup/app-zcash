@@ -231,6 +231,9 @@ extern "C" {
     fn commit_rows_start(rows: *mut c_void, basis: *const c_void, first: u32);
     fn commit_rows_add(rows: *mut c_void, at: u32, word: Gf);
     fn commit_rows_end(rows: *mut c_void) -> *const Gf;
+    fn commit_root_start(root: *mut c_void, seed: *const u8);
+    fn commit_root_row(root: *mut c_void, row: *const [u8; 16]);
+    fn commit_root_end(root: *const c_void) -> *const [u8; 32];
 }
 
 /// commit_rows.h's COMMIT_ROWS and COMMIT_LANES.
@@ -263,6 +266,22 @@ pub fn app_code_rows(message: &[[u8; 16]], order: &[usize], positions: usize) ->
         }
     }
     rows
+}
+
+/// The root that the app's commit_root.c makes of the code's `rows`, 16 words each, with the
+/// salts from `seed`.
+pub fn app_commit_root(rows: &[[u8; 16]], seed: &[u8; 32]) -> [u8; 32] {
+    // More room than commit_root.h's `commit_root_t`, aligned as it is.
+    let mut state = [0u64; 96];
+    // SAFETY: the state has room, a row is 16 words laid out as `gf_t`, and the root lives as
+    // long as the state.
+    unsafe {
+        commit_root_start(state.as_mut_ptr().cast(), seed.as_ptr());
+        for row in rows.chunks_exact(COMMIT_LANES) {
+            commit_root_row(state.as_mut_ptr().cast(), row.as_ptr());
+        }
+        *commit_root_end(state.as_ptr().cast())
+    }
 }
 
 #[no_mangle]

@@ -1,5 +1,5 @@
-//! Builds the app's witness.c, hash_bits.c, cell_bits.c, field.c and commit_rows.c for this machine,
-//! on the SDK calls in src/sdk.rs.
+//! Builds the app's witness.c, the two bit generators, field.c and the commit stage's files for
+//! this machine, on the SDK calls in src/sdk.rs.
 
 use std::{env, fs, path::PathBuf, process::Command};
 
@@ -26,6 +26,8 @@ fn main() {
             "../app/src/cell_bits.c",
             "../app/src/field.c",
             "../app/src/commit_rows.c",
+            "../app/src/commit_root.c",
+            "../app/src/blake3_chunk.c",
             "../app/src/rt/gf.c",
         ])
         .include("sdk")

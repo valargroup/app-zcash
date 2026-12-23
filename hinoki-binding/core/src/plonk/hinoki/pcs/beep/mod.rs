@@ -225,6 +225,23 @@ impl Policy {
         Some(rows.into_iter().map(F::to_bytes).collect())
     }
 
+    /// Ledger: the root of the first code's tree over `message`, with the rows' salts from
+    /// `seed`, as the prover commits to it. `hinoki-probe` checks the app's commit_root.c
+    /// against it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::plonk::hinoki) fn commit_root(
+        &self,
+        message: &[[u8; 16]],
+        seed: Hash,
+    ) -> Option<Hash> {
+        let code = self.initial_params();
+        if message.len() != 1 << code.message_log {
+            return None;
+        }
+        let message: Vec<F> = message.iter().map(|&word| F::from_bytes(word)).collect();
+        Some(code.commit_salted(&message, seed).root())
+    }
+
     pub(in crate::plonk::hinoki) fn final_log(&self) -> usize {
         self.packed_log
             - self
