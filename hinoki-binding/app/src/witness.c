@@ -5,6 +5,7 @@
 #include "cx.h"
 #include "order.h"
 #include "os_utils.h"
+#include "words.h"
 
 // The table of 64-bit words that the cells are read from. For each of the three reductions, of
 // the hashes for ask, nk and rivk, there are the hash, its quotient by the modulus, the
@@ -28,8 +29,6 @@ enum {
 // but CURVE the first word it takes.
 enum { BITS, WORD, NIBBLES, LOW, CURVE, BYTES, TOP, CARRY };
 
-static const uint64_t BASE_MODULUS[4] = {0x992d30ed00000001, 0x224698fc094cf91b, 0,
-                                         0x4000000000000000};
 static const uint64_t SCALAR_MODULUS[4] = {0x8c46eb2100000001, 0x224698fc0994a8dd, 0,
                                            0x4000000000000000};
 // Orchard's spend authorization generator, as the SDK takes a point.
@@ -65,29 +64,6 @@ static void prf(witness_t* w, const uint8_t key[32], uint8_t domain, const uint8
                cx_blake2b_update(&hash, rest, length);
   cx_blake2b_final(&hash, out);
   explicit_bzero(&hash, sizeof(hash));
-}
-
-// Sets `out` to a - b and returns the borrow.
-static uint64_t subtract(uint64_t out[4], const uint64_t a[4], const uint64_t b[4]) {
-  uint64_t borrow = 0;
-  for (int i = 0; i < 4; i++) {
-    uint64_t less = a[i] - b[i];
-    uint64_t next = (a[i] < b[i]) | (less < borrow);
-    out[i] = less - borrow;
-    borrow = next;
-  }
-  return borrow;
-}
-
-// Adds `b` under `mask` to `a`.
-static void add_masked(uint64_t a[4], const uint64_t b[4], uint64_t mask) {
-  uint64_t carry = 0;
-  for (int i = 0; i < 4; i++) {
-    uint64_t sum = a[i] + carry;
-    carry = sum < carry;
-    a[i] = sum + (b[i] & mask);
-    carry |= a[i] < sum;
-  }
 }
 
 // Adds a * b to the three words of `sum`.
@@ -155,13 +131,6 @@ static void reduce(uint64_t* word, uint8_t* top, const uint64_t modulus[4]) {
     sum[2] = 0;
   }
   complement_of(remainder, modulus, word + COMPLEMENT, word + CHECK);
-}
-
-// Copies 32 bytes the other way round.
-static void reverse(uint8_t out[32], const uint8_t in[32]) {
-  for (int i = 0; i < 32; i++) {
-    out[i] = in[31 - i];
-  }
 }
 
 // Sets `point` to `scalar` times the generator.

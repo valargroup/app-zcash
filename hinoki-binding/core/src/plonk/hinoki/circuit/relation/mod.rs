@@ -332,6 +332,38 @@ enum Step {
     Select(u32),
 }
 
+/// Ledger: a step of the witness program: the bits its value is written to, and how the value
+/// is made. See [`Relation::witness_steps`].
+#[cfg(not(target_arch = "wasm32"))]
+pub struct WitnessStep {
+    pub bit: usize,
+    pub width: usize,
+    pub kind: WitnessStepKind,
+}
+
+/// Ledger: a field element's bytes, and a sum of earlier steps' values times such weights.
+#[cfg(not(target_arch = "wasm32"))]
+pub type WitnessForm = Vec<(usize, [u8; 32])>;
+
+/// Ledger: how a step of the witness program makes its value.
+#[cfg(not(target_arch = "wasm32"))]
+pub enum WitnessStepKind {
+    /// The next advice cell the prover reads.
+    Read,
+    /// A cell of the instance.
+    Public { column: usize, row: usize },
+    /// A constant, a form, and products of forms, each product with a weight.
+    Evaluate {
+        constant: [u8; 32],
+        linear: WitnessForm,
+        products: Vec<([u8; 32], Vec<WitnessForm>)>,
+    },
+    /// Bits written already, read back as a value.
+    View,
+    /// A bit product or a lookup's selector.
+    Other,
+}
+
 #[cfg_attr(
     any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
@@ -728,6 +760,70 @@ impl Relation {
         self.witness_from_advice(instance, inputs, |index| {
             advice[index / self.rows][index % self.rows]
         })
+    }
+
+    /// Ledger: the witness program as plain data, for `hinoki-probe` to write the app's tables
+    /// from. A value is named by the index of the step that made it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn witness_steps(&self) -> Vec<WitnessStep> {
+        let mut made = vec![usize::MAX; self.slots.len()];
+        let form = |made: &[usize], terms: &[(Var, Fp)]| -> WitnessForm {
+            terms
+                .iter()
+                .map(|&(var, weight)| (made[var as usize], weight.to_repr()))
+                .collect()
+        };
+        let mut steps = Vec::with_capacity(self.steps.len());
+        for (index, step) in self.steps.iter().enumerate() {
+            let (var, kind) = match step {
+                Step::Read(var, cell) if (*cell as usize) < self.advice_len => {
+                    (*var, WitnessStepKind::Read)
+                }
+                Step::Read(var, cell) => {
+                    let index = *cell as usize - self.advice_len;
+                    let kind = WitnessStepKind::Public {
+                        column: index / self.rows,
+                        row: index % self.rows,
+                    };
+                    (*var, kind)
+                }
+                Step::Packed(var) => (*var, WitnessStepKind::View),
+                Step::Evaluate(var, poly) => {
+                    let poly = &self.witness_polys[*poly as usize];
+                    let products = poly
+                        .products
+                        .iter()
+                        .map(|term| {
+                            let forms = term.forms().map(|terms| form(&made, terms)).collect();
+                            (term.coefficient.to_repr(), forms)
+                        })
+                        .collect();
+                    let kind = WitnessStepKind::Evaluate {
+                        constant: poly.constant.to_repr(),
+                        linear: form(&made, &poly.linear),
+                        products,
+                    };
+                    (*var, kind)
+                }
+                Step::BitProduct { output, .. } => (*output, WitnessStepKind::Other),
+                Step::Select(_) => {
+                    steps.push(WitnessStep {
+                        bit: 0,
+                        width: 0,
+                        kind: WitnessStepKind::Other,
+                    });
+                    continue;
+                }
+            };
+            made[var as usize] = index;
+            let slot = self.slots[var as usize];
+            steps.push(WitnessStep {
+                bit: slot.bit,
+                width: slot.width,
+                kind,
+            });
+        }
+        steps
     }
 
     pub(crate) fn witness_from_advice(

@@ -6,11 +6,13 @@
 //!   hinoki-probe witness <count>
 //!   hinoki-probe cells
 //!   hinoki-probe sites
+//!   hinoki-probe steps
 //!
 //! `witness` runs the app's witness.c against orchard's witness for that many spending keys, and
-//! its hash_bits.c against the prover's own bits for that many hash inputs. `cells` lists the
+//! the packed witness its hash_bits.c and cell_bits.c make from it against the prover's. It also
+//! runs hash_bits.c against the prover's own bits for that many hash inputs. `cells` lists the
 //! witness cells in the order the prover reads them, for app/order.py. `sites` writes the app's
-//! hash_sites.h.
+//! hash_sites.h, and `steps` its cell_steps.h.
 //!
 //! The statement is orchard's key switch authorization. The spending key is the key byte
 //! repeated, 0x17 unless given.
@@ -23,6 +25,7 @@ use orchard::circuit::{
     KeySwitchAuthKey, KeySwitchAuthProof,
 };
 use orchard::keys::{FullViewingKey, SpendingKey};
+use pasta_curves::pallas::Base;
 use plonk::hinoki::DeviceKey;
 
 extern crate alloc;
@@ -83,21 +86,20 @@ fn inputs(byte: u8) -> Inputs {
 
 /// The witness as the app hands it to the prover: the public values, the hashes' input bits, a
 /// byte each, and the cells.
-fn witness_bytes(
-    device: &KeySwitchAuthDeviceKey,
-    (sk, extra, trapdoor, message): &Inputs,
-) -> Vec<u8> {
-    let (instance, bits, tape) = device.tape(sk, extra, trapdoor, message).expect("the witness");
+fn witness_bytes(instance: &[Vec<Base>], bits: &[bool], tape: &[Base]) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.extend(instance.iter().flatten().flat_map(|value| value.to_repr()));
-    bytes.extend(bits.into_iter().map(u8::from));
+    bytes.extend(bits.iter().copied().map(u8::from));
     bytes.extend(tape.iter().flat_map(|value| value.to_repr()));
     bytes
 }
 
-/// Checks the app's witness against orchard's for `count` spending keys made from a counter.
+/// Checks the app's witness against orchard's for `count` spending keys made from a counter,
+/// and the packed witness the app's hash_bits.c and cell_bits.c make from it against the
+/// prover's.
 fn check_witnesses(count: u32) -> bool {
     let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
+    let core = core_key();
     let part = |name: &[u8], i: u32| -> [u8; 32] {
         *blake3::Hasher::new().update(name).update(&i.to_le_bytes()).finalize().as_bytes()
     };
@@ -105,15 +107,22 @@ fn check_witnesses(count: u32) -> bool {
         let key = part(b"key", i);
         Some((i, key, Option::<SpendingKey>::from(SpendingKey::from_bytes(key))?))
     });
-    let mut good = 0;
+    let (mut good, mut packed) = (0, 0);
     for (i, key, sk) in keys.take(count as usize) {
         let (extra, message) = (part(b"extra", i), part(b"message", i));
         let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&sk);
-        let inputs = (sk, KeyCommitmentExtra::from_bytes(extra), trapdoor, message);
-        good += u32::from(sdk::app_witness(key, extra, message) == witness_bytes(&device, &inputs));
+        let made = sdk::app_witness(key, extra, message);
+        let extra = KeyCommitmentExtra::from_bytes(extra);
+        let (instance, bits, tape) =
+            device.tape(&sk, &extra, &trapdoor, &message).expect("the witness");
+        good += u32::from(made == witness_bytes(&instance, &bits, &tape));
+        let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
+        let expected = core.packed_witness(&instance, &bits, &tape).expect("the witness packs");
+        packed += u32::from(sdk::app_packed_witness(&made, expected.len()) == expected);
     }
     println!("witness.c: {good} of {count} the same as orchard's");
-    good == count
+    println!("hash_bits.c and cell_bits.c: {packed} of {count} the same packed witness as the prover's");
+    good == count && packed == count
 }
 
 /// The bytes of each of the statement's four hash inputs, and of all of them.
@@ -153,6 +162,145 @@ fn prover_hash_bits(key: &DeviceKey, input: &[u8; INPUT_BYTES]) -> Vec<(usize, b
     let bits: Vec<bool> =
         input.iter().flat_map(|byte| (0..8).map(move |bit| byte >> bit & 1 != 0)).collect();
     key.binary_witness(&bits).expect("the circuit's bits")
+}
+
+/// The app's cell_steps.h: the witness program of the key, as cell_bits.c follows it.
+///
+/// A view is left out, because its bits are written by the step it looks at. A value is kept
+/// only if a later one reads it, and is then named by how many values were kept since.
+fn cell_steps() -> String {
+    use plonk::hinoki::WitnessStepKind as Kind;
+    const WIDTHS: [usize; 4] = [1, 4, 64, 255];
+    let steps = core_key().witness_steps();
+    // Where each public value is among those witness.c writes: the instance's columns one
+    // after the other.
+    let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
+    let (sk, extra, trapdoor, message) = inputs(0x17);
+    let (instance, _, _) = device.tape(&sk, &extra, &trapdoor, &message).expect("the witness");
+    let column_start =
+        |column: usize| instance[..column].iter().map(Vec::len).sum::<usize>();
+
+    let terms_of = |kind: &Kind| -> Vec<usize> {
+        let Kind::Evaluate { linear, products, .. } = kind else { return Vec::new() };
+        let products = products.iter().flat_map(|(_, sums)| sums.iter().flatten());
+        linear.iter().chain(products).map(|&(step, _)| step).collect()
+    };
+    let mut read_later = vec![false; steps.len()];
+    for step in steps.iter().flat_map(|step| terms_of(&step.kind)) {
+        read_later[step] = true;
+    }
+
+    let (one, minus_one) = (Base::one().to_repr(), (-Base::one()).to_repr());
+    let mut weights = Vec::<[u8; 32]>::new();
+    let mut entry = |value: &[u8; 32]| -> u8 {
+        weights.iter().position(|known| known == value).unwrap_or_else(|| {
+            weights.push(*value);
+            weights.len() - 1
+        }) as u8
+    };
+    let (mut program, mut shapes) = (Vec::<u8>::new(), Vec::<Vec<u8>>::new());
+    // The address after the last bits, the count byte and head of a run of cells that can
+    // grow, how many values are kept and which each step's is, and the furthest one read.
+    let (mut address, mut run) = (usize::MAX, None::<(usize, u8)>);
+    let (mut kept, mut kept_as, mut furthest) = (0usize, vec![0usize; steps.len()], 0usize);
+    for (i, step) in steps.iter().enumerate() {
+        if matches!(step.kind, Kind::View) {
+            continue;
+        }
+        if step.bit != address {
+            assert!(step.bit < 1 << 24, "an address past three bytes");
+            program.extend([0, step.bit as u8, (step.bit >> 8) as u8, (step.bit >> 16) as u8]);
+            (address, run) = (step.bit, None);
+        }
+        let keep = u8::from(read_later[i]);
+        match &step.kind {
+            Kind::Read => {
+                let width = WIDTHS.iter().position(|&width| width == step.width);
+                let head = 1 << 6 | keep << 2 | width.expect("a cell of another width") as u8;
+                match run {
+                    Some((count, same)) if same == head && program[count] < 255 => {
+                        program[count] += 1;
+                    }
+                    _ => {
+                        program.extend([head, 1]);
+                        run = Some((program.len() - 1, head));
+                    }
+                }
+            }
+            Kind::Public { column, row } => {
+                let index = column_start(*column) + row;
+                assert!(step.width == 64 && keep == 0 && index < 64, "a public value's form");
+                program.push(2 << 6 | index as u8);
+                run = None;
+            }
+            Kind::Evaluate { constant, linear, products } => {
+                assert_eq!(step.width, 255, "a worked-out value's width");
+                let zero = *constant == Base::zero().to_repr();
+                let mut shape = vec![if zero { 0 } else { 1 + entry(constant) }];
+                let mut weight = |weight: &[u8; 32]| match weight {
+                    weight if *weight == one => 0,
+                    weight if *weight == minus_one => 1,
+                    weight => 2 + entry(weight),
+                };
+                let of_products: Vec<u8> = products.iter().map(|(value, _)| weight(value)).collect();
+                let mut sum = |shape: &mut Vec<u8>, terms: &[(usize, [u8; 32])]| {
+                    shape.push(terms.len() as u8);
+                    shape.extend(terms.iter().map(|(_, value)| weight(value)));
+                };
+                sum(&mut shape, linear);
+                shape.push(products.len() as u8);
+                for ((_, sums), weight) in products.iter().zip(of_products) {
+                    shape.extend([weight, sums.len() as u8]);
+                    sums.iter().for_each(|terms| sum(&mut shape, terms));
+                }
+                let index = shapes.iter().position(|known| known == &shape).unwrap_or_else(|| {
+                    shapes.push(shape);
+                    shapes.len() - 1
+                });
+                assert!(index < 32, "more shapes than a step's byte names");
+                program.push(3 << 6 | keep << 5 | index as u8);
+                for term in terms_of(&step.kind) {
+                    furthest = furthest.max(kept - kept_as[term]);
+                    program.push((kept - kept_as[term]) as u8);
+                }
+                run = None;
+            }
+            Kind::View | Kind::Other => panic!("a step cell_bits.c has no rule for"),
+        }
+        address += step.width;
+        if read_later[i] {
+            kept += 1;
+            kept_as[i] = kept;
+        }
+    }
+    assert!(furthest < 256 && !weights.is_empty(), "the table's form");
+
+    let row = |values: &[String]| format!("    {},\n", values.join(", "));
+    let bytes = |out: &mut String, bytes: &[u8]| {
+        for bytes in bytes.chunks(24) {
+            *out += &row(&bytes.iter().map(u8::to_string).collect::<Vec<_>>());
+        }
+    };
+    let mut out = String::from("// Written by hinoki-probe steps. See cell_bits.h.\n");
+    out += &format!("enum {{ CELL_STEPS_KEPT = {} }};\n", furthest + 1);
+    out += "_Static_assert(CELL_STEPS_KEPT <= CELL_BITS_KEPT, \"cell_bits.h keeps too few values\");\n";
+    out += "static const uint8_t CELL_PROGRAM[] = {\n";
+    bytes(&mut out, &program);
+    out += "};\nstatic const uint8_t CELL_SHAPES[] = {\n";
+    shapes.iter().for_each(|shape| bytes(&mut out, shape));
+    out += "};\nstatic const uint8_t CELL_SHAPE_AT[] = {\n";
+    let starts: Vec<u8> = shapes
+        .iter()
+        .scan(0, |at, shape| Some(std::mem::replace(at, *at + shape.len()) as u8))
+        .collect();
+    bytes(&mut out, &starts);
+    out += "};\nstatic const uint64_t CELL_WEIGHTS[][4] = {\n";
+    for weight in &weights {
+        let words = weight.as_chunks::<8>().0.iter().map(|word| u64::from_le_bytes(*word));
+        out += &row(&[format!("{{{}}}", words.map(|word| format!("{word:#018x}")).collect::<Vec<_>>().join(", "))]);
+    }
+    out += "};\nconst cell_steps_t CELL_STEPS = {CELL_PROGRAM, sizeof(CELL_PROGRAM), CELL_SHAPES, CELL_SHAPE_AT,\n                                 CELL_WEIGHTS};\n";
+    out
 }
 
 /// Checks the app's hash bits against the prover's, bit and address, for `count` hash inputs.
@@ -290,7 +438,9 @@ fn main() -> ExitCode {
         Some("export") => {
             let directory = Path::new(&args[2]);
             let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
-            let witness = witness_bytes(&device, &(sk, extra, trapdoor, message));
+            let (instance, bits, tape) =
+                device.tape(&sk, &extra, &trapdoor, &message).expect("the witness");
+            let witness = witness_bytes(&instance, &bits, &tape);
             let (key, frames) = device.into_split();
             let domain = domain(&key);
             // The schedule as a stream of steps: a device has no room to unpack the frames.
@@ -324,6 +474,10 @@ fn main() -> ExitCode {
             let count = args[2].parse().expect("a count");
             ExitCode::from(u8::from(!(check_witnesses(count) & check_hash_bits(count))))
         }
+        Some("steps") => {
+            print!("{}", cell_steps());
+            ExitCode::SUCCESS
+        }
         Some("sites") => {
             print!("{}", hash_sites());
             ExitCode::SUCCESS
@@ -342,6 +496,7 @@ fn main() -> ExitCode {
             eprintln!("       hinoki-probe witness <count>");
             eprintln!("       hinoki-probe cells");
             eprintln!("       hinoki-probe sites");
+            eprintln!("       hinoki-probe steps");
             ExitCode::from(2)
         }
     }

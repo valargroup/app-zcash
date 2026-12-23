@@ -27,4 +27,6 @@ pub use circuit::layout::CellAddress;
 pub use circuit::synthesis::{advice_column_index, CircuitLayout};
 pub use instance::{InstanceShape, InstanceValue};
 pub use lowmem::DeviceKey;
+#[cfg(not(target_arch = "wasm32"))]
+pub use lowmem::{WitnessStep, WitnessStepKind};
 pub use proof::{HinokiKey, HinokiProof, OpeningProfile};

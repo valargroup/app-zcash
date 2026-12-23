@@ -43,7 +43,7 @@ A build can also keep pages in the app's own flash, between RAM and the host (`P
 - `app/` is the Ledger app. `app/src/session.h` describes the protocol. `app/src/witness.c` makes the witness, in the order `app/order.py` writes to `order.h`.
 - `host/serve.py` is the host side. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs the app in the emulator, and `host/device.sh` loads it on a Ledger and runs it there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_webusb.py` has the emulator serve WebUSB's endpoints.
 - `sim/` runs the same paged prover on the Mac with counters and a miss profile. `sim/trace.sh` checks whether page requests follow secrets, and `sim/diverge.py` finds the first access that does. `sim/check.sh` runs that and the proof check after a rebuild. `sim/profile.sh` prints where a stage's page misses come from. `sim/model.c` replays a page trace under other cache sizes and policies. `sim/public.py` compares the pages moved by runs under different secrets, to find the ones whose contents are public.
-- `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream and, for the simulator, a witness. `sites` writes `app/src/hash_sites.h` (see The hashes' bits without the schedule). `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard.
+- `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream and, for the simulator, a witness. `sites` writes `app/src/hash_sites.h` and `steps` writes `app/src/cell_steps.h` (see The hashes' bits without the schedule and The cells' bits without the key's program). `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard.
 - `data/` is written by `sim/data.sh` with the probe: those files for a made-up spending key, and for two more.
 
 ## Build and run
@@ -581,6 +581,22 @@ What the feature leaves stored: the auxiliary trees, the BitZ factors, and the w
 The table comes from matching values, not from the BLAKE2b gadget's rules. Where the circuit commits a bit that is the same for every input, the table may take it from an earlier word with the same value. A bit that differed from its match on very few inputs would pass both steps. A table derived from the gadget's rules would rule that out, and has not been written.
 
 Built for the Flex's processor on its own (`arm-none-eabi-gcc -Os -mcpu=cortex-m35p`) it is 2,346 bytes, 986 of them tables, and uses 520 bytes of stack. In the app the linker leaves it out while nothing calls it, so the Flex app is the same 404,067 bytes. One call takes 9.9 microseconds on the build machine. It has not run on a device.
+
+### The cells' bits without the key's program
+
+`app/src/cell_bits.c` writes the witness bits of the cells `witness.c` makes, and of the values worked out from them, each at its address. With `hash_bits.c` that is the whole packed witness. The app does not call it yet. Like `hash_bits.c` it is a part for a prover that keeps nothing on its host.
+
+The prover packs these by running the witness program in its key, 8,844 steps with a value in memory for each. For this statement 6,986 steps read a cell, 8 read a public value, 328 work a value out from earlier ones, and 1,522 look again at bits already written. `app/src/cell_steps.h` is the same program in 3,180 bytes:
+
+- A run of cells has a width of 1, 4, 64 or 255 bits and goes to one address after another. The table gives the address where a run starts, 170 times.
+- A worked-out value is a constant, a sum of earlier values, and products of such sums, in Pallas's base field. There are 9 shapes of it and 3 constants. The C adds and subtracts, and the SDK multiplies, 346 times a witness.
+- Only a value a later one reads is kept, and a value names what it reads by how many were kept since. That is never more than 15 back, so the state is 560 bytes.
+
+`hinoki-probe steps` writes `cell_steps.h` from the key's program, so it is derived, where `hash_sites.h` is matched. `hinoki-probe witness <count>` has `witness.c` make the witness for that many spending keys, packs it with `hash_bits.c` and `cell_bits.c`, and compares every word with the prover's own packed witness. 2,000 keys were the same, and with one constant of the table changed none of 5 keys was. `sim/check.sh` runs 300 and checks that `cell_steps.h` is what `steps` writes.
+
+Built for the Flex's processor on its own it is 4,657 bytes, 3,479 of them tables, with 560 bytes of state and about 400 of stack. In the app the linker leaves it out while nothing calls it, and the Flex app is the same 404,067 bytes. It has not run on a device.
+
+What it does not change is the time `witness.c` takes to make the cells, 20.7 seconds on the Flex, nearly all of it the 128 curve multiplications. A prover that made the witness again for each pass could not pay that each time.
 
 ## Ideas tried and dropped
 

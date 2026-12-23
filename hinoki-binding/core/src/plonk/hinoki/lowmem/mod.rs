@@ -17,6 +17,8 @@ use pasta_curves::pallas::Base as Fp;
 use crate::plonk::Circuit;
 
 use super::{binary_field::F128, HinokiKey, HinokiProof};
+#[cfg(not(target_arch = "wasm32"))]
+pub use super::circuit::relation::{WitnessStep, WitnessStepKind};
 
 /// How the current thread proves. Without `std` there is one mode for the
 /// whole program, so such a build proves one proof at a time.
@@ -374,6 +376,33 @@ impl DeviceKey {
             .advice_cells()
             .map(|cell| (cell / relation.rows, cell % relation.rows))
             .collect()
+    }
+
+    /// Ledger: the witness program, for `hinoki-probe` to write the app's cell_steps.h from. See
+    /// [`WitnessStep`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn witness_steps(&self) -> Vec<WitnessStep> {
+        self.key.relation.witness_steps()
+    }
+
+    /// Ledger: the packed witness of a tape as its 64-bit words, for `hinoki-probe` to check the
+    /// app's hash_bits.c and cell_bits.c against.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn packed_witness(
+        &self,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+        tape: &[Fp],
+    ) -> Result<Vec<u64>, &'static str> {
+        if tape.len() != self.key.relation.advice_cells().count() {
+            return Err("advice tape length differs from the key's advice reads");
+        }
+        let next = core::cell::Cell::new(0);
+        let (packed, _, _) = self.key.relation.witness_from_advice(instance, inputs, |_| {
+            next.set(next.get() + 1);
+            tape[next.get() - 1]
+        })?;
+        Ok(packed.words)
     }
 
     /// The binary circuit's bits for `inputs` in slot order, each with its address in the

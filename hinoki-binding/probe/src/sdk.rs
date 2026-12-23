@@ -1,4 +1,5 @@
-//! The app's witness.c and hash_bits.c, with the SDK calls they make done by other libraries.
+//! The app's witness.c, hash_bits.c and cell_bits.c, with the SDK calls they make done by other
+//! libraries.
 //! See sdk/cx.h.
 
 use std::{cell::RefCell, ffi::c_void, slice};
@@ -78,6 +79,73 @@ pub fn app_hash_bits(sites: &HashSites, input: &[u8; 260]) -> Vec<(usize, bool)>
     bits
 }
 
+/// cell_bits.h's `cell_steps_t`.
+#[repr(C)]
+pub struct CellSteps {
+    program: *const u8,
+    length: u32,
+    shapes: *const u8,
+    shape_at: *const u8,
+    weights: *const [u64; 4],
+}
+
+extern "C" {
+    /// The statement's steps, from the app's cell_steps.h.
+    static CELL_STEPS: CellSteps;
+    fn cell_bits_start(
+        state: *mut c_void,
+        steps: *const CellSteps,
+        public_values: *const [u8; 32],
+        put: extern "C" fn(*mut c_void, u32, u64, u32),
+        to: *mut c_void,
+    );
+    fn cell_bits_cell(state: *mut c_void, cell: *const u8);
+    fn cell_bits_end(state: *mut c_void) -> i32;
+}
+
+/// Sets the next bits of the witness in its words.
+extern "C" fn put_words(to: *mut c_void, address: u32, bits: u64, count: u32) {
+    // SAFETY: `app_packed_witness` passes its own words.
+    let words = unsafe { &mut *to.cast::<Vec<u64>>() };
+    let (word, shift) = (address as usize / 64, address % 64);
+    words[word] |= bits << shift;
+    if shift + count > 64 {
+        words[word + 1] |= bits >> (64 - shift);
+    }
+}
+
+/// The packed witness, in `words` words, that the app's hash_bits.c and cell_bits.c make from a
+/// witness of `app_witness`: 10 public values, 2,080 bits and the cells.
+pub fn app_packed_witness(witness: &[u8], words: usize) -> Vec<u64> {
+    let (public_values, rest) = witness.split_at(10 * 32);
+    let (bits, cells) = rest.split_at(2080);
+    let mut input = [0u8; 260];
+    for (i, bit) in bits.iter().enumerate() {
+        input[i / 8] |= bit << (i % 8);
+    }
+    let mut packed = vec![0u64; words];
+    let to = (&raw mut packed).cast();
+    // More room than the 560 bytes of cell_bits.h's `cell_bits_t`, aligned as its words are.
+    let mut state = [0u64; 256];
+    // SAFETY: the tables are laid out as the headers', the state has room, `put_words` gets the
+    // words it expects, and the buffers hold what the calls read.
+    unsafe {
+        hash_bits_write(&raw const HASH_SITES, input.as_ptr(), put_words, to);
+        cell_bits_start(
+            state.as_mut_ptr().cast(),
+            &raw const CELL_STEPS,
+            public_values.as_ptr().cast(),
+            put_words,
+            to,
+        );
+        for cell in cells.chunks_exact(32) {
+            cell_bits_cell(state.as_mut_ptr().cast(), cell.as_ptr());
+        }
+        assert_eq!(cell_bits_end(state.as_mut_ptr().cast()), 0, "the cells are the program's");
+    }
+    packed
+}
+
 /// The SDK's hash state, which here only gathers what is hashed.
 #[repr(C)]
 struct Blake2b {
@@ -152,6 +220,18 @@ unsafe extern "C" fn cx_ecfp_scalar_mult_no_throw(
     let product = product.coordinates().expect("not the identity");
     write(point.add(1), *product.x());
     write(point.add(33), *product.y());
+    0
+}
+
+#[no_mangle]
+unsafe extern "C" fn cx_math_multm_no_throw(
+    r: *mut u8,
+    a: *const u8,
+    b: *const u8,
+    _m: *const u8,
+    _len: usize,
+) -> u32 {
+    write(r, read::<Base>(a) * read::<Base>(b));
     0
 }
 
