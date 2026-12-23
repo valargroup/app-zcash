@@ -201,7 +201,7 @@ fn check_stages(count: u32) -> bool {
     let phone = KeySwitchAuthKey::new().expect("the statement's key");
     let core = core_key();
     let (mut verified, mut gate, mut bit, mut bitz, mut binary, mut ring) = (0, 0, 0, 0, 0, 0);
-    let (mut trace, mut open, mut proofs) = (0, 0, 0);
+    let (mut trace, mut open, mut proofs, mut passes) = (0, 0, 0, [0; 9]);
     let mut spoiled = true;
     for ([key, extra, message], instance, bits, tape) in made_up(&device).take(count as usize) {
         let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
@@ -221,8 +221,6 @@ fn check_stages(count: u32) -> bool {
         let Some((root, values)) = sdk::app_commit_stage(key, extra, message, &seeds) else {
             continue;
         };
-        // Everything the app's stages write, in the proof's order.
-        let mut whole = [root, seeds[3], values].concat();
         let mut expected = &proof[96..];
         let Some((nonce, bytes, mut handed)) =
             sdk::app_gate_stage(key, extra, message, &seeds, &root, &values)
@@ -234,13 +232,11 @@ fn check_stages(count: u32) -> bool {
         made.extend(bytes);
         gate += u32::from(expected.starts_with(&made));
         expected = &expected[made.len()..];
-        whole.extend(&made);
         let Some((bytes, claim)) = sdk::app_bit_stage(key, extra, message, &seeds, &mut handed)
         else {
             continue;
         };
         bit += u32::from(expected.starts_with(&bytes));
-        whole.extend(&bytes);
         expected = &expected[bytes.len()..];
         let steps = hinoki::STEPS.get().expect("the step stream");
         let addresses = core.binary_addresses();
@@ -258,10 +254,8 @@ fn check_stages(count: u32) -> bool {
         let mut made = (bytes.len() as u32).to_le_bytes().to_vec();
         made.extend(bytes);
         bitz += u32::from(expected.starts_with(&made));
-        whole.extend(&made);
         // The opening's second stream, after its length.
         expected = &expected[made.len() + 4..];
-        let mut second = Vec::new();
         let Some((bytes, binary_claim)) =
             sdk::app_binary_stage(key, extra, message, &seeds, &mut opening)
         else {
@@ -269,7 +263,6 @@ fn check_stages(count: u32) -> bool {
         };
         binary += u32::from(expected.starts_with(&bytes));
         expected = &expected[bytes.len()..];
-        second.extend(&bytes);
         // A spoiled byte of the schedule or of either file of weights stops the projection
         // stage, which writes nothing: the ring switch's bytes show its claim is right.
         if verified == 1 {
@@ -306,7 +299,6 @@ fn check_stages(count: u32) -> bool {
         };
         ring += u32::from(bytes.len() == 800 && expected.starts_with(&bytes));
         expected = &expected[bytes.len()..];
-        second.extend(&bytes);
         // A weight of the BitZ stage's masks spoiled on the host stops the trace stage.
         if verified == 1 {
             host.spoil = Some((5, 1000));
@@ -325,7 +317,6 @@ fn check_stages(count: u32) -> bool {
         };
         trace += u32::from(expected.starts_with(&bytes));
         expected = &expected[bytes.len()..];
-        second.extend(&bytes);
         // The prover's seventh seed is for its own check of the host's weights, and its eighth
         // for the salts of the opening's second tree.
         let salts = hinoki::seed(first + 7);
@@ -346,12 +337,16 @@ fn check_stages(count: u32) -> bool {
             continue;
         };
         open += u32::from(expected == bytes);
-        second.extend(&bytes);
-        whole.extend((second.len() as u32).to_le_bytes());
-        whole.extend(&second);
-        // The app's stages alone, from the key and the seeds, make the proof.
-        let accepted = phone.verify(&commitment, &message, &KeySwitchAuthProof::from_bytes(whole.clone()));
-        proofs += u32::from(accepted && whole == proof);
+        // prove.c runs the same stages in one block of memory, with a host that starts empty.
+        let mut all = [[0; 32]; 9];
+        all[..6].copy_from_slice(&seeds);
+        all[6..].copy_from_slice(&[salts, [7; 32], tags]);
+        let mut host = sdk::Host::new(steps, &addresses);
+        if let Some((made, taken)) = sdk::app_prove(key, extra, message, &all, &mut host) {
+            let made_proof = KeySwitchAuthProof::from_bytes(made.clone());
+            proofs += u32::from(phone.verify(&commitment, &message, &made_proof) && made == proof);
+            passes = taken;
+        }
     }
     println!("prover core on this machine: {verified} of {count} proofs verify");
     println!("gate stage: {gate} of {count} the same bytes as the prover's proof");
@@ -361,7 +356,8 @@ fn check_stages(count: u32) -> bool {
     println!("projection and ring switch stages: {ring} of {count} the same bytes as the prover's proof");
     println!("trace stage: {trace} of {count} the same bytes as the prover's proof");
     println!("opening stage: {open} of {count} the same bytes as the prover's proof");
-    println!("the app's stages together: {proofs} of {count} proofs the prover's own, and accepted");
+    println!("prove.c, every stage in one run: {proofs} of {count} proofs the prover's own, and accepted");
+    println!("prove.c, the passes of each stage: {passes:?}");
     spoiled && [verified, gate, bit, bitz, binary, ring, trace, open, proofs] == [count; 9]
 }
 

@@ -887,6 +887,74 @@ pub fn app_open_stage(
     }
 }
 
+/// prove.h's `prove_link_t`.
+#[repr(C)]
+struct Link {
+    host: HostData,
+    proof: extern "C" fn(*mut c_void, i32, *const u8, u32) -> i32,
+    pass: extern "C" fn(*mut c_void, u32) -> i32,
+    to: *mut c_void,
+}
+
+/// What a run of prove.c hands over: the proof's bytes before the opening's second stream,
+/// that stream's, and the passes each stage took.
+#[derive(Default)]
+struct Run {
+    head: Vec<u8>,
+    second: Vec<u8>,
+    passes: [u32; 9],
+}
+
+/// Keeps the proof's next bytes.
+extern "C" fn run_proof(to: *mut c_void, second: i32, bytes: *const u8, length: u32) -> i32 {
+    // SAFETY: the app passes the run it was given and `length` bytes.
+    let (run, bytes) =
+        unsafe { (&mut *to.cast::<Run>(), slice::from_raw_parts(bytes, length as usize)) };
+    if second == 0 { &mut run.head } else { &mut run.second }.extend(bytes);
+    0
+}
+
+/// Counts a stage's pass.
+extern "C" fn run_pass(to: *mut c_void, stage: u32) -> i32 {
+    // SAFETY: the app passes the run it was given.
+    unsafe { (*to.cast::<Run>()).passes[stage as usize] += 1 };
+    0
+}
+
+extern "C" {
+    /// Returns 0, or one more than the stage that stopped.
+    fn prove_run(memory: *mut c_void, input: *const Input, seeds: *const [[u8; 32]; 9], link: *const Link) -> i32;
+}
+
+/// The proof the app's prove.c writes for a key, and the passes each of its stages took, or
+/// `None` when it stops. `seeds` are prove.h's `prove_seeds_t`: commit_message.h's six, the
+/// seed of the second tree's salts, the point of the weights' check and the key of the tags.
+pub fn app_prove(
+    key: [u8; 32],
+    extra: [u8; 32],
+    signed_message: [u8; 32],
+    seeds: &[[u8; 32]; 9],
+    host: &mut Host,
+) -> Option<(Vec<u8>, [u32; 9])> {
+    let input = Input { key, extra, signed_message };
+    let mut run = Run::default();
+    let link = Link {
+        host: HostData::new(host),
+        proof: run_proof,
+        pass: run_pass,
+        to: (&mut run as *mut Run).cast(),
+    };
+    // More room than prove.h's `prove_t`, aligned as it is.
+    let mut memory = vec![0u64; 8192];
+    // SAFETY: the memory has room, and the input, the seeds and the link are laid out as the
+    // app's.
+    let stopped = unsafe { prove_run(memory.as_mut_ptr().cast(), &input, seeds, &link) };
+    let Run { mut head, second, passes } = run;
+    head.extend((second.len() as u32).to_le_bytes());
+    head.extend(second);
+    (stopped == 0).then_some((head, passes))
+}
+
 #[no_mangle]
 unsafe extern "C" fn cx_math_invprimem_no_throw(
     r: *mut u8,
