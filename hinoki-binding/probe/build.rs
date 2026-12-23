@@ -38,6 +38,10 @@ fn main() {
             "../app/src/gate_key.c",
             "../app/src/gate_stage.c",
             "../app/src/bit_stage.c",
+            "../app/src/gf_ops.c",
+            "../app/src/exchange.c",
+            "../app/src/bitz_checks.c",
+            "../app/src/bitz_stage.c",
             "../app/src/rt/gf.c",
             // The host's part of the ring switch, for the prover the checks compare against.
             "../host/weights.c",

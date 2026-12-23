@@ -1,0 +1,60 @@
+#include "exchange.h"
+
+#include <string.h>
+
+// The logs of the witness grid's rows and columns.
+static const uint8_t SHAPE[2] = {14, 6};
+
+void exchange_start(exchange_t* e, const char* domain, const uint8_t context[32],
+                    const uint8_t root[32], const uint8_t mixer[32], const uint8_t values[32]) {
+  static const char COMPACT[] = "compact opening work v1";
+  static const char BINARY[] = "masked binary reduction v1";
+  static const char PRODUCTS[] = "masked GKR products v1";
+  transcript_t* t = &e->transcript;
+  transcript_start(t, domain);
+  transcript_absorb(t, context, 32);
+  transcript_absorb(t, root, 32);
+  transcript_absorb(t, mixer, 32);
+  transcript_absorb(t, values, 32);
+  transcript_absorb(t, SHAPE, sizeof(SHAPE));
+  transcript_absorb(t, COMMIT_FRAME, sizeof(COMMIT_FRAME));
+  if (COMMIT_WORK_BYTES == 2) {
+    transcript_absorb(t, COMPACT, sizeof(COMPACT) - 1);
+  }
+  transcript_absorb(t, BINARY, sizeof(BINARY) - 1);
+  transcript_absorb(t, PRODUCTS, sizeof(PRODUCTS) - 1);
+  e->out = NULL;
+  e->length = 0;
+}
+
+void exchange_write(exchange_t* e, const void* message, uint32_t length) {
+  memcpy(e->out, message, length);
+  e->out += length;
+  e->length += length;
+  transcript_absorb(&e->transcript, message, length);
+}
+
+void exchange_field(exchange_t* e, gf_t value) {
+  exchange_write(e, &value, sizeof(value));
+}
+
+void exchange_work(exchange_t* e, uint32_t count) {
+  // As many bits as 3 * count - 1 has, so that a block of challenges costs its size in work.
+  uint32_t bits = 32 - (uint32_t)__builtin_clz(3 * count - 1);
+  uint64_t nonce = transcript_grind(&e->transcript, bits);
+  // The transcript took all of the nonce. The stream has the bytes that a nonce fills.
+  memcpy(e->out, &nonce, COMMIT_WORK_BYTES);
+  e->out += COMMIT_WORK_BYTES;
+  e->length += COMMIT_WORK_BYTES;
+}
+
+gf_t exchange_draw(exchange_t* e) {
+  gf_t x;
+  transcript_sample(&e->transcript, &x, sizeof(x));
+  return x;
+}
+
+gf_t exchange_scalar(exchange_t* e) {
+  exchange_work(e, 1);
+  return exchange_draw(e);
+}

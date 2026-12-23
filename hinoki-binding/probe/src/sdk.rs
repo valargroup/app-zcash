@@ -263,6 +263,25 @@ extern "C" {
         length: *mut u32,
     ) -> i32;
     fn bit_stage_end(stage: *mut c_void, transcript: *mut c_void, claim: *mut c_void);
+    fn transcript_sample(transcript: *mut c_void, out: *mut u8, length: u32);
+    fn bitz_stage_start(
+        stage: *mut c_void,
+        context: *const u8,
+        root: *const u8,
+        mixer: *const u8,
+        values: *const u8,
+        gates: *const c_void,
+        bits: *const c_void,
+    );
+    /// Returns a `bitz_stage_result_t`.
+    fn bitz_stage_pass(
+        stage: *mut c_void,
+        input: *const Input,
+        seeds: *const [[u8; 32]; 6],
+        out: *mut u8,
+        length: *mut u32,
+    ) -> i32;
+    fn bitz_stage_end(stage: *mut c_void, claim: *mut c_void);
 }
 
 /// commit_rows.h's COMMIT_ROWS and COMMIT_LANES.
@@ -401,6 +420,50 @@ pub fn app_bit_stage(
             }
         };
         bit_stage_end(stage.as_mut_ptr().cast(), handed.transcript.as_mut_ptr().cast(), claim.as_mut_ptr().cast());
+        (result == 1).then_some((proof, claim))
+    }
+}
+
+/// The bytes of the opening's first stream that the app's BitZ stage writes for a key after
+/// its bit stage, whose claim it takes with the gate stage's, and the claim it leaves, as the
+/// app lays it out. It draws the opening's context from the transcript, which moves on.
+pub fn app_bitz_stage(
+    key: [u8; 32],
+    extra: [u8; 32],
+    signed_message: [u8; 32],
+    seeds: &[[u8; 32]; 6],
+    root: &[u8; 32],
+    values: &[u8; 32],
+    handed: &mut Handed,
+    bits: &[u64],
+) -> Option<(Vec<u8>, Vec<u64>)> {
+    let input = Input { key, extra, signed_message };
+    // More room than bitz_stage.h's `bitz_stage_t` and `bitz_claim_t`, aligned as they are,
+    // and than a pass's BITZ_STAGE_OUT bytes.
+    let mut stage = vec![0u64; 8192];
+    let (mut proof, mut claim) = (Vec::new(), vec![0u64; 512]);
+    let (mut context, mut out, mut length) = ([0; 32], [0; 1024], 0);
+    // SAFETY: each state has room, and the input and the seeds are laid out as the app's.
+    unsafe {
+        transcript_sample(handed.transcript.as_mut_ptr().cast(), context.as_mut_ptr(), 32);
+        bitz_stage_start(
+            stage.as_mut_ptr().cast(),
+            context.as_ptr(),
+            root.as_ptr(),
+            seeds[3].as_ptr(),
+            values.as_ptr(),
+            handed.claim.as_ptr().cast(),
+            bits.as_ptr().cast(),
+        );
+        let result = loop {
+            let result =
+                bitz_stage_pass(stage.as_mut_ptr().cast(), &input, seeds, out.as_mut_ptr(), &mut length);
+            proof.extend(&out[..length as usize]);
+            if result != 0 {
+                break result;
+            }
+        };
+        bitz_stage_end(stage.as_mut_ptr().cast(), claim.as_mut_ptr().cast());
         (result == 1).then_some((proof, claim))
     }
 }

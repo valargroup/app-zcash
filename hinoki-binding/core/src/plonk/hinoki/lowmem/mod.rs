@@ -289,6 +289,8 @@ pub struct CommitLayout {
     pub masks: usize,
     pub mask_count: usize,
     pub mask_triples: [(usize, usize); 2],
+    /// The bytes of a nonce in the opening's streams.
+    pub work_bytes: usize,
 }
 
 /// The prover's key in device form.
@@ -504,6 +506,7 @@ impl DeviceKey {
             masks,
             mask_count,
             mask_triples,
+            work_bytes: if self.key.relation.compact_opening_work() { 2 } else { 8 },
         }
     }
 

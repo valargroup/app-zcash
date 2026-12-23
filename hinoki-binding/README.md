@@ -730,6 +730,40 @@ The gate stage's claim is another 1,760 bytes, which the bit stage reads, and th
 
 Neither stage has run on a device or in the emulator.
 
+### BitZ from a key and the seeds
+
+`app/src/bitz_stage.c` is the opening's first reduction, BitZ, for the same prover. It writes the opening's first stream, 10,554 bytes, the same bytes the prover writes. The app does not call it yet.
+
+BitZ proves two things about the witness's first 16 columns. The first is that the 32 row folds it announces are right (a fold is a column's bits summed under a row weight, one for each of the bit sumcheck's two coordinates). The second is that five integer equations hold between those folds, the bit stage's sums and the pads. Each is a claim about a product of 16,384 leaves: 32 lanes of witness bits, each bit choosing between one and its row's power of the generator, the folds' 32 trees and the five checks' trees. A sumcheck for each of 15 layers takes the 69 products down to the leaves.
+
+The prover builds every layer of every tree. Here a sweep makes the leaves again and leaves what one or two rounds send:
+
+- `witness_window.c` has a second window: every fourth row of the 16 columns, 8.2 KB. Four of them cover the columns.
+- `bitz_checks.c` announces the folds, runs the checks and gives a tree's leaf by its number. Its pads are 4 KB from the seeds (`commit_tail`). `bitz_powers.h`, which `app/bitz_table.py` writes, has the powers a leaf takes.
+- `exchange.c` is the prover's stream writer: every message goes to a transcript, and every challenge follows a proof of work. `transcript_grind` is that work.
+- A node of a layer is the product of the leaves under it. While a layer has 32 rows or more left a side, a sweep keeps nine sums for two rounds, as the prover's `RoundPair` does. At 16 it keeps three for one round. At 8 or fewer it leaves a table of 8 places for each lane, and the rest of the layer runs in RAM: its last row rounds, the nine rounds over the lanes and the layer's four values.
+- The rows a layer's rounds have bound are weighed by a table of the challenges so far, kept four coordinates to a table of 16, so a weight is at most three products.
+- Witness bits are secret. A node's leaves are taken four rows at a time: the 16 products of four powers are worked out for a fold, and each column takes its own with a read of all 16.
+- The masks are `commit_mask`, from the seeds, as each is wanted.
+
+It is 514 passes: 4 for the folds, then 51 sweeps of 10. A sweep is the four windows, the folds' trees, and each check's tree.
+
+`hinoki-probe stages` checks it with the two before it. `sim/check.sh` runs it for two keys.
+
+Built for the Flex's processor on its own (measured, not run):
+
+| | Flash | State |
+|---|---|---|
+| `bitz_stage.c` | 10,276 bytes | 18,960 bytes, with a window or the pads, the stream and the checks |
+| `bitz_checks.c` | 8,043 bytes, 3,296 of them `bitz_powers.h` | in the stage's |
+| `exchange.c`, `gf_ops.c` | 746 bytes | |
+
+The deepest frame is 1,664 bytes. The stage reads both earlier claims, so with them it is about 21.7 KB against about 23 KB. A window of every eighth row would be 4.1 KB less for 204 more witnesses, about 2.4 minutes on a Flex (estimated from a measured witness).
+
+Its time on a Flex is not measured. It has not run on a device or in the emulator.
+
+The stage does not keep what the later stages need of its challenges, the weights of the 540 masks, which would be another 6 KB. They are public and follow from the stream's bytes, so a later stage can replay the stream, which its host holds, against the transcript's hash that the device keeps. That is not built.
+
 ## Ideas tried and dropped
 
 - **512-byte pages.** 4 percent fewer requests than 256-byte pages at the same RAM, for twice the bytes.

@@ -17,6 +17,7 @@ enum {
   COMMIT_PALLAS_COUNT = 31,  // and how many Pallas pads there are,
   COMMIT_MASKS = 2941,  // the first mask,
   COMMIT_MASK_COUNT = 751,  // and how many masks there are.
+  COMMIT_WORK_BYTES = 8,  // The bytes of a nonce in the opening's streams.
 };
 
 // The bytes that name the commitment's policy to a transcript.

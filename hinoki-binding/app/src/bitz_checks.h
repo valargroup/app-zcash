@@ -1,0 +1,102 @@
+// The integer checks of the opening's first reduction, and the leaves of the product trees
+// that prove them, for a prover that keeps nothing on its host.
+//
+// The reduction announces each column's two integer row folds under a pad, then proves five
+// integer equations over the pads' bits: the Pallas bridge modulo three primes the transcript
+// draws, and the 64-bit field's equation in each of its two coordinates. Each fold and each
+// equation becomes a tree of factors, one a pad bit, whose product the next step proves.
+//
+// The prover lists every factor, megabytes of them. Here a factor is worked out from its place
+// in its tree whenever a pass reads it, and the pads come from their seed.
+//
+// `hinoki-probe stages` checks the bytes these give against the prover's proof.
+
+#ifndef BITZ_CHECKS_H
+#define BITZ_CHECKS_H
+
+#include "bit_stage.h"
+#include "exchange.h"
+
+enum {
+  BITZ_COLUMNS = 16,              // The witness's columns that hold bits.
+  BITZ_FOLDS = 2 * BITZ_COLUMNS,  // A fold for each column and coordinate.
+  BITZ_FOLD_BITS = 78,            // A fold is a sum of 2^14 values below 2^64.
+  BITZ_PRIMES = 3,
+  BITZ_CHECKS = BITZ_PRIMES + 2,  // The equations: one a prime, one a coordinate.
+  BITZ_QUOTIENT_BITS = 24,
+  BITZ_QUOTIENT_BYTES = 3,
+  // Where the pads' bits are, counted from the first: a word for each fold, then
+  BITZ_PAD_COLUMNS = BITZ_FOLDS * 128,                           // a column's pad in 64 bits,
+  BITZ_PAD_ROUNDS = (COMMIT_ROUNDS - COMMIT_TAIL) * 128,         // two words for each round,
+  BITZ_PAD_PALLAS = (COMMIT_PALLAS - COMMIT_TAIL) * 128,         // the Pallas pads,
+  BITZ_PAD_QUOTIENTS = BITZ_PAD_PALLAS + COMMIT_PALLAS_COUNT * 256,  // and 64 bits a quotient.
+  BITZ_PAD_BITS = (COMMIT_MASKS - COMMIT_TAIL) * 128,
+  // The bridge's terms: a bit of a column's pad or of a Pallas pad.
+  BITZ_BRIDGE_TERMS = BIT_COLUMNS * GATE_COLUMN_BITS_MAX + COMMIT_PALLAS_COUNT * 256,
+  // A prime's tree: a constant, the bridge's terms, and the bits of two quotients.
+  BITZ_PRIME_LEAVES = 1 + BITZ_BRIDGE_TERMS + 2 * BITZ_QUOTIENT_BITS,
+  // A coordinate's tree: a constant, the bits of the folds' pads, of the rounds' and of the
+  // columns', and the bits of a quotient.
+  BITZ_SMALL_TERMS = BITZ_FOLDS * BITZ_FOLD_BITS + COMMIT_ROUND_COUNT * 128 +
+                     BIT_COLUMNS * GATE_COLUMN_BITS_MAX,
+  BITZ_SMALL_LEAVES = 1 + BITZ_SMALL_TERMS + BITZ_QUOTIENT_BITS,
+  // The trees: the checks' first, then the folds'.
+  BITZ_TREES = BITZ_CHECKS + BITZ_FOLDS,
+  BITZ_CHECKS_OUT = (1 + BITZ_CHECKS) * BITZ_QUOTIENT_BYTES,
+};
+
+// A prime the transcript drew, with what its residues take.
+typedef struct {
+  uint64_t modulus;
+  uint64_t inverse;    // Minus its inverse modulo 2^64.
+  uint64_t powers[3];  // 2^128, 2^192 and 2^256 modulo it.
+  uint64_t pallas;     // Pallas's modulus modulo it.
+} bitz_prime_t;
+
+// What the checks announce, all in the proof.
+typedef struct {
+  uint64_t folds[BITZ_FOLDS][2];  // Each masked fold: its low word, then 14 bits.
+  uint32_t bridge;                // The bridge's masked quotient.
+  uint32_t quotients[BITZ_CHECKS];
+  bitz_prime_t primes[BITZ_PRIMES];
+  gf_t constants[BITZ_CHECKS];  // Each check's first leaf.
+} bitz_checks_t;
+
+// The pads and what the leaves over them take, made again for each pass that reads leaves.
+// The pads are secret.
+typedef struct {
+  uint64_t pads[BITZ_PAD_BITS / 64];
+  uint64_t pallas[COMMIT_PALLAS_COUNT][4];  // Minus each Pallas pad's weight, times 2^256.
+  uint64_t columns[BITZ_COLUMNS][2];        // A fold's weight in the 64-bit field's equation.
+  // The product of the bit sumcheck's points after each, and last of them all.
+  uint64_t tails[GATE_CUBE_LOG + 1][2];
+} bitz_pads_t;
+
+// Makes the pads from their seeds, and the weights from the two sumchecks' claims.
+void bitz_pads_fill(bitz_pads_t* p, const commit_seeds_t* seeds, const gate_claim_t* gates,
+                    const bit_claim_t* bits);
+
+// Pad bit `at`, counted from the first.
+static inline uint64_t bitz_pad_bit(const bitz_pads_t* p, uint32_t at) {
+  return p->pads[at / 64] >> (at % 64) & 1;
+}
+
+// Runs the checks once `c->folds` holds the masked folds, which the stream has taken: writes
+// the six masked quotients, BITZ_CHECKS_OUT bytes, and sets the rest of `c`. Returns 0, or 1
+// when an equation does not hold or a term's coefficient is zero, about once in 2^57 runs. A
+// caller then starts over from new seeds.
+int bitz_checks_run(bitz_checks_t* c, const bitz_pads_t* p, const gate_claim_t* gates,
+                    const bit_claim_t* bits, exchange_t* stream);
+
+// The leaves of tree `tree`.
+static inline uint32_t bitz_leaves(uint32_t tree) {
+  return tree < BITZ_PRIMES   ? BITZ_PRIME_LEAVES
+         : tree < BITZ_CHECKS ? BITZ_SMALL_LEAVES
+                              : BITZ_FOLD_BITS;
+}
+
+// Leaf `index` of tree `tree`. No branch or address follows a pad's bit.
+gf_t bitz_leaf(const bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* bits,
+               uint32_t tree, uint32_t index);
+
+#endif

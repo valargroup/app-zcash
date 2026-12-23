@@ -1,0 +1,668 @@
+#include "bitz_stage.h"
+
+#include <string.h>
+
+#include "fq.h"
+#include "os_utils.h"
+
+enum {
+  ROWS = 1 << BITZ_ROWS_LOG,
+  WINDOWS = WITNESS_ROWS_STEP,
+  // The lanes of a block that are not all ones are in its first 16 columns. The lanes' rounds
+  // hold those of each fold of each block: 16 * 4 * 2 values a side.
+  HELD_COLUMNS = BITZ_COLUMNS,
+  HELD = HELD_COLUMNS * 4 * 2,
+};
+
+_Static_assert(BITZ_COLUMNS * ROWS == WITNESS_ROWS_BITS, "the window holds the columns");
+_Static_assert(BITZ_MASK_PRODUCTS + 6 * BITZ_LAYERS <= COMMIT_MASK_COUNT, "the masks are there");
+_Static_assert(sizeof(((bitz_stage_t*)0)->table.sides[0]) == HELD * sizeof(gf_t),
+               "a side's table holds its lanes");
+
+// What a sweep leaves, by the rows a side has left: enough for two rounds, for one, or the
+// table.
+typedef enum { PAIR, SINGLE, TABLE } sweep_t;
+
+typedef struct {
+  sweep_t kind;
+  uint32_t rows;    // The layer's rows.
+  uint32_t half;    // The rows a side has left.
+  uint32_t stride;  // The rows a side has left below the coordinates the sweep's rounds bind.
+  uint32_t places;  // The values a side has at each of those rows.
+} plan_t;
+
+// The sweep that comes next.
+static plan_t plan(const bitz_stage_t* s) {
+  plan_t p;
+  p.rows = 1u << s->layer;
+  p.half = (p.rows >> s->bound) / 2;
+  if (p.half >= 16) {
+    p.kind = PAIR;
+    p.places = 4;
+  } else if (p.half == 8) {
+    p.kind = SINGLE;
+    p.places = 2;
+  } else {
+    p.kind = TABLE;
+    p.places = p.half;
+  }
+  p.stride = p.kind == TABLE ? 1 : p.half / p.places;
+  return p;
+}
+
+// The log of a power of two.
+static uint32_t log_of(uint32_t power) {
+  return 31 - (uint32_t)__builtin_clz(power);
+}
+
+// Fills `table` with the weights of a point of the 64-bit field, as the prover's `eq_table`.
+static void small_equality(uint64_t (*table)[2], const uint64_t (*point)[2], uint32_t count) {
+  table[0][0] = 1;
+  table[0][1] = 0;
+  for (uint32_t i = 0; i < count; i++) {
+    for (uint32_t j = 0; j < 1u << i; j++) {
+      uint64_t* high = table[j + (1u << i)];
+      fq2_mul(table[j], point[i], high);
+      fq2_sub(table[j], high);
+    }
+  }
+}
+
+// The weight of a row at the bit sumcheck's point. A witness bit in the row counts this much
+// in its column's two folds, and the row's leaves are the generator to its two coordinates.
+static void row_weight(const bitz_stage_t* s, uint32_t row, uint64_t weight[2]) {
+  fq2_mul(s->rows[row & 31], s->rows[32 + (row >> 5 & 31)], weight);
+  fq2_mul(weight, s->rows[64 + (row >> 10)], weight);
+}
+
+// Fills tables with the weights of a point's coordinates, four to a table, and returns how
+// many it filled.
+static uint32_t chunks_fill(gf_t (*tables)[16], const gf_t* point, uint32_t count) {
+  uint32_t filled = 0;
+  for (; count > 0; filled++) {
+    uint32_t take = count < 4 ? count : 4;
+    gf_equality(tables[filled], point, take);
+    point += take;
+    count -= take;
+  }
+  return filled;
+}
+
+// The weight of `index` from such tables.
+static gf_t chunks_weight(const gf_t (*tables)[16], uint32_t count, uint32_t index) {
+  gf_t weight = GF_ONE;
+  for (uint32_t i = 0; i < count; i++) {
+    gf_t part = tables[i][index >> (4 * i) & 15];
+    weight = i == 0 ? part : gf_mul(weight, part);
+  }
+  return weight;
+}
+
+// The weight of a stride's row among those the sweep's rounds leave free.
+static gf_t tail_weight(const bitz_stage_t* s, uint32_t row) {
+  return chunks_weight(s->eq, s->tails, row);
+}
+
+// The weight of one setting of the row coordinates that the layer's rounds have bound.
+static gf_t bound_weight(const bitz_stage_t* s, uint32_t other) {
+  return chunks_weight(s->eq + s->tails, s->bounds, other);
+}
+
+// A lane's place in the two sides' tables: its column, then its fold, then its block. The
+// witness lanes come first, then the checks' in the third fold, then the folds' trees in the
+// second block.
+static uint32_t held_index(uint32_t lane) {
+  return lane < BITZ_DATA_LANES + BITZ_CHECKS ? lane : lane + 64 - BITZ_DATA_LANES - BITZ_CHECKS;
+}
+
+// Sets each lane's weight at the lanes' point, and with `blocks` at the blocks' coordinate
+// too, and the weight left for the lanes of ones.
+static void lane_weights(bitz_stage_t* s, int blocks) {
+  gf_t columns[HELD_COLUMNS], folds[4];
+  const gf_t block[2] = {gf_add(GF_ONE, s->branch), s->branch};
+  // The first 16 columns have zeros in their two high bits.
+  gf_t high = gf_mul(gf_add(GF_ONE, s->lanes[4]), gf_add(GF_ONE, s->lanes[5]));
+  gf_equality(columns, s->lanes, 4);
+  gf_equality(folds, &s->lanes[6], 2);
+  s->unit = GF_ONE;
+  for (uint32_t lane = 0; lane < BITZ_LANES; lane++) {
+    uint32_t at = held_index(lane);
+    gf_t weight = gf_mul(gf_mul(columns[at & 15], high), folds[at >> 4 & 3]);
+    if (blocks) {
+      weight = gf_mul(weight, block[at >> 6]);
+    }
+    s->weights[lane] = weight;
+    s->unit = gf_add(s->unit, weight);
+  }
+}
+
+// Sends a round's two values under their masks, draws its challenge, and moves the claim on,
+// as the prover's `reduce_round`. `y` is the coordinate the round binds.
+static gf_t round_send(bitz_stage_t* s, const commit_seeds_t* seeds, gf_t y, gf_t endpoint,
+                       gf_t high) {
+  endpoint = gf_add(endpoint, commit_mask(seeds, 2 * s->round));
+  high = gf_add(high, commit_mask(seeds, 2 * s->round + 1));
+  s->round++;
+  exchange_field(&s->stream, endpoint);
+  exchange_field(&s->stream, high);
+  gf_t x = exchange_scalar(&s->stream);
+  // The claim's weight, x / y. The endpoint's then comes to one more.
+  gf_t prior = gf_is_zero(y) ? gf_add(GF_ONE, x) : gf_mul(x, gf_inverse(y));
+  s->claim = gf_add(gf_mul(s->claim, prior), gf_mul(endpoint, gf_add(GF_ONE, prior)));
+  s->claim = gf_add(s->claim, gf_mul(high, gf_mul(x, gf_add(GF_ONE, x))));
+  return x;
+}
+
+// Sends a layer's two children under their masks and the two sums that check the masks'
+// product, and joins the children at a new challenge, as the prover's `finish_layer`. Returns
+// the challenge, or zero with `failed` set once in 2^128 runs.
+static gf_t layer_send(bitz_stage_t* s, const commit_seeds_t* seeds, gf_t left, gf_t right,
+                       int* failed) {
+  uint32_t first = BITZ_MASK_PRODUCTS + 6 * s->layer;
+  gf_t* kept = s->products[s->layer];
+  gf_t a = commit_mask(seeds, first), b = commit_mask(seeds, first + 1);
+  left = gf_add(left, a);
+  right = gf_add(right, b);
+  exchange_field(&s->stream, left);
+  exchange_field(&s->stream, right);
+  kept[0] = gf_add(gf_mul(left, right), s->claim);
+  gf_t tau = exchange_scalar(&s->stream);
+  *failed |= gf_is_zero(tau);
+  kept[1] = gf_add(a, gf_mul(tau, commit_mask(seeds, first + 3)));
+  kept[2] = gf_add(b, commit_mask(seeds, first + 4));
+  exchange_field(&s->stream, kept[1]);
+  exchange_field(&s->stream, kept[2]);
+  gf_t next = exchange_scalar(&s->stream);
+  s->claim = gf_join(left, right, next);
+  return next;
+}
+
+// Fills `table` with the product of each choice of the `rows` images, times `scale` if there
+// is one: entry `i` has the images whose bit `i` has.
+static void cases(gf_t* table, const gf_t* images, uint32_t rows, const gf_t* scale) {
+  table[0] = scale != NULL ? *scale : GF_ONE;
+  for (uint32_t j = 0; j < rows; j++) {
+    for (uint32_t i = 0; i < 1u << j; i++) {
+      table[i | 1u << j] = i == 0 && scale == NULL ? images[j] : gf_mul(table[i], images[j]);
+    }
+  }
+}
+
+// Sets `values` to each witness lane's node: the product of its leaves at `row` and every
+// `step` rows after it, `count` of them, times `scale` if there is one. A leaf is one, or the
+// row's image where the witness's bit is set.
+//
+// The leaves are taken four rows at a time. A fold's 16 lanes have the same four images, so
+// their products are 16 cases, and each lane takes its own by its four bits, which are secret:
+// every case is read.
+static void node(const bitz_stage_t* s, uint32_t row, uint32_t step, uint32_t count,
+                 const gf_t* scale, gf_t values[2][BITZ_COLUMNS]) {
+  const witness_rows_t* w = &s->work.window;
+  gf_t table[16], images[2][4];
+  uint32_t bits[BITZ_COLUMNS];
+  for (uint32_t first = 0; first < count; first += 4) {
+    uint32_t rows = count - first < 4 ? count - first : 4;
+    memset(bits, 0, sizeof(bits));
+    for (uint32_t j = 0; j < rows; j++) {
+      uint32_t at = row + (first + j) * step;
+      uint64_t weight[2];
+      row_weight(s, at, weight);
+      images[0][j] = gf_power(weight[0], 0);
+      images[1][j] = gf_power(weight[1], 0);
+      for (uint32_t column = 0; column < BITZ_COLUMNS; column++) {
+        bits[column] |= (uint32_t)witness_rows_bit(w, column * ROWS + at) << j;
+      }
+    }
+    for (uint32_t fold = 0; fold < 2; fold++) {
+      cases(table, images[fold], rows, first == 0 ? scale : NULL);
+      for (uint32_t column = 0; column < BITZ_COLUMNS; column++) {
+        gf_t value = gf_select(table, 1u << rows, bits[column]);
+        values[fold][column] = first == 0 ? value : gf_mul(values[fold][column], value);
+      }
+    }
+  }
+  explicit_bzero(bits, sizeof(bits));
+}
+
+// Adds to the sweep's sums a lane's products at one stride: of the two sides' values at each
+// place, and of their sums over each coordinate the sweep's rounds bind, as the prover's
+// `RoundPair` has them. `a` and `b` are the two sides' values, under `weight`.
+static void combine(bitz_stage_t* s, const gf_t* a, const gf_t* b, uint32_t places, gf_t weight) {
+  gf_t x[4], *sums = s->sums;
+  for (uint32_t i = 0; i < places; i++) {
+    x[i] = gf_mul(a[i], weight);
+    sums[i] = gf_add(sums[i], gf_mul(x[i], b[i]));
+  }
+  if (places == 2) {
+    sums[2] = gf_add(sums[2], gf_mul(gf_add(x[0], x[1]), gf_add(b[0], b[1])));
+    return;
+  }
+  gf_t first[2] = {gf_add(x[0], x[2]), gf_add(x[1], x[3])};
+  gf_t other[2] = {gf_add(b[0], b[2]), gf_add(b[1], b[3])};
+  sums[4] = gf_add(sums[4], gf_mul(first[0], other[0]));
+  sums[5] = gf_add(sums[5], gf_mul(first[1], other[1]));
+  sums[6] = gf_add(sums[6], gf_mul(gf_add(x[0], x[1]), gf_add(b[0], b[1])));
+  sums[7] = gf_add(sums[7], gf_mul(gf_add(x[2], x[3]), gf_add(b[2], b[3])));
+  sums[8] = gf_add(sums[8], gf_mul(gf_add(first[0], first[1]), gf_add(other[0], other[1])));
+}
+
+// The witness lanes' part of a sweep, for the rows in the window.
+static void window_sweep(bitz_stage_t* s) {
+  plan_t p = plan(s);
+  uint32_t residue = s->work.window.residue;
+  gf_t values[2][BITZ_COLUMNS];
+  gf_t (*lanes)[BITZ_DATA_LANES] = s->table.places;
+  if (p.kind == TABLE && p.rows <= WINDOWS) {
+    // A node has rows in more than one window: its product gathers over them.
+    uint32_t at = residue % p.rows;
+    gf_t* to = lanes[p.half == 0 ? 0 : 4 * (at / p.half) + at % p.half];
+    node(s, residue, WINDOWS, ROWS / WINDOWS, NULL, values);
+    for (uint32_t lane = 0; lane < BITZ_DATA_LANES; lane++) {
+      to[lane] = gf_mul(to[lane], values[lane / BITZ_COLUMNS][lane % BITZ_COLUMNS]);
+    }
+    explicit_bzero(values, sizeof(values));
+    return;
+  }
+  for (uint32_t row = residue; row < p.stride * (p.kind == TABLE ? p.half : 1); row += WINDOWS) {
+    // A value for each side and place: the nodes of every setting of the bound coordinates,
+    // each under its weight.
+    if (p.kind != TABLE) {
+      memset(&s->table, 0, sizeof(s->table));
+    }
+    for (uint32_t side = 0; side < 2; side++) {
+      for (uint32_t place = 0; place < (p.kind == TABLE ? 1 : p.places); place++) {
+        gf_t* to = lanes[4 * side + (p.kind == TABLE ? row : place)];
+        for (uint32_t other = 0; other < 1u << s->bound; other++) {
+          gf_t scale = bound_weight(s, other);
+          uint32_t at = side * p.rows / 2 + row + place * p.stride + other * p.half;
+          node(s, at, p.rows, ROWS / p.rows, s->bound == 0 ? NULL : &scale, values);
+          for (uint32_t lane = 0; lane < BITZ_DATA_LANES; lane++) {
+            to[lane] = gf_add(to[lane], values[lane / BITZ_COLUMNS][lane % BITZ_COLUMNS]);
+          }
+        }
+      }
+    }
+    if (p.kind != TABLE) {
+      gf_t at = tail_weight(s, row);
+      for (uint32_t lane = 0; lane < BITZ_DATA_LANES; lane++) {
+        gf_t a[4], b[4];
+        for (uint32_t place = 0; place < p.places; place++) {
+          a[place] = lanes[place][lane];
+          b[place] = lanes[4 + place][lane];
+        }
+        combine(s, a, b, p.places, gf_mul(s->weights[lane], at));
+      }
+    }
+  }
+  explicit_bzero(values, sizeof(values));
+}
+
+// A tree's lane's part of a sweep. A lane has the tree's leaves in its first rows and ones
+// after them.
+static void tree_sweep(bitz_stage_t* s, uint32_t tree) {
+  plan_t p = plan(s);
+  const bitz_pads_t* pads = &s->work.trees.pads;
+  uint32_t count = bitz_leaves(tree);
+  uint32_t limit = count < p.rows ? count : p.rows;
+  gf_t weight = s->weights[BITZ_DATA_LANES + tree];
+  gf_t values[8], visited = {0, 0};
+  for (uint32_t row = 0; row < (p.kind == TABLE ? 1 : p.stride) && row < count; row++) {
+    for (uint32_t i = 0; i < 8; i++) {
+      values[i] = GF_ONE;
+    }
+    // Each node that has leaves, in place of the one its setting of the bound coordinates
+    // would weigh otherwise.
+    for (uint32_t at = row; at < limit; at += p.stride) {
+      uint32_t side = p.rows < 2 ? 0 : at / (p.rows / 2);
+      uint32_t within = p.rows < 2 ? 0 : at % (p.rows / 2);
+      uint32_t place = p.half == 0 ? 0 : within % p.half / p.stride;
+      gf_t product = GF_ONE;
+      for (uint32_t leaf = at; leaf < count; leaf += p.rows) {
+        product = gf_mul(product, bitz_leaf(&s->checks, pads, s->bits, tree, leaf));
+      }
+      product = gf_add(product, GF_ONE);
+      if (s->bound != 0) {
+        product = gf_mul(product, bound_weight(s, within / p.half));
+      }
+      values[4 * side + place] = gf_add(values[4 * side + place], product);
+    }
+    if (p.kind == TABLE) {
+      for (uint32_t i = 0; i < 8; i++) {
+        s->work.trees.table[i][tree] = values[i];
+      }
+    } else {
+      gf_t at = tail_weight(s, row);
+      visited = gf_add(visited, at);
+      combine(s, values, values + 4, p.places, gf_mul(weight, at));
+    }
+  }
+  if (p.kind != TABLE) {
+    // The strides past the leaves have ones at every place.
+    gf_t rest = gf_mul(weight, gf_add(GF_ONE, visited));
+    for (uint32_t i = 0; i < p.places; i++) {
+      s->sums[i] = gf_add(s->sums[i], rest);
+    }
+  }
+  explicit_bzero(values, sizeof(values));
+}
+
+// A lane's value in the table at a place.
+static gf_t* table_at(bitz_stage_t* s, uint32_t place, uint32_t lane) {
+  return lane < BITZ_DATA_LANES ? &s->table.places[place][lane]
+                                : &s->work.trees.table[place][lane - BITZ_DATA_LANES];
+}
+
+// Runs the rounds of the row coordinates that the table still has free, the highest first.
+static void table_rounds(bitz_stage_t* s, const commit_seeds_t* seeds, uint32_t half) {
+  for (; half > 1; half /= 2) {
+    uint32_t pairs = half / 2, coordinate = log_of(pairs);
+    gf_t weights[2], y = s->point[coordinate];
+    gf_t endpoint = s->unit, high = {0, 0};
+    uint32_t end = gf_is_zero(y) ? pairs : 0;
+    gf_equality(weights, s->point, coordinate);
+    for (uint32_t lane = 0; lane < BITZ_LANES; lane++) {
+      for (uint32_t row = 0; row < pairs; row++) {
+        gf_t weight = gf_mul(s->weights[lane], weights[row]);
+        const gf_t* a = table_at(s, row, lane);
+        const gf_t* a_high = table_at(s, row + pairs, lane);
+        const gf_t* b = table_at(s, 4 + row, lane);
+        const gf_t* b_high = table_at(s, 4 + row + pairs, lane);
+        gf_t product = gf_mul(*table_at(s, row + end, lane), *table_at(s, 4 + row + end, lane));
+        endpoint = gf_add(endpoint, gf_mul(weight, product));
+        product = gf_mul(gf_add(*a, *a_high), gf_add(*b, *b_high));
+        high = gf_add(high, gf_mul(weight, product));
+      }
+    }
+    gf_t x = round_send(s, seeds, y, endpoint, high);
+    s->point[coordinate] = x;
+    for (uint32_t lane = 0; lane < BITZ_LANES; lane++) {
+      for (uint32_t place = 0; place < 8; place += 4) {
+        for (uint32_t row = 0; row < pairs; row++) {
+          gf_t* low = table_at(s, place + row, lane);
+          *low = gf_join(*low, *table_at(s, place + row + pairs, lane), x);
+        }
+      }
+    }
+  }
+}
+
+// One round over the two sides' tables, which binds the coordinate that is their top half.
+// `size` is the entries below it and `weights` theirs. With `rest`, the tables leave out
+// entries that are ones, whose weights are what the entries' leave of one.
+static gf_t held_round(bitz_stage_t* s, const commit_seeds_t* seeds, gf_t y, uint32_t size,
+                       const gf_t* columns, const gf_t* weights, int rest) {
+  gf_t* a = s->table.sides[0];
+  gf_t* b = s->table.sides[1];
+  gf_t endpoint = rest ? GF_ONE : (gf_t){0, 0}, high = {0, 0};
+  uint32_t end = gf_is_zero(y) ? size : 0;
+  for (uint32_t i = 0; i < size; i++) {
+    gf_t weight = rest ? gf_mul(columns[i % HELD_COLUMNS], weights[i / HELD_COLUMNS]) : weights[i];
+    gf_t product = gf_mul(a[i + end], b[i + end]);
+    endpoint = gf_add(endpoint, gf_mul(weight, rest ? gf_add(product, GF_ONE) : product));
+    product = gf_mul(gf_add(a[i], a[i + size]), gf_add(b[i], b[i + size]));
+    high = gf_add(high, gf_mul(weight, product));
+  }
+  gf_t x = round_send(s, seeds, y, endpoint, high);
+  for (uint32_t i = 0; i < size; i++) {
+    a[i] = gf_join(a[i], a[i + size], x);
+    b[i] = gf_join(b[i], b[i + size], x);
+  }
+  return x;
+}
+
+// Runs the rounds of the lanes' coordinates, and with `blocks` of the blocks' first, on the
+// table's first row of each side, and sets `left` and `right` to what they leave.
+static void lane_rounds(bitz_stage_t* s, const commit_seeds_t* seeds, int blocks, gf_t* left,
+                        gf_t* right) {
+  gf_t* a = s->table.sides[0];
+  gf_t* b = s->table.sides[1];
+  gf_t columns[HELD_COLUMNS], weights[32];
+  // The two sides' lanes by their places, with ones where there is no lane. The roots' layer
+  // has a block on each side.
+  for (uint32_t i = BITZ_DATA_LANES; i < HELD; i++) {
+    a[i] = b[i] = GF_ONE;
+  }
+  for (uint32_t tree = 0; tree < BITZ_TREES; tree++) {
+    uint32_t at = held_index(BITZ_DATA_LANES + tree);
+    if (blocks) {
+      a[at] = s->work.trees.table[0][tree];
+      b[at] = s->work.trees.table[4][tree];
+    } else if (at < 64) {
+      a[at] = s->work.trees.table[0][tree];
+    } else {
+      b[at - 64] = s->work.trees.table[0][tree];
+    }
+  }
+  // The coordinates above the columns': the tables hold the first 16 columns, and the rest
+  // are ones.
+  gf_t high = gf_mul(gf_add(GF_ONE, s->lanes[4]), gf_add(GF_ONE, s->lanes[5]));
+  gf_equality(columns, s->lanes, 4);
+  for (uint32_t i = 0; i < HELD_COLUMNS; i++) {
+    columns[i] = gf_mul(columns[i], high);
+  }
+  for (uint32_t coordinate = blocks ? 8 : 7; coordinate >= 6; coordinate--) {
+    gf_equality(weights, &s->lanes[6], coordinate - 6);
+    gf_t* y = coordinate == 8 ? &s->branch : &s->lanes[coordinate];
+    *y = held_round(s, seeds, *y, HELD_COLUMNS << (coordinate - 6), columns, weights, 1);
+  }
+  for (uint32_t i = HELD_COLUMNS; i < 64; i++) {
+    a[i] = b[i] = GF_ONE;
+  }
+  for (uint32_t coordinate = 6; coordinate-- > 0;) {
+    gf_equality(weights, s->lanes, coordinate);
+    s->lanes[coordinate] =
+        held_round(s, seeds, s->lanes[coordinate], 1u << coordinate, NULL, weights, 0);
+  }
+  *left = a[0];
+  *right = b[0];
+}
+
+// The product of two values joined at `at`, from the products of their low ends, of their
+// high ends and of their sums, as the prover's `RoundPair::second`.
+static gf_t join_products(gf_t low, gf_t high, gf_t sum, gf_t at) {
+  gf_t inner = gf_add(gf_add(low, high), gf_add(sum, gf_mul(at, sum)));
+  return gf_add(low, gf_mul(at, inner));
+}
+
+// Sets the claim's target once the last layer is done: what the rounds left, the layers'
+// checks under a last block of challenges, and the checks' constant leaves.
+static void finish(bitz_stage_t* s) {
+  gf_t target = s->claim;
+  exchange_work(&s->stream, 4 * BITZ_LAYERS);
+  for (uint32_t layer = 0; layer < BITZ_LAYERS; layer++) {
+    const gf_t* kept = s->products[layer];
+    target = gf_add(target, gf_mul(exchange_draw(&s->stream), kept[0]));
+    target = gf_add(target, gf_mul(exchange_draw(&s->stream), kept[1]));
+    target = gf_add(target, gf_mul(exchange_draw(&s->stream), kept[2]));
+    target = gf_add(target, gf_mul(exchange_draw(&s->stream), gf_mul(kept[1], kept[2])));
+  }
+  // A check's first leaf is a constant, in the first row of its lane.
+  gf_t row = GF_ONE;
+  for (uint32_t i = 0; i < BITZ_ROWS_LOG; i++) {
+    row = gf_mul(row, gf_add(GF_ONE, s->point[i]));
+  }
+  lane_weights(s, 1);
+  for (uint32_t check = 0; check < BITZ_CHECKS; check++) {
+    gf_t weight = gf_mul(s->weights[BITZ_DATA_LANES + check], row);
+    target = gf_add(target, gf_mul(weight, gf_add(s->checks.constants[check], GF_ONE)));
+  }
+  // The leaves' claim is of each leaf less one.
+  s->claim = gf_add(target, GF_ONE);
+}
+
+// Ends a sweep: runs the rounds it left sums for, or with the table the rest of the layer.
+// Returns 1 once the last layer is done.
+static int sweep_end(bitz_stage_t* s, const commit_seeds_t* seeds, int* failed) {
+  plan_t p = plan(s);
+  gf_t* sums = s->sums;
+  if (p.kind != TABLE) {
+    for (uint32_t i = 0; i < p.places; i++) {
+      sums[i] = gf_add(sums[i], s->unit);
+    }
+  }
+  if (p.kind == PAIR) {
+    uint32_t second = log_of(p.stride), first = second + 1;
+    gf_t y = s->point[first], next = s->point[second];
+    uint32_t end = gf_is_zero(y) ? 2 : 0;
+    gf_t x = round_send(s, seeds, y, gf_join(sums[end], sums[end + 1], next),
+                        gf_join(sums[4], sums[5], next));
+    s->point[first] = x;
+    end = gf_is_zero(next) ? 1 : 0;
+    s->point[second] =
+        round_send(s, seeds, next, join_products(sums[end], sums[2 + end], sums[4 + end], x),
+                   join_products(sums[6], sums[7], sums[8], x));
+    s->bound += 2;
+    return 0;
+  }
+  if (p.kind == SINGLE) {
+    uint32_t coordinate = log_of(p.stride);
+    gf_t y = s->point[coordinate];
+    s->point[coordinate] = round_send(s, seeds, y, sums[gf_is_zero(y) ? 1 : 0], sums[2]);
+    s->bound += 1;
+    return 0;
+  }
+  gf_t left, right;
+  table_rounds(s, seeds, p.half);
+  lane_rounds(s, seeds, s->layer != 0, &left, &right);
+  gf_t next = layer_send(s, seeds, left, right, failed);
+  if (s->layer == 0) {
+    s->branch = next;
+  } else {
+    s->point[s->layer - 1] = next;
+  }
+  s->layer++;
+  s->bound = 0;
+  if (s->layer == BITZ_LAYERS) {
+    finish(s);
+    return 1;
+  }
+  return 0;
+}
+
+// Starts a sweep: the weights its passes take, and what they add to.
+static void sweep_start(bitz_stage_t* s) {
+  plan_t p = plan(s);
+  uint32_t depth = s->layer == 0 ? 0 : s->layer - 1;
+  if (s->bound == 0 && s->layer != 0) {
+    lane_weights(s, 1);
+  }
+  s->tails = chunks_fill(s->eq, s->point, p.kind == TABLE ? 0 : log_of(p.stride));
+  s->bounds = chunks_fill(s->eq + s->tails, s->point + depth - s->bound, s->bound);
+  memset(s->sums, 0, sizeof(s->sums));
+  if (p.kind == TABLE) {
+    // A node with rows in more than one window is a product over them, and starts as one.
+    gf_t first = p.rows <= WINDOWS ? GF_ONE : (gf_t){0, 0};
+    for (uint32_t i = 0; i < 2 * HELD; i++) {
+      s->table.sides[i / HELD][i % HELD] = first;
+    }
+  }
+}
+
+// Adds the window's rows to each column's two folds: the sums of the weights of the rows
+// where the column has a one. The bits are secret, so each weight is added under a mask.
+static void fold_window(bitz_stage_t* s) {
+  const witness_rows_t* w = &s->work.window;
+  for (uint32_t row = w->residue; row < ROWS; row += WINDOWS) {
+    uint64_t weight[2];
+    row_weight(s, row, weight);
+    for (uint32_t column = 0; column < BITZ_COLUMNS; column++) {
+      uint64_t mask = 0 - witness_rows_bit(w, column * ROWS + row);
+      for (uint32_t i = 0; i < 2; i++) {
+        uint64_t* sum = s->checks.folds[i * BITZ_COLUMNS + column];
+        uint64_t add = weight[i] & mask;
+        sum[0] += add;
+        sum[1] += sum[0] < add;
+      }
+    }
+  }
+}
+
+// Announces the folds under their pads, runs the checks, and draws the lanes' point, where
+// the roots' claim is what the folds announce. Returns as bitz_checks_run.
+static int announce(bitz_stage_t* s, const commit_seeds_t* seeds) {
+  bitz_pads_t* pads = &s->work.trees.pads;
+  bitz_pads_fill(pads, seeds, s->gates, s->bits);
+  for (uint32_t i = 0; i < BITZ_FOLDS; i++) {
+    uint64_t* fold = s->checks.folds[i];
+    fold[0] ^= pads->pads[2 * i];
+    fold[1] ^= pads->pads[2 * i + 1] & ((1u << (BITZ_FOLD_BITS - 64)) - 1);
+    exchange_write(&s->stream, fold, (BITZ_FOLD_BITS + 7) / 8);
+  }
+  int failed = bitz_checks_run(&s->checks, pads, s->gates, s->bits, &s->stream);
+  exchange_work(&s->stream, BITZ_LANE_LOG);
+  for (uint32_t i = 0; i < BITZ_LANE_LOG; i++) {
+    s->lanes[i] = exchange_draw(&s->stream);
+  }
+  // A fold's lane and its tree's multiply to the generator to the fold as announced. Every
+  // other lane's product is one.
+  lane_weights(s, 0);
+  s->claim = GF_ONE;
+  for (uint32_t i = 0; i < BITZ_FOLDS; i++) {
+    gf_t image = gf_power(s->checks.folds[i][0], s->checks.folds[i][1]);
+    s->claim = gf_add(s->claim, gf_mul(s->weights[i], gf_add(image, GF_ONE)));
+  }
+  return failed;
+}
+
+void bitz_stage_start(bitz_stage_t* s, const uint8_t context[32], const uint8_t root[32],
+                      const uint8_t mixer[32], const uint8_t values[32],
+                      const gate_claim_t* gates, const bit_claim_t* bits) {
+  memset(s, 0, sizeof(*s));
+  exchange_start(&s->stream, "Halo2 BitZ Akita reduction v1", context, root, mixer, values);
+  s->gates = gates;
+  s->bits = bits;
+  small_equality(s->rows, bits->point, 5);
+  small_equality(s->rows + 32, bits->point + 5, 5);
+  small_equality(s->rows + 64, bits->point + 10, 4);
+}
+
+bitz_stage_result_t bitz_stage_pass(bitz_stage_t* s, const witness_input_t* input,
+                                    const commit_seeds_t* seeds, uint8_t out[BITZ_STAGE_OUT],
+                                    uint32_t* length) {
+  int failed = 0, done = 0;
+  s->stream.out = out;
+  s->stream.length = 0;
+  if (!s->folded) {
+    failed = witness_rows_fill(&s->work.window, input, s->pass);
+    if (!failed) {
+      fold_window(s);
+      if (++s->pass == WINDOWS) {
+        failed = announce(s, seeds);
+        s->folded = 1;
+        s->pass = 0;
+      }
+    }
+  } else {
+    if (s->pass == 0) {
+      sweep_start(s);
+    }
+    if (s->pass < WINDOWS) {
+      failed = witness_rows_fill(&s->work.window, input, s->pass);
+      if (!failed) {
+        window_sweep(s);
+      }
+    } else if (s->pass == WINDOWS) {
+      bitz_pads_fill(&s->work.trees.pads, seeds, s->gates, s->bits);
+      for (uint32_t tree = BITZ_CHECKS; tree < BITZ_TREES; tree++) {
+        tree_sweep(s, tree);
+      }
+    } else {
+      tree_sweep(s, s->pass - WINDOWS - 1);
+    }
+    if (!failed && ++s->pass == BITZ_SWEEP_PASSES) {
+      s->pass = 0;
+      done = sweep_end(s, seeds, &failed);
+    }
+  }
+  *length = s->stream.length;
+  return failed ? BITZ_STAGE_FAILED : done ? BITZ_STAGE_DONE : BITZ_STAGE_MORE;
+}
+
+void bitz_stage_end(bitz_stage_t* s, bitz_claim_t* claim) {
+  memcpy(claim->point, s->lanes, sizeof(s->lanes));
+  memcpy(claim->point + BITZ_LANE_LOG, s->point, sizeof(s->point));
+  claim->branch = s->branch;
+  claim->target = s->claim;
+  claim->checks = s->checks;
+  explicit_bzero(s, sizeof(*s));
+}

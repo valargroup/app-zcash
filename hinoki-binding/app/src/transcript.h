@@ -44,4 +44,8 @@ void transcript_small(transcript_t* t, uint64_t out[2]);
 // Finds and takes the nonce of a round's proof of work, as the prover's `sumcheck::grind`.
 uint64_t transcript_work(transcript_t* t);
 
+// Finds and takes the nonce of the opening's proof of work, the hash that starts with `bits`
+// zero bits, as the prover's `Blake3Transcript::grind`.
+uint64_t transcript_grind(transcript_t* t, uint32_t bits);
+
 #endif

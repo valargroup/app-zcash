@@ -141,3 +141,23 @@ uint64_t transcript_work(transcript_t* t) {
   transcript_absorb(t, &nonce, sizeof(nonce));
   return nonce;
 }
+
+uint64_t transcript_grind(transcript_t* t, uint32_t bits) {
+  blake3_chunk_t mode;
+  // The transcript's hash, the count of bits and the nonce after them.
+  uint8_t input[32 + sizeof(uint32_t) + sizeof(uint64_t)];
+  uint64_t nonce = 0;
+  uint64_t digest;
+  blake3_chunk_derived(&mode, "Halo2 BitZ opening proof of work v1");
+  output(t, input, 32);
+  memcpy(input + 32, &bits, sizeof(bits));
+  for (;; nonce++) {
+    memcpy(input + 36, &nonce, sizeof(nonce));
+    blake3_chunk_output(&mode, input, sizeof(input), 0, (uint8_t*)&digest, sizeof(digest));
+    if (digest >> (64 - bits) == 0) {
+      break;
+    }
+  }
+  transcript_absorb(t, &nonce, sizeof(nonce));
+  return nonce;
+}

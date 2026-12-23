@@ -194,6 +194,29 @@ static void mask(const commit_seeds_t* seeds, commit_put_t put, void* to) {
   explicit_bzero(last, sizeof(last));
 }
 
+// Mask `index` as its stream gives it.
+static gf_t mask_drawn(const blake3_chunk_t* stream, uint32_t index) {
+  gf_t word;
+  blake3_chunk_output(stream, NULL, 0, index * sizeof(gf_t), (uint8_t*)&word, sizeof(word));
+  return word;
+}
+
+gf_t commit_mask(const commit_seeds_t* seeds, uint32_t index) {
+  blake3_chunk_t stream;
+  gf_t word;
+  blake3_chunk_keyed(&stream, seeds->masks);
+  if (index == COMMIT_MASK_COUNT - 1) {
+    word = mask_drawn(&stream, index - 1);
+    word = gf_mul(word, word);
+  } else if (is_product(COMMIT_MASK_TRIPLES, index)) {
+    word = gf_mul(mask_drawn(&stream, index - 2), mask_drawn(&stream, index - 1));
+  } else {
+    word = mask_drawn(&stream, index);
+  }
+  explicit_bzero(&stream, sizeof(stream));
+  return word;
+}
+
 int commit_message_write(const commit_seeds_t* seeds, commit_put_t put, void* to) {
   blake3_chunk_t stream;
   gf_t words[STREAM_WORDS];

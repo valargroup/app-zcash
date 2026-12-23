@@ -200,7 +200,7 @@ fn check_stages(count: u32) -> bool {
     let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
     let phone = KeySwitchAuthKey::new().expect("the statement's key");
     let core = core_key();
-    let (mut verified, mut gate, mut bit) = (0, 0, 0);
+    let (mut verified, mut gate, mut bit, mut bitz) = (0, 0, 0, 0);
     for ([key, extra, message], instance, bits, tape) in made_up(&device).take(count as usize) {
         let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
         let first = hinoki::DRAWN.load(Ordering::Relaxed);
@@ -230,16 +230,27 @@ fn check_stages(count: u32) -> bool {
         made.extend(bytes);
         gate += u32::from(expected.starts_with(&made));
         expected = &expected[made.len()..];
-        let Some((bytes, _claim)) = sdk::app_bit_stage(key, extra, message, &seeds, &mut handed)
+        let Some((bytes, claim)) = sdk::app_bit_stage(key, extra, message, &seeds, &mut handed)
         else {
             continue;
         };
         bit += u32::from(expected.starts_with(&bytes));
+        expected = &expected[bytes.len()..];
+        // The opening's first stream, after its length.
+        let Some((bytes, _claim)) =
+            sdk::app_bitz_stage(key, extra, message, &seeds, &root, &values, &mut handed, &claim)
+        else {
+            continue;
+        };
+        let mut made = (bytes.len() as u32).to_le_bytes().to_vec();
+        made.extend(bytes);
+        bitz += u32::from(expected.starts_with(&made));
     }
     println!("prover core on this machine: {verified} of {count} proofs verify");
     println!("gate stage: {gate} of {count} the same bytes as the prover's proof");
     println!("bit stage: {bit} of {count} the same bytes as the prover's proof");
-    verified == count && gate == count && bit == count
+    println!("BitZ stage: {bitz} of {count} the same bytes as the prover's proof");
+    verified == count && gate == count && bit == count && bitz == count
 }
 
 /// The app's commit_layout.h, from the prover's key.
@@ -268,6 +279,7 @@ enum {{
   COMMIT_PALLAS_COUNT = {},  // and how many Pallas pads there are,
   COMMIT_MASKS = {},  // the first mask,
   COMMIT_MASK_COUNT = {},  // and how many masks there are.
+  COMMIT_WORK_BYTES = {},  // The bytes of a nonce in the opening's streams.
 }};
 
 // The bytes that name the commitment's policy to a transcript.
@@ -289,6 +301,7 @@ static const uint16_t COMMIT_MASK_TRIPLES[2][2] = {{{}}};
         l.pallas_count,
         l.masks,
         l.mask_count,
+        l.work_bytes,
         runs(l.pallas_triples),
         runs(l.mask_triples),
     )

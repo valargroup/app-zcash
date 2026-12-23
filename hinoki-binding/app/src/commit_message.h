@@ -51,6 +51,10 @@ void commit_pallas_pad(const commit_seeds_t* seeds, uint32_t index, uint64_t val
 // message's words from COMMIT_DATA + COMMIT_TAIL, but for the Pallas pads' places.
 void commit_tail(const commit_seeds_t* seeds, uint32_t offset, void* out, uint32_t length);
 
+// Mask `index` of the COMMIT_MASK_COUNT the message holds: a word from its place in the masks'
+// stream, or for a product the product of the two masks before it.
+gf_t commit_mask(const commit_seeds_t* seeds, uint32_t index);
+
 // Where the witness's bits go, and the word they are filling.
 typedef struct {
   commit_put_t put;
