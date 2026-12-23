@@ -98,8 +98,8 @@ uint32_t steps_next(steps_t* r, const step_t** out) {
   uint32_t forms = kind == STEP_PRODUCT ? 3 : 1;
   // A slot's wire is read against the step's output, a derived wire's against their count.
   uint32_t output = r->last_output + (kind != STEP_DERIVATION), base = r->derived;
+  uint32_t count = 0;
   if (repeated) {
-    uint32_t count = 0;
     for (uint32_t form = 0; form < forms; form++) {
       count += step->forms[form] >> 1;
     }
@@ -109,7 +109,6 @@ uint32_t steps_next(steps_t* r, const step_t** out) {
     }
   } else {
     uint64_t header = head >> 2;
-    uint32_t count = 0;
     for (uint32_t form = 0; form < forms; form++) {
       if (form != 0) {
         header = number(r);
@@ -127,6 +126,18 @@ uint32_t steps_next(steps_t* r, const step_t** out) {
                       : output - (uint32_t)(distance >> 1 ^ (0 - (distance & 1)));
       }
     }
+  }
+  // A stream that names a wire or a slot the circuit does not have is not the schedule, and a
+  // reader indexes its tables by them.
+  for (uint32_t i = 0; i < count; i++) {
+    uint32_t wire = step->wires[i];
+    if (wire & STEPS_DERIVED_WIRE ? (wire ^ STEPS_DERIVED_WIRE) >= STEPS_DERIVED
+                                  : wire >= STEPS_SLOTS) {
+      r->failed = 1;
+    }
+  }
+  if (kind != STEP_DERIVATION && output >= STEPS_SLOTS) {
+    r->failed = 1;
   }
   step->output = output;
   step->base = base;
