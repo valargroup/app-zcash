@@ -686,7 +686,18 @@ Built for the Flex's processor on their own:
 
 With the rows, the root and the hash that is 5.3 KB of flash, and about 11 KB of RAM beside what `witness.c` takes.
 
-A measuring app outside this repository runs the stage on the Flex's processor in the emulator, for one made-up key and seeds: the root and the binding values are the same as this machine's. It has not run on a device, so its time there is not known.
+A measuring app outside this repository runs the stage for one made-up key and seeds, in the emulator and on a Flex. The root and the binding values are the same as this machine's in both.
+
+On the Flex, on 22 December, the whole stage took 6 minutes 37 seconds: 1.50 seconds for each of the 256 passes for rows, and 12 seconds for the binding values. That is with the files a pass runs built with `-O2`, as `app/Makefile` builds `gf.c`. It costs 13.0 KB of flash over the stage's files, `field.c` and the witness's three. Built with the SDK's own setting the stage took 9 minutes 53 seconds, 2.24 seconds a pass.
+
+A pass's 1.50 seconds, timed part by part on the Flex:
+
+| Part | Time |
+|---|---|
+| The witness | 0.65 s |
+| The message's words from the seeds, not multiplied | 0.61 s. About 0.49 of it is 5,874 BLAKE3 compressions at 84 microseconds each |
+| Their products, and the rows' transform | 0.14 s, at 16.8 microseconds a product |
+| The witness's products and the 32 rows' hashing | 0.10 s |
 
 ## Ideas tried and dropped
 
