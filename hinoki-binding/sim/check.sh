@@ -7,6 +7,9 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 sim/data.sh
 (sim/trace.sh 2>&1 | tail -20) &
+# What prove.c shows its host under other secrets, which takes a minute and a half.
+probe/target/release/hinoki-probe view > build/view.txt 2>&1 &
+view=$!
 bits=${BITS:-8} slots=${SLOTS:-99} counters=${CTR:-10}
 REBUILD=1 sim/build.sh "$bits" "$slots" "$counters" 32 > build/build-normal.log 2>&1 \
     || { tail -20 build/build-normal.log; exit 1; }
@@ -36,5 +39,6 @@ for which in slots derived second; do
     SIM_BAD_WEIGHT=$which "build/sim-$bits-$slots-$counters-32" data 2>&1 | grep -q "^trap" \
         && echo "spoiled weights ($which): stopped" || echo "spoiled weights ($which): NOT STOPPED"
 done
+wait "$view" && cat build/view.txt || { cat build/view.txt; echo "view: FAILED"; }
 wait
 grep -E "^\s{0,2}\S.* in +[0-9]+ out" build/fixed/trace-data.txt | awk '{n=""; for(i=1;i<=NF;i++){ if($(i+1)=="in"){v=$i; break} n=n" "$i }; printf "%s=%d  ", n, v} END {print ""}'

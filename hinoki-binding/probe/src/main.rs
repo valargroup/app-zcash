@@ -13,6 +13,7 @@
 //!   hinoki-probe gates
 //!   hinoki-probe program
 //!   hinoki-probe stages [count]
+//!   hinoki-probe view [directory]
 //!
 //! `witness` runs the app's witness.c, built both ways, against orchard's witness for that many
 //! spending keys, and the packed witness its hash_bits.c and cell_bits.c make from it against the
@@ -21,12 +22,19 @@
 //! witness cells in the order the prover reads them, for app/order.py. `sites` writes the app's
 //! hash_sites.h, and `steps` its cell_steps.h. `gates` writes the app's gate_steps.h and `program`
 //! its gate_program.h. `stages` runs the prover core on this machine for that many made-up keys
-//! and checks the bytes the app's stages after the commitment write against its proofs.
+//! and checks the bytes the app's stages after the commitment write against its proofs. `view`
+//! checks that what the app's prove.c shows its host does not follow its secrets.
 //!
 //! The statement is orchard's key switch authorization. The spending key is the key byte
 //! repeated, 0x17 unless given.
 
-use std::{env, fs, path::Path, process::ExitCode, sync::atomic::Ordering};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    path::Path,
+    process::ExitCode,
+    sync::atomic::Ordering,
+};
 
 use ff::PrimeField;
 use orchard::circuit::{
@@ -359,6 +367,204 @@ fn check_stages(count: u32) -> bool {
     println!("prove.c, every stage in one run: {proofs} of {count} proofs the prover's own, and accepted");
     println!("prove.c, the passes of each stage: {passes:?}");
     spoiled && [verified, gate, bit, bitz, binary, ring, trace, open, proofs] == [count; 9]
+}
+
+/// The stages of prove.c's run, as prove.h's `prove_stage_t`.
+const STAGES: [&str; 9] = [
+    "Commitment",
+    "Pallas gates",
+    "Bit sumcheck",
+    "BitZ",
+    "Hash circuit",
+    "Its weights",
+    "Ring switch",
+    "Trace packing",
+    "Opening of the commitment",
+];
+
+/// Checks that what prove.c shows its host does not follow its secrets. Runs the view build,
+/// whose challenges ignore the prover's messages, for one key and set of seeds, for two other
+/// sets of secret seeds and for two other spending keys, with the public inputs and the
+/// mixer's seed, which the proof carries, the same in all five. For each stage it prints
+/// whether the runs made the same calls, and whether the stages' code took the same branches
+/// between them, which is what timing would show.
+///
+/// The calls leave out the bytes that may follow the secrets, which are checked on their own.
+/// A record the host keeps has to be, 16 bytes at a time, the same in every run, or in the
+/// run's own proof, or what `follows_proof` finds. A record's tag has to be the keyed hash of
+/// the record under a key the device keeps. The rest are the proof's bytes.
+///
+/// With a directory, writes each run's calls there, for a diff between two runs, and each
+/// branch that the runs did not take equally often.
+fn check_view(calls: Option<&Path>) -> bool {
+    let core = core_key();
+    let steps = hinoki::STEPS.get().expect("the step stream");
+    let addresses = core.binary_addresses();
+    let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
+    let keys: Vec<_> = made_up(&device).map(|([key, _, _], _, _, _)| key).take(3).collect();
+    // The data committed beside the key and the message signed, the same in every run.
+    let (extra, message) = ([0x2a; 32], [0x5c; 32]);
+    // commit_message.h's seeds, with the mixer's fourth, then prove.h's three.
+    let seeds = |set: u8| -> [[u8; 32]; 9] {
+        let seed = |i| *blake3::Hasher::new().update(b"a view seed").update(&[set, i as u8]).finalize().as_bytes();
+        let mut seeds: [[u8; 32]; 9] = core::array::from_fn(seed);
+        seeds[3] = [0x3c; 32];
+        seeds
+    };
+    // The key and the seeds of each run: the first, two with other seeds, two with other keys.
+    // One at a time: the app's witness keeps its state in a static.
+    let runs = [(0, 0), (0, 1), (0, 2), (1, 0), (2, 0)];
+    let run = |(key, set): (usize, u8)| {
+        sdk::app_view(keys[key], extra, message, &seeds(set), steps, &addresses)
+    };
+    let views: Vec<_> = runs.into_iter().map(run).collect();
+    let stopped: Vec<_> = views.iter().filter_map(|view| view.as_ref().err()).collect();
+    println!(
+        "prove.c with the challenges held fixed: {} of {} runs finished",
+        runs.len() - stopped.len(),
+        runs.len()
+    );
+    let Ok(views) = <[sdk::View; 5]>::try_from(views.iter().flatten().cloned().collect::<Vec<_>>())
+    else {
+        println!("prove_run returned {stopped:?}");
+        return false;
+    };
+    if let Some(directory) = calls {
+        fs::create_dir_all(directory).expect("a directory");
+        for (view, (key, set)) in views.iter().zip(runs) {
+            let name = directory.join(format!("key{key}-seeds{set}.txt"));
+            fs::write(name, view.calls.join("\n") + "\n").expect("the calls are written");
+        }
+    }
+    // The view build's functions: each one's branches, the first in the code first. A function
+    // is entered through its first branch. An inline function has a copy in each file.
+    let mut functions = BTreeMap::<(String, usize), Vec<(usize, usize)>>::new();
+    for branch in 0..views[0].stages[0].taken.len() {
+        if let Some((name, start, offset)) = sdk::view_function(branch) {
+            functions.entry((name, start)).or_default().push((offset, branch));
+        }
+    }
+    functions.values_mut().for_each(|branches| branches.sort());
+    let mut parted = Vec::new();
+    let mut same = true;
+    println!("{:<28} {:>19} {:>19}", "", "other secret seeds", "other spending keys");
+    println!("{:<28} {:>9} {:>9} {:>9} {:>9}", "stage", "requests", "work", "requests", "work");
+    for (stage, name) in STAGES.iter().enumerate() {
+        let first = &views[0].stages[stage];
+        let mut cells = Vec::new();
+        // The functions that a run entered as often as the first run and in which it took a
+        // branch more or less often: the runs part there. And the rest that differ, which may
+        // only be called from those.
+        let (mut branching, mut called) = (BTreeSet::new(), BTreeSet::new());
+        for others in [&views[1..3], &views[3..5]] {
+            let others = || others.iter().map(|view| &view.stages[stage]);
+            let requests = others().all(|other| other.requests == first.requests);
+            let work = others().all(|other| other.work == first.work);
+            same &= requests && work;
+            cells.extend([requests, work].map(|same| if same { "same" } else { "DIFFER" }));
+            for other in others() {
+                let differs = |&(_, branch): &(usize, usize)| first.taken[branch] != other.taken[branch];
+                for ((name, _), branches) in &functions {
+                    if branches.iter().any(differs) {
+                        if differs(&branches[0]) { &mut called } else { &mut branching }.insert(name.as_str());
+                    }
+                }
+            }
+        }
+        // For the directory: each branch that parts, and how often each run took it.
+        for ((function, _), branches) in &functions {
+            for &(offset, branch) in branches {
+                let counts: Vec<u64> = views.iter().map(|view| view.stages[stage].taken[branch]).collect();
+                if counts.iter().any(|&count| count != counts[0]) {
+                    let entry = if offset == branches[0].0 { " (entry)" } else { "" };
+                    parted.push(format!("{name}: {function}+{offset}{entry} {counts:?}"));
+                }
+            }
+        }
+        println!("{name:<28} {:>9} {:>9} {:>9} {:>9}", cells[0], cells[1], cells[2], cells[3]);
+        let list = |names: BTreeSet<&str>| names.into_iter().collect::<Vec<_>>().join(", ");
+        if !branching.is_empty() {
+            println!("    branches taken more or less often in: {}", list(branching));
+        } else if !called.is_empty() {
+            println!("    entered more or less often: {}", list(called));
+        }
+    }
+    // The records the host keeps, 16 bytes at a time. The calls, which are the same in every
+    // run if the requests are, hold each record's stream and length.
+    let windows: Vec<BTreeSet<&[u8]>> =
+        views.iter().map(|view| view.proof.windows(16).collect()).collect();
+    let proofs: Vec<&[u8]> = views.iter().map(|view| view.proof.as_slice()).collect();
+    let (mut values, mut fixed, mut proved, mut lined) = (0, 0, 0, 0);
+    let mut other = BTreeMap::<u32, usize>::new();
+    for (record, (stream, first)) in views[0].records.iter().enumerate() {
+        for word in 0..first.chunks(16).len() {
+            let words: Vec<&[u8]> = views
+                .iter()
+                .filter_map(|view| view.records.get(record)?.1.chunks(16).nth(word))
+                .collect();
+            values += 1;
+            if words.len() < views.len() {
+                *other.entry(*stream).or_default() += 1;
+            } else if words.iter().all(|bytes| *bytes == words[0]) {
+                fixed += 1;
+            } else if words.iter().zip(&windows).all(|(bytes, proof)| proof.contains(bytes)) {
+                proved += 1;
+            } else if follows_proof(&words, &proofs) {
+                lined += 1;
+            } else {
+                *other.entry(*stream).or_default() += 1;
+            }
+        }
+    }
+    let others: usize = other.values().sum();
+    let bad_tags: usize = views.iter().map(|view| view.bad_tags).sum();
+    println!(
+        "records the host keeps: {} in a run, of {values} values of 16 bytes: {fixed} the same in every run, {proved} in the run's own proof, {lined} in a straight line with 16 bytes of the proof, {others} other",
+        views[0].records.len()
+    );
+    if others > 0 {
+        println!("    the others, by host_data.h's stream: {other:?}");
+    }
+    println!("records' tags that are not the keyed hash of the record: {bad_tags}");
+    if let Some(directory) = calls {
+        fs::write(directory.join("branches.txt"), parted.join("\n") + "\n")
+            .expect("the branches are written");
+    }
+    let different: BTreeSet<_> = views.iter().map(|view| &view.proof).collect();
+    println!(
+        "proofs: {} different ones in {} runs, of {} bytes",
+        different.len(),
+        views.len(),
+        views[0].proof.len()
+    );
+    same && others == 0 && bad_tags == 0 && different.len() == views.len()
+}
+
+/// Whether 16 bytes of a record follow 16 bytes of the proof in a straight line: whether
+/// there are a place in the proof and two values of the binary field, the same in every run,
+/// such that the record's bytes are the first value times the proof's bytes there, plus the
+/// second. The challenges give such values, and a verifier works the same record out.
+/// `words` and `proofs` hold a run each, and the words are not all the same.
+fn follows_proof(words: &[&[u8]], proofs: &[&[u8]]) -> bool {
+    let value = |bytes: &[u8]| bytes.try_into().map(u128::from_le_bytes).ok();
+    let Some(words) = words.iter().map(|bytes| value(bytes)).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    // A run whose word is not the first run's. The two give the line, and the rest have to
+    // be on it: the words' differences are in the proof's differences' proportion.
+    let Some(second) = (1..words.len()).find(|&run| words[run] != words[0]) else { return false };
+    let length = proofs.iter().map(|proof| proof.len()).min().unwrap_or(0);
+    (0..length.saturating_sub(15)).any(|place| {
+        let step = |run: usize| {
+            let at = |run: usize| value(&proofs[run][place..place + 16]).unwrap_or(0);
+            at(0) ^ at(run)
+        };
+        step(second) != 0
+            && (1..words.len()).all(|run| {
+                sdk::field_product(words[0] ^ words[run], step(second))
+                    == sdk::field_product(words[0] ^ words[second], step(run))
+            })
+    })
 }
 
 /// The app's opening_layout.h, from the prover's key.
@@ -980,6 +1186,7 @@ fn main() -> ExitCode {
             print!("{}", commit_layout());
             ExitCode::SUCCESS
         }
+        Some("view") => ExitCode::from(u8::from(!check_view(args.get(2).map(Path::new)))),
         Some("stages") => {
             let count = args.get(2).map_or(1, |count| count.parse().expect("a count"));
             if check_stages(count) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
@@ -1014,6 +1221,7 @@ fn main() -> ExitCode {
             eprintln!("       hinoki-probe gates");
             eprintln!("       hinoki-probe program");
             eprintln!("       hinoki-probe stages [count]");
+            eprintln!("       hinoki-probe view [directory]");
             ExitCode::from(2)
         }
     }

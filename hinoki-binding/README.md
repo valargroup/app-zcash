@@ -412,6 +412,32 @@ The check starts where the prover has its witness. The app's own code makes it b
 
 This is a test, not a proof. It covers the inputs it was run with. Two things it holds fixed are public in a real run: the challenges, and the seed of the BEEP mixer, which the proof publishes.
 
+## What the staged prover shows its host
+
+The build with `STAGES=1` has no pages (see The stages as an app). Its host sees the calls `prove.c` makes and the time between them: the request for the hash circuit's weights, each read of the schedule and of what the host keeps, each record handed over, the proof's bytes, and a call at each pass. `hinoki-probe view` checks that none of that follows a secret, as `sim/trace.sh` does for the paged prover. `sim/check.sh` runs it.
+
+The check builds the stages a second time for this machine, with a transcript that ignores the prover's messages, so every run draws the same challenges. It runs that build five times: with one key and set of seeds, with two other sets of secret seeds, and with two other spending keys. The public inputs stay the same, and so does the mixer's seed, which the proof carries.
+
+| Compared | Result (measured, 23 December) |
+| --- | --- |
+| The calls of each stage: which, in what order, and their streams, offsets and lengths | The same in all five runs, in all nine stages |
+| The work of each stage: the branches the C took between calls, in order | The same in all five runs, in all nine stages |
+| The records the host keeps, 16 bytes at a time: 2,259 values in a run's 891 records | 975 the same in every run, 1,224 in the run's own proof, 60 in a straight line with a value of the proof |
+| The tags on the records | All 4,455 are the keyed hash of the record under the run's key |
+| The proofs | Five different ones, of 59,510 bytes |
+
+The 60 are the weights of the BitZ layers' masks, which a verifier works out from the proof and the challenges. For each, the check finds a place in the proof and two values of the binary field, the same in all five runs, such that the record is the first value times the proof's 16 bytes there, plus the second. With a wrong key for the tags the check fails on every record.
+
+Its first run found the work of two stages differing, BitZ and the ring switch. The arithmetic of the BitZ leaves branched on values the proof announces: the masked columns, folds and quotients, in the sign of a coefficient, in the reductions modulo the three primes, and in the power of the generator. None is a pad, so no secret showed. But the check cannot tell such a branch from one on a secret, as in the paged prover (see Page requests and secrets), so these are free of branches now (`prime_reduce` in `app/src/bitz_checks.c`, `gf_power_steady`). The proof's bytes did not change, and the default build is the same file as before. BitZ makes 0.5% more products in the binary field and the ring switch 0.3% (counted on this machine). The run on a Flex was of the build before this change.
+
+This is a test, not a proof, and it covers these five runs.
+
+- **It runs the C, not the device's binary.** The view build has no optimization, which keeps every branch the source has. What a compiler makes of a choice between two values differs by level, and the device's products in the binary field are in assembly.
+- **It counts branches, not addresses.** A read whose address followed a secret would not show.
+- **The operating system's calls are stand-ins here**: BLAKE2b, the multiplications on the curve and the inverses modulo a prime. On a device they take secrets, and how long they take is the operating system's.
+- **The session's last report is not in it**: the result, the stack's depth and the number of requests, which `app/src/prove_session.c` sends on a device. All three follow the branches taken.
+- **With the real transcript the challenges follow the proof**, and so do the calls and the work: which rows the opening reads, and how long a proof of work takes.
+
 ## The witness
 
 The prover reads 6,986 values: bits, nibbles, words and curve coordinates that all follow from the spending key. halo2 makes them by running the circuit, which as WebAssembly takes twice the flash an app may have, and whose table lookups by secret digits would show in the page requests. `app/src/witness.c` works them out directly instead:
@@ -908,6 +934,8 @@ On a Flex over HID, on 23 December, the app wrote a proof of 59,286 bytes in 58 
 - **The emulator's times were no guide.** The Flex took 8 to 13 times as long as the emulator for the stages that mostly hash and make the witness, 32 times for BitZ and 104 times for the hash circuit, whose time is products in the large field.
 
 The app's code takes 735 blocks of 512 bytes on the device, 376,320 bytes (from its install script).
+
+The BitZ leaves' arithmetic has since lost its branches (see What the staged prover shows its host). The build with that change is the same 376,418 bytes. In the emulator it wrote a proof of 59,318 bytes in 73,222 requests, which the verifier accepts, on the same 5,920 bytes of stack (measured, one run on 23 December). No Flex has run it.
 
 The session's callbacks are a constant that holds addresses, so it passes them through the SDK's `PIC`. The emulator stopped at the first call without it.
 

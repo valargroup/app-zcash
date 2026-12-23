@@ -2,7 +2,11 @@
 //! done by other libraries.
 //! See sdk/cx.h.
 
-use std::{cell::RefCell, ffi::c_void, slice};
+use std::{
+    cell::RefCell,
+    ffi::{c_char, c_void, CStr},
+    slice,
+};
 
 use ff::{Field, PrimeField};
 use pasta_curves::{
@@ -955,6 +959,227 @@ pub fn app_prove(
     (stopped == 0).then_some((head, passes))
 }
 
+extern "C" {
+    /// `prove_run` in the view build (build.rs): its transcript ignores its messages, and it
+    /// calls view/edges.c at each branch.
+    fn view_prove_run(memory: *mut c_void, input: *const Input, seeds: *const [[u8; 32]; 9], link: *const Link) -> i32;
+    fn view_branches() -> u32;
+    fn view_branches_count(taken: *mut u64);
+    fn view_branches_take(out: *mut [u64; 2]);
+    fn view_branch_function(branch: u32, start: *mut usize, place: *mut usize) -> *const c_char;
+}
+
+/// The bytes of a record's tag, as host_data.h's `HOST_TAG`.
+const TAG: usize = 16;
+
+/// What a stage of a run showed its host.
+#[derive(Clone, Default)]
+pub struct StageView {
+    /// A hash of every call of the stage as the host sees it, but for the bytes that may
+    /// follow the secrets: the proof's, and the records' with their tags.
+    pub requests: [u8; 32],
+    /// The same, with the branches the stages' code took before each call.
+    pub work: [u8; 32],
+    /// How often the stage took each branch.
+    pub taken: Vec<u64>,
+}
+
+/// A run of prove.c in the view build, as its host sees it.
+#[derive(Clone)]
+pub struct View {
+    pub stages: Vec<StageView>,
+    pub proof: Vec<u8>,
+    /// The records handed over, in order: each one's stream and bytes without the tag. And how
+    /// many had a tag that is not the keyed hash of the record under the run's key.
+    pub records: Vec<(u32, Vec<u8>)>,
+    pub bad_tags: usize,
+    /// A line for each call, for finding where two runs part: the stage, the branches taken
+    /// before the call and their hash, then the call's parts.
+    pub calls: Vec<String>,
+}
+
+/// A run being watched.
+struct Watch<'a> {
+    host: Host<'a>,
+    run: Run,
+    tags: [u8; 32],
+    requests: blake3::Hasher,
+    work: blake3::Hasher,
+    taken: Vec<u64>,
+    view: View,
+}
+
+impl Watch<'_> {
+    /// Takes a call's parts, and the branches taken since the call before.
+    fn call(&mut self, parts: &[&[u8]]) {
+        let mut branches = [0; 2];
+        // SAFETY: the two numbers have room.
+        unsafe { view_branches_take(&mut branches) };
+        self.work.update(&branches[0].to_le_bytes()).update(&branches[1].to_le_bytes());
+        if let [name, numbers @ ..] = parts {
+            let hex = |part: &&[u8]| part.iter().map(|byte| format!("{byte:02x}")).collect();
+            let numbers: Vec<String> = numbers.iter().map(hex).collect();
+            self.view.calls.push(format!(
+                "{} {} {:016x} {} {}",
+                self.view.stages.len(),
+                branches[0],
+                branches[1],
+                String::from_utf8_lossy(name),
+                numbers.join(" ")
+            ));
+        }
+        for part in parts {
+            let length = (part.len() as u32).to_le_bytes();
+            self.requests.update(&length).update(part);
+            self.work.update(&length).update(part);
+        }
+    }
+
+    /// Ends the stage: keeps what it showed, and starts the next with nothing.
+    fn stage_end(&mut self) {
+        self.call(&[]);
+        self.view.stages.push(StageView {
+            requests: *self.requests.finalize().as_bytes(),
+            work: *self.work.finalize().as_bytes(),
+            taken: self.taken.clone(),
+        });
+        self.requests.reset();
+        self.work.reset();
+        self.taken.fill(0);
+    }
+}
+
+/// The watch a call was given.
+fn watch<'a>(to: *mut c_void) -> &'a mut Watch<'a> {
+    // SAFETY: the app passes the watch it was given.
+    unsafe { &mut *to.cast() }
+}
+
+/// host_data.h's `ask`, watched.
+extern "C" fn view_ask(to: *mut c_void, request: *const u8, length: u32) -> i32 {
+    let watch = watch(to);
+    // SAFETY: the app passes a request of `length` bytes.
+    watch.call(&[b"ask", unsafe { slice::from_raw_parts(request, length as usize) }]);
+    host_ask((&mut watch.host as *mut Host).cast(), request, length)
+}
+
+/// host_data.h's `read`, watched. What the host answers is its own.
+extern "C" fn view_read(to: *mut c_void, stream: u32, offset: u32, out: *mut u8, length: u32) -> i32 {
+    let watch = watch(to);
+    watch.call(&[b"read", &stream.to_le_bytes(), &offset.to_le_bytes(), &length.to_le_bytes()]);
+    host_read((&mut watch.host as *mut Host).cast(), stream, offset, out, length)
+}
+
+/// host_data.h's `write`, watched: checks the record's tag, and sets the record aside for the
+/// caller to compare with other runs' and with the proof.
+extern "C" fn view_write(to: *mut c_void, stream: u32, offset: u32, data: *const u8, length: u32) -> i32 {
+    let watch = watch(to);
+    // SAFETY: the app passes `length` bytes.
+    let bytes = unsafe { slice::from_raw_parts(data, length as usize) };
+    let Some(end) = bytes.len().checked_sub(TAG) else { return 1 };
+    let (record, tag) = bytes.split_at(end);
+    // host_data.c's tag: the keyed hash of the stream, the record's index and its bytes.
+    let mut tagged = stream.to_le_bytes().to_vec();
+    tagged.extend((offset / length).to_le_bytes());
+    tagged.extend(record);
+    watch.view.records.push((stream, record.to_vec()));
+    watch.view.bad_tags +=
+        usize::from(blake3::keyed_hash(&watch.tags, &tagged).as_bytes()[..TAG] != *tag);
+    watch.call(&[b"write", &stream.to_le_bytes(), &offset.to_le_bytes(), &length.to_le_bytes()]);
+    host_write((&mut watch.host as *mut Host).cast(), stream, offset, data, length)
+}
+
+/// prove.h's `proof`, watched: the host sees how many bytes come, and the bytes are the proof.
+extern "C" fn view_proof(to: *mut c_void, second: i32, bytes: *const u8, length: u32) -> i32 {
+    let watch = watch(to);
+    watch.call(&[b"proof", &second.to_le_bytes(), &length.to_le_bytes()]);
+    run_proof((&mut watch.run as *mut Run).cast(), second, bytes, length)
+}
+
+/// prove.h's `pass`, watched. A stage ends at the first pass of the next.
+extern "C" fn view_pass(to: *mut c_void, stage: u32) -> i32 {
+    let watch = watch(to);
+    while watch.view.stages.len() < stage as usize {
+        watch.stage_end();
+    }
+    watch.call(&[b"pass", &stage.to_le_bytes()]);
+    0
+}
+
+/// What a run of prove.c in the view build shows its host, or what `prove_run` returned when
+/// it stops. The arguments are `app_prove`'s, with the schedule and the slots' addresses for
+/// the host.
+pub fn app_view(
+    key: [u8; 32],
+    extra: [u8; 32],
+    signed_message: [u8; 32],
+    seeds: &[[u8; 32]; 9],
+    steps: &[u8],
+    addresses: &[u32],
+) -> Result<View, i32> {
+    let input = Input { key, extra, signed_message };
+    // SAFETY: the call reads a number.
+    let branches = unsafe { view_branches() } as usize;
+    let mut watch = Watch {
+        host: Host::new(steps, addresses),
+        run: Run::default(),
+        tags: seeds[8],
+        requests: blake3::Hasher::new(),
+        work: blake3::Hasher::new(),
+        taken: vec![0; branches + 1],
+        view: View {
+            stages: Vec::new(),
+            proof: Vec::new(),
+            records: Vec::new(),
+            bad_tags: 0,
+            calls: Vec::new(),
+        },
+    };
+    let to: *mut c_void = (&mut watch as *mut Watch).cast();
+    let link = Link {
+        host: HostData { ask: view_ask, read: view_read, write: view_write, to },
+        proof: view_proof,
+        pass: view_pass,
+        to,
+    };
+    let mut memory = vec![0u64; 8192];
+    let mut branches = [0; 2];
+    // SAFETY: the counts have room for every branch until the last call takes them away, and
+    // the rest is as in `app_prove`.
+    let stopped = unsafe {
+        view_branches_count(watch.taken.as_mut_ptr());
+        view_branches_take(&mut branches);
+        let stopped = view_prove_run(memory.as_mut_ptr().cast(), &input, seeds, &link);
+        watch.stage_end();
+        view_branches_count(core::ptr::null_mut());
+        stopped
+    };
+    let Watch { run: Run { mut head, second, .. }, mut view, .. } = watch;
+    head.extend((second.len() as u32).to_le_bytes());
+    head.extend(second);
+    view.proof = head;
+    if stopped == 0 { Ok(view) } else { Err(stopped) }
+}
+
+/// The product of two values of the binary field, each as its 16 bytes read lowest first.
+pub fn field_product(a: u128, b: u128) -> u128 {
+    let value = |x: u128| Gf { lo: x as u64, hi: (x >> 64) as u64 };
+    // SAFETY: gf_mul takes and returns values.
+    let product = unsafe { gf_mul(value(a), value(b)) };
+    u128::from(product.lo) | u128::from(product.hi) << 64
+}
+
+/// The function of the view build that holds a branch, where the function starts, and how
+/// far into it the branch is, if a run took the branch.
+pub fn view_function(branch: usize) -> Option<(String, usize, usize)> {
+    let (mut start, mut place) = (0, 0);
+    // SAFETY: the branch is one of the build's, and a name is a C string that stays.
+    let name = unsafe { view_branch_function(branch as u32, &mut start, &mut place) };
+    (!name.is_null()).then(|| {
+        (unsafe { CStr::from_ptr(name) }.to_string_lossy().into_owned(), start, place - start)
+    })
+}
+
 #[no_mangle]
 unsafe extern "C" fn cx_math_invprimem_no_throw(
     r: *mut u8,
@@ -972,6 +1197,8 @@ extern "C" {
     fn gf_fq2_mul(a: *const u64, b: *const u64, out: *mut u64);
     /// rt/gf.c's power of the binary field's generator.
     fn gf_power(lo: u64, hi: u64) -> Gf;
+    /// rt/gf.c's product in the binary field.
+    fn gf_mul(a: Gf, b: Gf) -> Gf;
     /// host/weights.c's weights for a request, in a buffer of `out_len` bytes that malloc gave.
     fn weights_compute(
         steps: *const u8,
