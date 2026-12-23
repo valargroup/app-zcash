@@ -50,4 +50,8 @@ gf_t gf_chunks_weight(const gf_t (*tables)[16], uint32_t count, uint32_t index);
 // 1 / a, for a value that is not zero, by the same steps for every value.
 gf_t gf_inverse(gf_t a);
 
+// The generator to the power `lo + 2^64 hi`, as rt/gf.h's gf_power, whose steps follow `hi`,
+// by the same steps for every exponent.
+gf_t gf_power_steady(uint64_t lo, uint64_t hi);
+
 #endif

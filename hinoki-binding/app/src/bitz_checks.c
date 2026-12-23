@@ -96,6 +96,12 @@ void bitz_pads_fill(bitz_pads_t* p, const commit_seeds_t* seeds, const gate_clai
   fq2_mul(p->tails[0], bits->point[0], p->tails[GATE_CUBE_LOG]);
 }
 
+// `value` less `modulus` where `over` is one or `value` is `modulus` or more, with no branch
+// on them: the residues follow what the proof announces (see prove.h).
+static uint64_t prime_reduce(uint64_t value, uint64_t over, uint64_t modulus) {
+  return value - (modulus & (0 - (over | (value >= modulus))));
+}
+
 // Montgomery's product modulo a prime: a * b / 2^64.
 static uint64_t prime_multiply(const bitz_prime_t* q, uint64_t a, uint64_t b) {
   wide_t value = mul_wide(a, b);
@@ -106,26 +112,25 @@ static uint64_t prime_multiply(const bitz_prime_t* q, uint64_t a, uint64_t b) {
   uint64_t over = sum < value.hi;
   sum += carry;
   over |= sum < carry;
-  return over || sum >= q->modulus ? sum - q->modulus : sum;
+  return prime_reduce(sum, over, q->modulus);
 }
 
 // Twice `a` modulo `modulus`, which is 2^63 or more.
 static uint64_t prime_double(uint64_t a, uint64_t modulus) {
-  uint64_t twice = a << 1;
-  return a >> 63 || twice >= modulus ? twice - modulus : twice;
+  return prime_reduce(a << 1, a >> 63, modulus);
 }
 
 // a + b modulo `modulus`, for reduced values.
 static uint64_t prime_add(uint64_t a, uint64_t b, uint64_t modulus) {
   uint64_t sum = a + b;
-  return sum < a || sum >= modulus ? sum - modulus : sum;
+  return prime_reduce(sum, sum < a, modulus);
 }
 
 // A value of four words modulo a prime.
 static uint64_t prime_residue(const bitz_prime_t* q, const uint64_t value[4]) {
-  uint64_t remainder = value[0] >= q->modulus ? value[0] - q->modulus : value[0];
+  uint64_t remainder = prime_reduce(value[0], 0, q->modulus);
   for (uint32_t i = 1; i < 4; i++) {
-    uint64_t word = value[i] >= q->modulus ? value[i] - q->modulus : value[i];
+    uint64_t word = prime_reduce(value[i], 0, q->modulus);
     remainder = prime_add(remainder, prime_multiply(q, word, q->powers[i - 1]), q->modulus);
   }
   return remainder;
@@ -196,11 +201,11 @@ static uint32_t bridge_term(const bitz_pads_t* p, const bit_claim_t* bits, uint3
     const uint64_t weight[4] = {(uint64_t)1 << bit};
     memcpy(coefficient, BITZ_RADIX[column], sizeof(weight));
     field_product(coefficient, weight);
-    if (bits->columns[column] >> bit & 1) {
-      uint64_t positive[4];
-      memcpy(positive, coefficient, sizeof(positive));
-      memset(coefficient, 0, sizeof(positive));
-      field_sub(coefficient, positive);
+    uint64_t negative[4] = {0};
+    field_sub(negative, coefficient);
+    uint64_t take = 0 - (bits->columns[column] >> bit & 1);
+    for (uint32_t i = 0; i < 4; i++) {
+      coefficient[i] ^= (coefficient[i] ^ negative[i]) & take;
     }
     return BITZ_PAD_COLUMNS + 64 * column + bit;
   }
@@ -236,7 +241,8 @@ static uint64_t check_term(const bitz_checks_t* c, const bitz_pads_t* p, const b
       residue = prime_double(residue, q->modulus);
     }
     *at = BITZ_PAD_QUOTIENTS + bit;
-    return c->bridge >> bit & 1 || residue == 0 ? residue : q->modulus - residue;
+    uint64_t keep = 0 - (uint64_t)((c->bridge >> bit & 1) | (residue == 0));
+    return (residue & keep) | ((q->modulus - residue) & ~keep);
   }
   // The 64-bit field's equation: a weight, the bit's own, and a sign.
   uint32_t coordinate = check - BITZ_PRIMES;
@@ -281,7 +287,8 @@ static uint64_t check_term(const bitz_checks_t* c, const bitz_pads_t* p, const b
     *at = BITZ_PAD_COLUMNS + 64 * column + shift;
   }
   fq2_shift(weight, shift);
-  return negative ? fq_sub(0, weight[coordinate]) : weight[coordinate];
+  uint64_t value = weight[coordinate];
+  return value ^ ((value ^ fq_sub(0, value)) & (0 - negative));
 }
 
 // Sums a check's terms under the pads' bits, finds the quotient that the equation
@@ -318,7 +325,7 @@ static int congruence(bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t*
   wide_t right = mul_wide(masked, modulus);
   right.lo += target;
   right.hi += right.lo < target;
-  c->constants[check] = gf_power(~right.lo, ~right.hi);
+  c->constants[check] = gf_power_steady(~right.lo, ~right.hi);
   return failed;
 }
 
@@ -468,8 +475,8 @@ gf_t bitz_leaf_image(const bitz_checks_t* c, const bitz_pads_t* p, const bit_cla
   uint64_t modulus = tree < BITZ_PRIMES ? c->primes[tree].modulus : FQ_MODULUS;
   wide_t exponent = {modulus << bit, bit == 0 ? 0 : modulus >> (64 - bit)};
   *at = BITZ_PAD_QUOTIENTS + 64 * (1 + tree) + bit;
-  return c->quotients[tree] >> bit & 1 ? gf_power(exponent.lo, exponent.hi)
-                                       : gf_power(~exponent.lo, ~exponent.hi);
+  uint64_t flip = (uint64_t)(c->quotients[tree] >> bit & 1) - 1;
+  return gf_power_steady(exponent.lo ^ flip, exponent.hi ^ flip);
 }
 
 gf_t bitz_leaf(const bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* bits,

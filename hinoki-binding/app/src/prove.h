@@ -1,6 +1,11 @@
 // The whole proof from a key and seeds, a stage after the other, in one block of memory. No
 // secret leaves through the calls it makes: the host gets the proof's bytes and public data
 // to keep, and what it gives back is checked (host_data.h).
+//
+// Nor through how long it takes between them: of what the key or a seed changes, a branch of
+// the stages follows the challenges alone, and not the proof's own masked values. With the
+// challenges held fixed the calls and the branches taken are then the same in every run,
+// which `hinoki-probe view` checks.
 
 #ifndef PROVE_H
 #define PROVE_H

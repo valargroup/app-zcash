@@ -51,3 +51,12 @@ gf_t gf_inverse(gf_t a) {
   }
   return r;
 }
+
+gf_t gf_power_steady(uint64_t lo, uint64_t hi) {
+  // The upper word's part is the generator to `hi`, squared 64 times.
+  gf_t upper = gf_power(hi, 0);
+  for (uint32_t i = 0; i < 64; i++) {
+    upper = gf_mul(upper, upper);
+  }
+  return gf_mul(gf_power(lo, 0), upper);
+}

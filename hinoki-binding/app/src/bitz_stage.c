@@ -624,7 +624,7 @@ static int announce(bitz_stage_t* s, const commit_seeds_t* seeds) {
   lane_weights(s, 0);
   s->claim = GF_ONE;
   for (uint32_t i = 0; i < BITZ_FOLDS; i++) {
-    gf_t image = gf_power(s->checks.folds[i][0], s->checks.folds[i][1]);
+    gf_t image = gf_power_steady(s->checks.folds[i][0], s->checks.folds[i][1]);
     s->claim = gf_add(s->claim, gf_mul(s->weights[i], gf_add(image, GF_ONE)));
   }
   return failed;
