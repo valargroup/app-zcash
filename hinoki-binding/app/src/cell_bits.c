@@ -57,9 +57,13 @@ static void value_of(cell_bits_t* g, const uint8_t* shape, uint64_t value[4]) {
   explicit_bzero(product, sizeof(product));
 }
 
-// Hands on the low `width` bits of `value` as the next bits, and keeps the value if asked.
+// Hands on the low `width` bits of `value` as the next bits, or the value, and keeps the value
+// if asked.
 static void write(cell_bits_t* g, const uint64_t value[4], uint32_t width, uint32_t keep) {
-  for (uint32_t i = 0; width > 0; i++) {
+  if (g->made != NULL) {
+    g->made(g->to, value);
+  }
+  for (uint32_t i = 0; g->put != NULL && width > 0; i++) {
     uint32_t count = width < 64 ? width : 64;
     g->put(g->to, g->address, value[i] & (~(uint64_t)0 >> (64 - count)), count);
     g->address += count;
@@ -103,6 +107,15 @@ void cell_bits_start(cell_bits_t* g, const uint8_t public_values[CELL_BITS_PUBLI
   memset(g, 0, sizeof(*g));
   g->public_values = public_values;
   g->put = put;
+  g->to = to;
+  advance(g);
+}
+
+void cell_bits_start_values(cell_bits_t* g, const uint8_t public_values[CELL_BITS_PUBLIC][32],
+                            cell_bits_made_t made, void* to) {
+  memset(g, 0, sizeof(*g));
+  g->public_values = public_values;
+  g->made = made;
   g->to = to;
   advance(g);
 }

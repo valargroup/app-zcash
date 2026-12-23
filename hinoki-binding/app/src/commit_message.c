@@ -98,6 +98,13 @@ static void mix(const commit_seeds_t* seeds, commit_put_t put, void* to) {
   explicit_bzero(&pads, sizeof(pads));
 }
 
+void commit_tail(const commit_seeds_t* seeds, uint32_t offset, void* out, uint32_t length) {
+  blake3_chunk_t stream;
+  blake3_chunk_keyed(&stream, seeds->tail);
+  blake3_chunk_output(&stream, NULL, 0, offset, out, length);
+  explicit_bzero(&stream, sizeof(stream));
+}
+
 // The bridge's pads: random words after the witness's bits. Returns 1 when a pad for a round
 // is not two values of the 64-bit field.
 static int pad_tail(const commit_seeds_t* seeds, commit_put_t put, void* to) {
@@ -125,30 +132,40 @@ static int pad_tail(const commit_seeds_t* seeds, commit_put_t put, void* to) {
   return failed;
 }
 
-// The Pallas pads: values of Pallas's base field, each two words, and the third of some threes
-// the product of the two before it.
-static void pad_pallas(const commit_seeds_t* seeds, commit_put_t put, void* to) {
-  blake3_chunk_t stream;
+// Pallas pad `index` as its stream gives it.
+static void pallas_drawn(const blake3_chunk_t* stream, uint32_t index, uint64_t value[4]) {
   uint8_t bytes[64];
-  uint64_t values[3][4] = {{0}};
+  blake3_chunk_output(stream, NULL, 0, index * sizeof(bytes), bytes, sizeof(bytes));
+  field_from_wide(value, bytes);
+  explicit_bzero(bytes, sizeof(bytes));
+}
+
+void commit_pallas_pad(const commit_seeds_t* seeds, uint32_t index, uint64_t value[4]) {
+  blake3_chunk_t stream;
   blake3_chunk_keyed(&stream, seeds->pallas);
+  if (is_product(COMMIT_PALLAS_TRIPLES, index)) {
+    uint64_t other[4];
+    pallas_drawn(&stream, index - 2, value);
+    pallas_drawn(&stream, index - 1, other);
+    field_mul(value, other);
+    explicit_bzero(other, sizeof(other));
+  } else {
+    pallas_drawn(&stream, index, value);
+  }
+  explicit_bzero(&stream, sizeof(stream));
+}
+
+// The Pallas pads, each two words.
+static void pad_pallas(const commit_seeds_t* seeds, commit_put_t put, void* to) {
+  uint64_t value[4];
   for (uint32_t i = 0; i < COMMIT_PALLAS_COUNT; i++) {
-    uint64_t* value = values[i % 3];
-    if (is_product(COMMIT_PALLAS_TRIPLES, i)) {
-      memcpy(value, values[(i + 1) % 3], sizeof(values[0]));
-      field_mul(value, values[(i + 2) % 3]);
-    } else {
-      blake3_chunk_output(&stream, NULL, 0, i * sizeof(bytes), bytes, sizeof(bytes));
-      field_from_wide(value, bytes);
-    }
+    commit_pallas_pad(seeds, i, value);
     for (uint32_t half = 0; half < 2; half++) {
       gf_t word = {value[2 * half], value[2 * half + 1]};
       put(to, COMMIT_DATA + COMMIT_PALLAS + 2 * i + half, word);
     }
   }
-  explicit_bzero(&stream, sizeof(stream));
-  explicit_bzero(bytes, sizeof(bytes));
-  explicit_bzero(values, sizeof(values));
+  explicit_bzero(value, sizeof(value));
 }
 
 // The masks: random words, the third of some threes the product of the two before it, and

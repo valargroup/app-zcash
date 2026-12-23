@@ -29,9 +29,13 @@ enum {
 //           and after it comes how far back each value it reads was kept.
 // A shape is a constant, a sum of values, and products of such sums, each with a weight: 0 adds,
 // 1 subtracts, and above that the value is first multiplied by one of the table's constants.
+// Takes a value the program makes: a cell, a public value or a value worked out.
+typedef void (*cell_bits_made_t)(void* to, const uint64_t value[4]);
+
 typedef struct {
   const uint8_t (*public_values)[32];
-  hash_bits_put_t put;
+  hash_bits_put_t put;      // Where the bits go, or none.
+  cell_bits_made_t made;    // Where the values go, or none.
   void* to;
   uint32_t at;       // The next byte of the program.
   uint32_t address;  // Where the next bits go.
@@ -46,6 +50,11 @@ typedef struct {
 // Starts the program. The public values are those witness.c writes, in its order.
 void cell_bits_start(cell_bits_t* g, const uint8_t public_values[CELL_BITS_PUBLIC][32],
                      hash_bits_put_t put, void* to);
+
+// Starts the program for its values and not their bits: `made` takes each one in the program's
+// order. gate_rounds.c reads the gate equations' operands this way.
+void cell_bits_start_values(cell_bits_t* g, const uint8_t public_values[CELL_BITS_PUBLIC][32],
+                            cell_bits_made_t made, void* to);
 
 // Takes the next cell, in the order witness.c writes them, and hands its bits to `put`, with
 // those of every value that follows from the cells so far.

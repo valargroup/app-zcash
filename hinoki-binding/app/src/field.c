@@ -9,9 +9,8 @@
 // that word's negation.
 static const uint32_t MODULUS[8] = {0x00000001, 0x992d30ed, 0x094cf91b, 0x224698fc,
                                     0,          0,          0,          0x40000000};
-// 2^512 in the field.
-static const uint64_t SQUARE[4] = {0x8c78ecb30000000f, 0xd7d30dbd8b0de0e7, 0x7797a99bc3c95d18,
-                                   0x096d41af7b9cb714};
+const uint64_t FIELD_SQUARE[4] = {0x8c78ecb30000000f, 0xd7d30dbd8b0de0e7, 0x7797a99bc3c95d18,
+                                  0x096d41af7b9cb714};
 
 // Sets `a` to `a` less the modulus unless that borrows.
 static void reduce(uint64_t a[4]) {
@@ -32,8 +31,7 @@ void field_sub(uint64_t a[4], const uint64_t b[4]) {
   add_masked(a, BASE_MODULUS, 0 - borrow);
 }
 
-// Sets `a` to a * b / 2^256, Montgomery's product. `b` may be any 256 bits.
-static void product(uint64_t a[4], const uint64_t b[4]) {
+void field_product(uint64_t a[4], const uint64_t b[4]) {
   uint32_t x[8], y[8];
   // The sum so far. It is below twice the modulus after each word of `b`, and so in eight words.
   uint32_t sum[8] = {0};
@@ -64,8 +62,8 @@ static void product(uint64_t a[4], const uint64_t b[4]) {
 }
 
 void field_mul(uint64_t a[4], const uint64_t b[4]) {
-  product(a, b);
-  product(a, SQUARE);
+  field_product(a, b);
+  field_product(a, FIELD_SQUARE);
 }
 
 void field_from_wide(uint64_t a[4], const uint8_t bytes[64]) {
@@ -73,8 +71,8 @@ void field_from_wide(uint64_t a[4], const uint8_t bytes[64]) {
   uint64_t low[4] = {1};
   memcpy(halves, bytes, sizeof(halves));
   // The upper half times 2^256, and the lower half as it is.
-  memcpy(a, SQUARE, sizeof(SQUARE));
-  product(a, halves[1]);
+  memcpy(a, FIELD_SQUARE, sizeof(FIELD_SQUARE));
+  field_product(a, halves[1]);
   field_mul(low, halves[0]);
   field_add(a, low);
   explicit_bzero(halves, sizeof(halves));

@@ -20,7 +20,7 @@ use super::{binary_field::F128, HinokiKey, HinokiProof};
 #[cfg(not(target_arch = "wasm32"))]
 use super::{circuit::relation::Packed, pcs::CommittedWitness};
 #[cfg(not(target_arch = "wasm32"))]
-pub use super::circuit::relation::{WitnessStep, WitnessStepKind};
+pub use super::circuit::relation::{GateEquation, WitnessStep, WitnessStepKind};
 
 /// How the current thread proves. Without `std` there is one mode for the
 /// whole program, so such a build proves one proof at a time.
@@ -410,6 +410,29 @@ impl DeviceKey {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn witness_steps(&self) -> Vec<WitnessStep> {
         self.key.relation.witness_steps()
+    }
+
+    /// Ledger: the gate equations, for `hinoki-probe` to write the app's gate_steps.h from. See
+    /// [`GateEquation`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn gate_equations(&self) -> Option<Vec<GateEquation>> {
+        self.key.relation.gate_equations()
+    }
+
+    /// Ledger: what a proof's transcript takes from the key before the instance: the relation's
+    /// digest and the base-two logarithm of the witness grid's rows.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn transcript_head(&self) -> ([u8; 32], usize) {
+        (self.key.circuit_digest(), self.key.shape.log_rows())
+    }
+
+    /// Ledger: the bit sumcheck's size: the base-two logarithm of the witness grid's bits, how
+    /// many of them the arithmetic slots can be in, and the bits of a bridge column's sum.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn bit_layout(&self) -> (usize, usize, usize) {
+        let shape = self.key.shape;
+        let active = self.key.opening.active_columns() * shape.rows();
+        (shape.log_bits(), active, self.key.column_bits())
     }
 
     /// Ledger: the packed witness of a tape as its 64-bit words, for `hinoki-probe` to check the

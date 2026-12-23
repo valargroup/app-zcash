@@ -121,6 +121,12 @@ impl Layout {
         ))
     }
 
+    /// Ledger: the bits of a bridge column's sum. See `DeviceKey::bit_layout`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::plonk::hinoki) fn column_bits(&self) -> usize {
+        self.column_bits
+    }
+
     fn limbs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.limb_counts
             .iter()

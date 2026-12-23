@@ -19,6 +19,10 @@ probe/target/release/hinoki-probe witness 300
 probe/target/release/hinoki-probe rows
 # The app's commit stage from a key and six seeds, against the prover's own.
 probe/target/release/hinoki-probe commit 2
+# The app's stages after the commitment, against the bytes of the prover's own proof.
+probe/target/release/hinoki-probe stages 2
+probe/target/release/hinoki-probe gates | cmp - app/src/gate_steps.h && echo "gate_steps.h: up to date"
+probe/target/release/hinoki-probe program | cmp - app/src/gate_program.h && echo "gate_program.h: up to date"
 probe/target/release/hinoki-probe layout | cmp - app/src/commit_layout.h && echo "commit_layout.h: up to date"
 probe/target/release/hinoki-probe cells | app/order.py | cmp - app/src/order.h && echo "order.h: up to date"
 probe/target/release/hinoki-probe sites | cmp - app/src/hash_sites.h && echo "hash_sites.h: up to date"

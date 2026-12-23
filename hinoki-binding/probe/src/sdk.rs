@@ -239,6 +239,30 @@ extern "C" {
         seeds: *const [[u8; 32]; 6],
     ) -> i32;
     fn commit_stage_end(stage: *mut c_void, root: *mut u8, values: *mut u8);
+    fn gate_stage_start(stage: *mut c_void, root: *const u8, values: *const u8);
+    /// Returns a `gate_stage_result_t`.
+    fn gate_stage_pass(
+        stage: *mut c_void,
+        input: *const Input,
+        seeds: *const [[u8; 32]; 6],
+    ) -> i32;
+    fn gate_stage_end(
+        stage: *mut c_void,
+        transcript: *mut c_void,
+        nonce: *mut u64,
+        proof: *mut u8,
+        claim: *mut c_void,
+    );
+    fn bit_stage_start(stage: *mut c_void, transcript: *const c_void, gates: *const c_void);
+    /// Returns a `bit_stage_result_t`.
+    fn bit_stage_pass(
+        stage: *mut c_void,
+        input: *const Input,
+        seeds: *const [[u8; 32]; 6],
+        out: *mut u8,
+        length: *mut u32,
+    ) -> i32;
+    fn bit_stage_end(stage: *mut c_void, transcript: *mut c_void, claim: *mut c_void);
 }
 
 /// commit_rows.h's COMMIT_ROWS and COMMIT_LANES.
@@ -300,6 +324,87 @@ pub fn app_commit_stage(
     }
 }
 
+/// gate_stage.h's GATE_STAGE_PROOF.
+pub const GATE_STAGE_PROOF: usize = 1032;
+
+/// What the app's stages hand on: the transcript, and the claim the gate stage leaves, each
+/// as the app lays it out.
+pub struct Handed {
+    pub transcript: Vec<u64>,
+    pub claim: Vec<u64>,
+}
+
+/// The proof's first nonce and the bytes that the app's gate stage writes for a key, from
+/// commit_message.h's six seeds and the commit stage's root and binding values.
+pub fn app_gate_stage(
+    key: [u8; 32],
+    extra: [u8; 32],
+    signed_message: [u8; 32],
+    seeds: &[[u8; 32]; 6],
+    root: &[u8; 32],
+    values: &[u8; 32],
+) -> Option<(u64, Vec<u8>, Handed)> {
+    let input = Input { key, extra, signed_message };
+    // More room than gate_stage.h's `gate_stage_t`, `transcript_t` and `gate_claim_t`, aligned
+    // as they are.
+    let mut stage = vec![0u64; 4096];
+    let mut handed = Handed { transcript: vec![0; 256], claim: vec![0; 512] };
+    let (mut nonce, mut proof) = (0, vec![0; GATE_STAGE_PROOF]);
+    // SAFETY: each state has room, and the input and the seeds are laid out as the app's.
+    unsafe {
+        gate_stage_start(stage.as_mut_ptr().cast(), root.as_ptr(), values.as_ptr());
+        let result = loop {
+            match gate_stage_pass(stage.as_mut_ptr().cast(), &input, seeds) {
+                0 => {}
+                result => break result,
+            }
+        };
+        gate_stage_end(
+            stage.as_mut_ptr().cast(),
+            handed.transcript.as_mut_ptr().cast(),
+            &mut nonce,
+            proof.as_mut_ptr(),
+            handed.claim.as_mut_ptr().cast(),
+        );
+        (result == 1).then_some((nonce, proof, handed))
+    }
+}
+
+/// The bytes that the app's bit stage writes for a key after its gate stage, whose transcript
+/// it takes and leaves moved on, and the claim it leaves, as the app lays it out.
+pub fn app_bit_stage(
+    key: [u8; 32],
+    extra: [u8; 32],
+    signed_message: [u8; 32],
+    seeds: &[[u8; 32]; 6],
+    handed: &mut Handed,
+) -> Option<(Vec<u8>, Vec<u64>)> {
+    let input = Input { key, extra, signed_message };
+    // More room than bit_stage.h's `bit_stage_t` and `bit_claim_t`, aligned as they are, and
+    // than a pass's BIT_STAGE_OUT bytes.
+    let mut stage = vec![0u64; 8192];
+    let (mut proof, mut claim) = (Vec::new(), vec![0u64; 256]);
+    let (mut out, mut length) = ([0; 256], 0);
+    // SAFETY: each state has room, and the input and the seeds are laid out as the app's.
+    unsafe {
+        bit_stage_start(
+            stage.as_mut_ptr().cast(),
+            handed.transcript.as_ptr().cast(),
+            handed.claim.as_ptr().cast(),
+        );
+        let result = loop {
+            let result =
+                bit_stage_pass(stage.as_mut_ptr().cast(), &input, seeds, out.as_mut_ptr(), &mut length);
+            proof.extend(&out[..length as usize]);
+            if result != 0 {
+                break result;
+            }
+        };
+        bit_stage_end(stage.as_mut_ptr().cast(), handed.transcript.as_mut_ptr().cast(), claim.as_mut_ptr().cast());
+        (result == 1).then_some((proof, claim))
+    }
+}
+
 #[no_mangle]
 unsafe extern "C" fn cx_math_invprimem_no_throw(
     r: *mut u8,
@@ -309,4 +414,50 @@ unsafe extern "C" fn cx_math_invprimem_no_throw(
 ) -> u32 {
     write(r, read::<Base>(a).invert().expect("not zero"));
     0
+}
+
+extern "C" {
+    /// rt/gf.c's product in the 64-bit field's extension.
+    #[link_name = "fq2_mul"]
+    fn gf_fq2_mul(a: *const u64, b: *const u64, out: *mut u64);
+    /// rt/gf.c's power of the binary field's generator.
+    fn gf_power(lo: u64, hi: u64) -> Gf;
+    /// host/weights.c's weights for a request, in a buffer of `out_len` bytes that malloc gave.
+    fn weights_compute(
+        steps: *const u8,
+        steps_len: usize,
+        request: *const u8,
+        request_len: usize,
+        out_len: *mut usize,
+    ) -> *mut u8;
+    fn free(buffer: *mut c_void);
+}
+
+/// The product of two values of the 64-bit field's extension, as the app works it out.
+pub fn fq2_mul(a: [u64; 2], b: [u64; 2]) -> [u64; 2] {
+    let mut out = [0; 2];
+    // SAFETY: each pointer is to two words.
+    unsafe { gf_fq2_mul(a.as_ptr(), b.as_ptr(), out.as_mut_ptr()) };
+    out
+}
+
+/// The binary field's generator to `exponent`, as the app works it out.
+pub fn power(exponent: u128) -> u128 {
+    // SAFETY: the call takes and returns plain words.
+    let power = unsafe { gf_power(exponent as u64, (exponent >> 64) as u64) };
+    u128::from(power.lo) | u128::from(power.hi) << 64
+}
+
+/// The weights a device's host works out for the prover's `request` over the step stream.
+pub fn host_weights(steps: &[u8], request: &[u8]) -> Vec<u8> {
+    let mut length = 0;
+    // SAFETY: the buffers are valid for their lengths, and the result is copied and freed.
+    unsafe {
+        let weights =
+            weights_compute(steps.as_ptr(), steps.len(), request.as_ptr(), request.len(), &mut length);
+        assert!(!weights.is_null(), "the request fits the stream");
+        let copy = slice::from_raw_parts(weights, length).to_vec();
+        free(weights.cast());
+        copy
+    }
 }

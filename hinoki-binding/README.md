@@ -43,7 +43,7 @@ A build can also keep pages in the app's own flash, between RAM and the host (`P
 - `app/` is the Ledger app. `app/src/session.h` describes the protocol. `app/src/witness.c` makes the witness, in the order `app/order.py` writes to `order.h`.
 - `host/serve.py` is the host side. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs the app in the emulator, and `host/device.sh` loads it on a Ledger and runs it there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_webusb.py` has the emulator serve WebUSB's endpoints.
 - `sim/` runs the same paged prover on the Mac with counters and a miss profile. `sim/trace.sh` checks whether page requests follow secrets, and `sim/diverge.py` finds the first access that does. `sim/check.sh` runs that and the proof check after a rebuild. `sim/profile.sh` prints where a stage's page misses come from. `sim/model.c` replays a page trace under other cache sizes and policies. `sim/public.py` compares the pages moved by runs under different secrets, to find the ones whose contents are public.
-- `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream and, for the simulator, a witness. `sites` writes `app/src/hash_sites.h` and `steps` writes `app/src/cell_steps.h` (see The hashes' bits without the schedule and The cells' bits without the key's program). `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard.
+- `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream and, for the simulator, a witness. `sites` writes `app/src/hash_sites.h` and `steps` writes `app/src/cell_steps.h` (see The hashes' bits without the schedule and The cells' bits without the key's program). `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard. `stages` checks the app's stages after the commitment against the prover's own proof (see The two sumchecks from a key and the seeds).
 - `data/` is written by `sim/data.sh` with the probe: those files for a made-up spending key, and for two more.
 
 ## Build and run
@@ -698,6 +698,37 @@ A pass's 1.50 seconds, timed part by part on the Flex:
 | The message's words from the seeds, not multiplied | 0.61 s. About 0.49 of it is 5,874 BLAKE3 compressions at 84 microseconds each |
 | Their products, and the rows' transform | 0.14 s, at 16.8 microseconds a product |
 | The witness's products and the 32 rows' hashing | 0.10 s |
+
+### The two sumchecks from a key and the seeds
+
+`app/src/gate_stage.c` and `app/src/bit_stage.c` are the two sumchecks that follow the commitment, for a prover that keeps nothing on its host. The first is the masked sumcheck over the gate equations in Pallas's field. The second carries its claim to the 64-bit field and runs 20 rounds over the witness's bits. From the spending key, the commit stage's seeds, its root and its binding values they write the proof's first nonce and the next 2,036 bytes of the proof, the same bytes the prover writes. The app does not call them yet.
+
+The prover holds the witness, a weight for each of its 8,844 slots (280 KB), the 2,008 products' sums, and from the bit rounds' seventh on two tables of 12,288 values. Here each pass makes the witness again and keeps a small part:
+
+- `transcript.c` is the prover's transcript: one running BLAKE3 over what both sides have seen, with its challenges and its 34 proofs of work, in 660 bytes.
+- `gate_key.c` reads the equations from `gate_steps.h`, tables that `hinoki-probe gates` writes from the prover's key: for each slot, in the order of the slots' addresses, the equations and products that read it. It works out a slot's weight as it is wanted. A point's weights for the 2,048 equations are three tables of 16, 16 and 8 values whose entries multiply, 1.3 KB where the prover's table is 64 KB.
+- `witness_window.c` keeps the witness's bits for one window of 65,536 addresses, 8.2 KB, so that slots can be read by address. Four windows cover them.
+- `gate_stage.c` sums the slots under their weights in four window passes. A product is two sums of values that the witness's generator makes in its own order, so `gate_program.h`, which `hinoki-probe program` writes, says which of 14 registers keeps each value and which products are whole after it. A pass for each of the first four rounds folds the products in pairs as they come. One more pass holds the 128 pairs left, and the last seven rounds run on those. That is nine passes.
+- `bit_stage.c` reads the slots in address order. A sweep of the four windows sums the 25 columns. A sweep for each of the first eleven rounds turns each slot's weight into a weight for each of its bits, 20-bit limb by limb, and folds the weights and the bits in pairs as they come. At most 32 bits' weights wait at once: `hinoki-probe gates` works that out from the slots. One more sweep holds the 128 pairs left, and the last nine rounds run on those. That is 13 sweeps, 52 passes with the witness.
+- The masks are made from the seeds as each is wanted: the 31 Pallas pads by `commit_pallas_pad`, the columns' and the rounds' by `commit_tail`.
+
+`hinoki-probe stages` checks them. The probe now runs the whole prover core on the build machine, with seeds from a counter, and its proofs verify with the verifier a phone runs. For made-up keys the C is given the same seeds and the proof's own root and binding values, and its bytes are compared with the proof's. `sim/check.sh` runs it for two keys. They are the same. They are not with one limb's reduction off by one, one round's mask left off, the sign of one equation's or one product's term in a slot's weight changed, or one product's term read from another register. A changed weight on a slot whose value is zero leaves the gate stage's bytes alone and changes the bit stage's.
+
+What each stage leaves for the next, the claim, was compared once with the prover's by printing both: the gate stage's sum and its 31 pad weights, and the bit stage's value and weight, for two keys. They were the same. The later stages' bytes will check them on every run.
+
+Built for the Flex's processor on their own:
+
+| | Flash | State |
+|---|---|---|
+| `transcript.c` | 860 bytes | 660 bytes |
+| `witness_window.c` | 420 bytes | 8,240 bytes |
+| `gate_key.c` | 144,834 bytes, 143,892 of them `gate_steps.h` | 1,280 bytes for a point |
+| `gate_stage.c` | 10,766 bytes, 7,858 of them `gate_program.h` | 14,456 bytes, with the window, the transcript and a point |
+| `bit_stage.c` | 2,132 bytes | 17,504 bytes, with the window, the transcript and two points |
+
+The gate stage's claim is another 1,760 bytes, which the bit stage reads, and the bit stage's is 952. The bit stage with the gate stage's claim and what `witness.c` takes is about 23 KB, which is all there is. Half a window is 4.1 KB less and one more witness for each pass with one, about 41 seconds over the two stages at the Flex's 0.73 seconds a witness (worked out). `gate_stage.c` also puts 2.4 KB on the stack once, when it works out its claim.
+
+Neither stage has run on a device or in the emulator.
 
 ## Ideas tried and dropped
 

@@ -16,6 +16,14 @@ void field_sub(uint64_t a[4], const uint64_t b[4]);
 // Sets `a` to a * b.
 void field_mul(uint64_t a[4], const uint64_t b[4]);
 
+// Sets `a` to a * b / 2^256, Montgomery's product, at half the cost of field_mul. `b` may be
+// any 256 bits. With `b` a value times 2^256, which a product with FIELD_SQUARE gives, this is
+// a * b for a value `a` as it is written.
+void field_product(uint64_t a[4], const uint64_t b[4]);
+
+// 2^512 in the field.
+extern const uint64_t FIELD_SQUARE[4];
+
 // Sets `a` to the value of 64 bytes, lowest first, in the field. Its time does not depend on
 // the bytes.
 void field_from_wide(uint64_t a[4], const uint8_t bytes[64]);

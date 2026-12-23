@@ -42,6 +42,15 @@ typedef void (*commit_put_t)(void* to, uint32_t at, gf_t word);
 // that pad again. A caller here starts over from new seeds, which gives pads as random.
 int commit_message_write(const commit_seeds_t* seeds, commit_put_t put, void* to);
 
+// Pallas pad `index` of the COMMIT_PALLAS_COUNT the message holds: a value of Pallas's base
+// field from its place in the stream, or for the third of a three the product of the two
+// before it. The sumcheck over that field masks its messages with these.
+void commit_pallas_pad(const commit_seeds_t* seeds, uint32_t index, uint64_t value[4]);
+
+// Reads `length` bytes of the bridge's pads from byte `offset` of them on: the bytes of the
+// message's words from COMMIT_DATA + COMMIT_TAIL, but for the Pallas pads' places.
+void commit_tail(const commit_seeds_t* seeds, uint32_t offset, void* out, uint32_t length);
+
 // Where the witness's bits go, and the word they are filling.
 typedef struct {
   commit_put_t put;

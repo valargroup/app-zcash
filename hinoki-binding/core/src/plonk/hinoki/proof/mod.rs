@@ -110,6 +110,12 @@ impl HinokiKey {
         self.digest
     }
 
+    /// Ledger: the bits of a bridge column's sum. See `DeviceKey::bit_layout`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::plonk::hinoki) fn column_bits(&self) -> usize {
+        self.bits.column_bits()
+    }
+
     /// A digest of everything verification takes from this key: the domain,
     /// the compiled relation, the witness grid, and the opening parameters.
     pub fn key_digest(&self) -> [u8; 32] {

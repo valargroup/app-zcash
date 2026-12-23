@@ -10,13 +10,18 @@
 //!   hinoki-probe rows
 //!   hinoki-probe commit [count]
 //!   hinoki-probe layout
+//!   hinoki-probe gates
+//!   hinoki-probe program
+//!   hinoki-probe stages [count]
 //!
 //! `witness` runs the app's witness.c, built both ways, against orchard's witness for that many
 //! spending keys, and the packed witness its hash_bits.c and cell_bits.c make from it against the
 //! prover's. It also
 //! runs hash_bits.c against the prover's own bits for that many hash inputs. `cells` lists the
 //! witness cells in the order the prover reads them, for app/order.py. `sites` writes the app's
-//! hash_sites.h, and `steps` its cell_steps.h.
+//! hash_sites.h, and `steps` its cell_steps.h. `gates` writes the app's gate_steps.h and `program`
+//! its gate_program.h. `stages` runs the prover core on this machine for that many made-up keys
+//! and checks the bytes the app's stages after the commitment write against its proofs.
 //!
 //! The statement is orchard's key switch authorization. The spending key is the key byte
 //! repeated, 0x17 unless given.
@@ -40,13 +45,14 @@ mod memory;
 mod multicore;
 #[path = "../../core/src/plonk/mod.rs"]
 mod plonk;
+mod gates;
 mod sdk;
 
-/// What the core's prover takes from the app. The probe reads a key and never proves.
+/// What the core's prover takes from the app, for a prover that runs on this machine.
 mod hinoki {
     use std::sync::{
         atomic::{AtomicU64, Ordering},
-        OnceLock,
+        Mutex, OnceLock,
     };
 
     /// The schedule's step stream, which a device reads from its host.
@@ -63,13 +69,6 @@ mod hinoki {
         bytes.copy_from_slice(&steps[offset..offset + bytes.len()]);
     }
 
-    macro_rules! device_only {
-        ($($name:ident($($arg:ty),*) $(-> $result:ty)?;)*) => {$(
-            pub(crate) fn $name($(_: $arg),*) $(-> $result)? {
-                unreachable!("only a device proves")
-            }
-        )*};
-    }
     /// How many seeds the prover has drawn.
     pub(crate) static DRAWN: AtomicU64 = AtomicU64::new(0);
 
@@ -85,14 +84,34 @@ mod hinoki {
         true
     }
 
-    device_only! {
-        stage(&str);
-        request_weights(&[u8]);
-        read_weights(bool, usize, &mut [u8]);
-        select16(*const u128, usize) -> u128;
-        fq2_mul([u64; 2], [u64; 2]) -> [u64; 2];
-        power(u128) -> u128;
+    /// A stage's name, which a device reports for its run's log.
+    pub(crate) fn stage(_: &str) {}
+
+    /// The weights the host works out for the prover's request: the slots', then the derived
+    /// wires', 16 bytes each, and how many bytes the slots' are.
+    static WEIGHTS: Mutex<(Vec<u8>, usize)> = Mutex::new((Vec::new(), 0));
+
+    /// Works out the weights for a request, as a device's host does with host/weights.c.
+    pub(crate) fn request_weights(request: &[u8]) {
+        let slots = u32::from_le_bytes(request[2..6].try_into().expect("four bytes")) as usize;
+        *WEIGHTS.lock().expect("no panic holds it") =
+            (crate::sdk::host_weights(STEPS.get().expect("the step stream"), request), 16 * slots);
     }
+
+    /// Fills `bytes` from the slots' weights or the derived wires' at `offset`.
+    pub(crate) fn read_weights(derived: bool, offset: usize, bytes: &mut [u8]) {
+        let weights = WEIGHTS.lock().expect("no panic holds it");
+        let start = offset + if derived { weights.1 } else { 0 };
+        bytes.copy_from_slice(&weights.0[start..start + bytes.len()]);
+    }
+
+    /// Entry `index` of a table of 16.
+    pub(crate) fn select16(table: *const u128, index: usize) -> u128 {
+        // SAFETY: the prover passes a table of 16 entries and an index below 16.
+        unsafe { *table.add(index) }
+    }
+
+    pub(crate) use crate::sdk::{fq2_mul, power};
 }
 
 /// A spending key, a Bonsai key digest, the commitment's trapdoor and the signed message.
@@ -173,6 +192,54 @@ fn check_commit(count: u32) -> bool {
     }
     println!("commit stage: {good} of {count} the same root and binding values as the prover's");
     good == count
+}
+
+/// Whether the app's stages after the commitment write the prover's proof for `count` made-up
+/// keys, each from the seeds the prover drew and the prover's own root and binding values.
+fn check_stages(count: u32) -> bool {
+    let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
+    let phone = KeySwitchAuthKey::new().expect("the statement's key");
+    let core = core_key();
+    let (mut verified, mut gate, mut bit) = (0, 0, 0);
+    for ([key, extra, message], instance, bits, tape) in made_up(&device).take(count as usize) {
+        let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
+        let first = hinoki::DRAWN.load(Ordering::Relaxed);
+        let proof = core.prove_with_tape(&instance, &bits, tape).expect("a proof").to_bytes();
+        let sk = SpendingKey::from_bytes(key).expect("a valid spending key");
+        let commitment = KeyCommitment::derive(
+            &FullViewingKey::from(&sk),
+            &KeyCommitmentExtra::from_bytes(extra),
+            &KeyCommitmentTrapdoor::from_spending_key(&sk),
+        );
+        let proved = KeySwitchAuthProof::from_bytes(proof.clone());
+        verified += u32::from(phone.verify(&commitment, &message, &proved));
+        let seeds = core::array::from_fn(|i| hinoki::seed(first + i as u64));
+        // The root, the mixer's seed, the binding values, a nonce, and each stage's bytes,
+        // the gate stage's after their length.
+        let part = |at: usize| proof[at..at + 32].try_into().expect("32 bytes");
+        let (root, mixer, values): ([u8; 32], [u8; 32], [u8; 32]) = (part(0), part(32), part(64));
+        assert_eq!(seeds[3], mixer, "the prover drew its seeds in another order");
+        let mut expected = &proof[96..];
+        let Some((nonce, bytes, mut handed)) =
+            sdk::app_gate_stage(key, extra, message, &seeds, &root, &values)
+        else {
+            continue;
+        };
+        let mut made = nonce.to_le_bytes().to_vec();
+        made.extend((bytes.len() as u32).to_le_bytes());
+        made.extend(bytes);
+        gate += u32::from(expected.starts_with(&made));
+        expected = &expected[made.len()..];
+        let Some((bytes, _claim)) = sdk::app_bit_stage(key, extra, message, &seeds, &mut handed)
+        else {
+            continue;
+        };
+        bit += u32::from(expected.starts_with(&bytes));
+    }
+    println!("prover core on this machine: {verified} of {count} proofs verify");
+    println!("gate stage: {gate} of {count} the same bytes as the prover's proof");
+    println!("bit stage: {bit} of {count} the same bytes as the prover's proof");
+    verified == count && gate == count && bit == count
 }
 
 /// The app's commit_layout.h, from the prover's key.
@@ -610,6 +677,21 @@ fn main() -> ExitCode {
             print!("{}", commit_layout());
             ExitCode::SUCCESS
         }
+        Some("stages") => {
+            let count = args.get(2).map_or(1, |count| count.parse().expect("a count"));
+            if check_stages(count) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+        }
+        Some("program") => {
+            print!("{}", gates::gate_program(&core_key()));
+            ExitCode::SUCCESS
+        }
+        Some("gates") => {
+            let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
+            let (instance, _, _) = device.tape(&sk, &extra, &trapdoor, &message).expect("the witness");
+            let columns: Vec<usize> = instance.iter().map(Vec::len).collect();
+            print!("{}", gates::gate_steps(&core_key(), &columns));
+            ExitCode::SUCCESS
+        }
         Some("cells") => {
             let (key, _) = KeySwitchAuthDeviceKey::new().expect("the statement's key").into_split();
             let key = DeviceKey::from_bytes(&key, domain(&key)).expect("the key reads back");
@@ -626,6 +708,9 @@ fn main() -> ExitCode {
             eprintln!("       hinoki-probe cells");
             eprintln!("       hinoki-probe sites");
             eprintln!("       hinoki-probe steps");
+            eprintln!("       hinoki-probe gates");
+            eprintln!("       hinoki-probe program");
+            eprintln!("       hinoki-probe stages [count]");
             ExitCode::from(2)
         }
     }

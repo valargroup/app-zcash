@@ -5,9 +5,9 @@
 #include "os_utils.h"
 
 enum {
-  CHUNK_START = 1,
-  CHUNK_END = 2,
-  ROOT = 8,
+  CHUNK_START = BLAKE3_CHUNK_START,
+  CHUNK_END = BLAKE3_CHUNK_END,
+  ROOT = BLAKE3_ROOT,
   KEYED_HASH = 16,
   DERIVE_KEY_CONTEXT = 32,
   DERIVE_KEY_MATERIAL = 64,
@@ -34,9 +34,7 @@ static inline void mix(uint32_t v[16], int a, int b, int c, int d, uint32_t x, u
   v[b] = rotate(v[b] ^ v[c], 7);
 }
 
-// BLAKE3's compression: 16 words from a chaining value, a block of `length` bytes padded with
-// zeros, a counter and the flags.
-static void compress(uint32_t out[16], const uint32_t chain[8], const uint8_t block[64],
+void blake3_compress(uint32_t out[16], const uint32_t chain[8], const uint8_t block[64],
                      uint32_t length, uint64_t counter, uint32_t flags) {
   uint32_t m[16], next[16], v[16];
   memcpy(m, block, sizeof(m));
@@ -91,7 +89,7 @@ void blake3_chunk_output(const blake3_chunk_t* mode, const uint8_t* input, uint3
   memcpy(chain, mode->key, sizeof(chain));
   // Every block but the last goes into the chaining value.
   for (; input_length > 64; input += 64, input_length -= 64) {
-    compress(words, chain, input, 64, 0, flags);
+    blake3_compress(words, chain, input, 64, 0, flags);
     memcpy(chain, words, sizeof(chain));
     flags = mode->flags;
   }
@@ -102,7 +100,7 @@ void blake3_chunk_output(const blake3_chunk_t* mode, const uint8_t* input, uint3
   while (length > 0) {
     uint32_t skip = (uint32_t)(at % 64);
     uint32_t take = 64 - skip < length ? 64 - skip : length;
-    compress(words, chain, block, input_length, at / 64, flags | CHUNK_END | ROOT);
+    blake3_compress(words, chain, block, input_length, at / 64, flags | CHUNK_END | ROOT);
     memcpy(out, (const uint8_t*)words + skip, take);
     out += take;
     at += take;

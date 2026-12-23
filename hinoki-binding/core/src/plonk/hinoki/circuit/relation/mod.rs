@@ -364,6 +364,18 @@ pub enum WitnessStepKind {
     Other,
 }
 
+/// Ledger: an equation of the gate relation. Its constant, its form and its products of two
+/// forms, each product with a weight, sum to zero, or to the instance cell at the column and
+/// row of `public`. Values are named as a [`WitnessStep`]'s are. The prover takes the products
+/// in the order of the equations.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct GateEquation {
+    pub constant: [u8; 32],
+    pub linear: WitnessForm,
+    pub products: Vec<([u8; 32], [WitnessForm; 2])>,
+    pub public: Option<(usize, usize)>,
+}
+
 #[cfg_attr(
     any(feature = "device-key", feature = "device-prover"),
     derive(serde::Serialize, serde::Deserialize)
@@ -824,6 +836,56 @@ impl Relation {
             });
         }
         steps
+    }
+
+    /// Ledger: the gate equations as plain data, in the prover's order, for `hinoki-probe` to
+    /// write the app's tables from. `None` for a relation with bit products, selections, a
+    /// product of more than two forms or products out of their equations' order, which the
+    /// app's code does not follow.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn gate_equations(&self) -> Option<Vec<GateEquation>> {
+        if !self.bit_products.is_empty()
+            || !self.selections.is_empty()
+            || !self.products.is_sorted_by_key(|product| product.equation)
+        {
+            return None;
+        }
+        let mut made = vec![usize::MAX; self.slots.len()];
+        for (index, step) in self.steps.iter().enumerate() {
+            match step {
+                Step::Read(var, _) | Step::Packed(var) | Step::Evaluate(var, _) => {
+                    made[*var as usize] = index;
+                }
+                Step::BitProduct { .. } | Step::Select(_) => return None,
+            }
+        }
+        let form = |range: &Range<usize>| -> WitnessForm {
+            self.terms(range)
+                .map(|(var, weight)| (made[var as usize], weight.to_repr()))
+                .collect()
+        };
+        let mut equations: Vec<_> = self
+            .equations
+            .iter()
+            .map(|equation| GateEquation {
+                constant: self.coefficient(equation.constant).to_repr(),
+                linear: form(&equation.linear),
+                products: Vec::new(),
+                public: None,
+            })
+            .collect();
+        for product in &self.products {
+            let forms: Vec<_> = product.factors.forms().map(form).collect();
+            let weight = self.coefficient(product.factors.coefficient).to_repr();
+            equations[product.equation]
+                .products
+                .push((weight, forms.try_into().ok()?));
+        }
+        for &(equation, cell) in &self.public {
+            let index = cell as usize - self.advice_len;
+            equations[equation].public = Some((index / self.rows, index % self.rows));
+        }
+        Some(equations)
     }
 
     pub(crate) fn witness_from_advice(

@@ -1,4 +1,4 @@
-//! Builds the app's witness.c, the two bit generators, field.c and the commit stage's files for
+//! Builds the app's witness.c, the two bit generators, field.c and the stages' files for
 //! this machine, on the SDK calls in src/sdk.rs.
 
 use std::{env, fs, path::PathBuf, process::Command};
@@ -7,6 +7,7 @@ fn main() {
     println!("cargo:rerun-if-changed=../app/src");
     println!("cargo:rerun-if-changed=../app/curve_table.py");
     println!("cargo:rerun-if-changed=sdk");
+    println!("cargo:rerun-if-changed=../host/weights.c");
     // witness.c a second time, with its curve points from the table.
     let out = PathBuf::from(env::var("OUT_DIR").expect("cargo sets it"));
     let table = Command::new("../app/curve_table.py").output().expect("python3");
@@ -32,8 +33,16 @@ fn main() {
             "../app/src/commit_stage.c",
             "../app/src/witness_bits.c",
             "../app/src/blake3_chunk.c",
+            "../app/src/transcript.c",
+            "../app/src/witness_window.c",
+            "../app/src/gate_key.c",
+            "../app/src/gate_stage.c",
+            "../app/src/bit_stage.c",
             "../app/src/rt/gf.c",
+            // The host's part of the ring switch, for the prover the checks compare against.
+            "../host/weights.c",
         ])
         .include("sdk")
+        .include("../app/src/rt")
         .compile("witness");
 }
