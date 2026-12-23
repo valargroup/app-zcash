@@ -6,6 +6,7 @@ use std::{env, fs, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=../app/src");
     println!("cargo:rerun-if-changed=../app/curve_table.py");
+    println!("cargo:rerun-if-changed=../rt");
     println!("cargo:rerun-if-changed=sdk");
     println!("cargo:rerun-if-changed=../host/weights.c");
     // witness.c a second time, with its curve points from the table.
@@ -13,6 +14,9 @@ fn main() {
     let table = Command::new("../app/curve_table.py").output().expect("python3");
     assert!(table.status.success(), "curve_table.py failed");
     fs::write(out.join("curve_table.h"), table.stdout).expect("the table is written");
+    // The binary field is ../rt's, with the table of powers the app's build writes for it.
+    let powers = Command::new("python3").arg("../rt/gf_tables.py").arg(out.join("gf_powers.h")).status().expect("python3");
+    assert!(powers.success(), "gf_tables.py failed");
     cc::Build::new()
         .file("../app/src/witness.c")
         .define("WITNESS_TABLE", None)
@@ -52,11 +56,13 @@ fn main() {
             "../app/src/open_weights.c",
             "../app/src/open_stage.c",
             "../app/src/prove.c",
-            "../app/src/rt/gf.c",
+            "../rt/gf.c",
             // The host's part of the ring switch, for the prover the checks compare against.
             "../host/weights.c",
         ])
         .include("sdk")
-        .include("../app/src/rt")
+        .include("..")
+        .include("../rt")
+        .include(&out)
         .compile("witness");
 }
