@@ -4,7 +4,7 @@
 //   sim-wallet <request> <keys from hinoki-probe keys> [response output]
 //
 // Approves what it is asked, or rejects it with SIM_REJECT set. Prints the review, the answer and
-// a hash of the pages touched, in order, for sim/wallet.sh.
+// a hash of the pages touched, in order, there and at the question whether to pair.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -131,7 +131,8 @@ void w2c_env_host_keys(struct w2c_env* env, u32 ptr) {
 
 u32 w2c_env_host_approve_pairing(struct w2c_env* env) {
   (void)env;
-  printf("asked to pair, after %llu round trips\n", (unsigned long long)trips);
+  printf("asked to pair, after %llu round trips, pages %016llx\n", (unsigned long long)trips,
+         (unsigned long long)touch_hash);
   return !getenv("SIM_REJECT");
 }
 

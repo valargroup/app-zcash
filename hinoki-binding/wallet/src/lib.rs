@@ -77,45 +77,46 @@ impl Derived {
     }
 }
 
-/// Answers `request` with the device's `keys`, or says why not. `approve` asks the user, about
-/// pairing before anything is derived, and about a key switch after its checks.
+/// Answers `request` with the device's `keys`, or says why not. `approve` asks the user: whether
+/// to share the viewing key before any key is derived, and about a key switch after its checks.
+///
+/// Checking a key switch looks up curve tables by digits of the viewing key, which shows in the
+/// pages the module touches. So it needs the same consent as pairing.
 pub fn answer(
     request: &[u8],
     keys: impl FnOnce() -> Derived,
-    approve: impl FnOnce(&Question) -> bool,
+    approve: impl Fn(&Question) -> bool,
 ) -> Result<Answer, String> {
     let rejected = || "rejected on the device".to_string();
-    match Request::decode(request)? {
-        Request::Export => {
-            if !approve(&Question::Pair) {
-                return Err(rejected());
-            }
-            let mut keys = keys();
-            let public_key = keys.public_key();
-            let Derived { fvk, trapdoor, .. } = keys;
-            Ok(Answer::Respond(Response::Export { fvk, trapdoor, public_key }.encode()))
-        }
-        Request::KeySwitch { .. } => {
-            let mut keys = keys();
-            let public_key = keys.public_key();
-            let mut pairing = [0; PAIRING_BYTES];
-            pairing[..PUBLIC_KEY_BYTES].copy_from_slice(&public_key);
-            pairing[PUBLIC_KEY_BYTES..].copy_from_slice(&keys.trapdoor);
-            let keys = Keys::new(&keys.fvk, &pairing).ok_or("the device's keys are invalid")?;
-            let Checked::KeySwitch(review) = check(&keys, request)? else {
-                return Err("not a key switch".to_string());
-            };
-            let shown = lines(&review, &public_key);
-            if shown.len() > REVIEW_BYTES {
-                return Err("the transaction has too much to show".to_string());
-            }
-            if !approve(&Question::Switch(shown)) {
-                return Err(rejected());
-            }
-            Ok(Answer::Prove { public_key, sighash: review.sighash })
-        }
-        Request::Payment { .. } => Err("this app only makes key switches".to_string()),
+    let switch = match Request::decode(request)? {
+        Request::Export => false,
+        Request::KeySwitch { .. } => true,
+        Request::Payment { .. } => return Err("this app only makes key switches".to_string()),
+    };
+    if !approve(&Question::Pair) {
+        return Err(rejected());
     }
+    let mut keys = keys();
+    let public_key = keys.public_key();
+    let Derived { fvk, trapdoor, .. } = keys;
+    if !switch {
+        return Ok(Answer::Respond(Response::Export { fvk, trapdoor, public_key }.encode()));
+    }
+    let mut pairing = [0; PAIRING_BYTES];
+    pairing[..PUBLIC_KEY_BYTES].copy_from_slice(&public_key);
+    pairing[PUBLIC_KEY_BYTES..].copy_from_slice(&trapdoor);
+    let keys = Keys::new(&fvk, &pairing).ok_or("the device's keys are invalid")?;
+    let Checked::KeySwitch(review) = check(&keys, request)? else {
+        return Err("not a key switch".to_string());
+    };
+    let shown = lines(&review, &public_key);
+    if shown.len() > REVIEW_BYTES {
+        return Err("the transaction has too much to show".to_string());
+    }
+    if !approve(&Question::Switch(shown)) {
+        return Err(rejected());
+    }
+    Ok(Answer::Prove { public_key, sighash: review.sighash })
 }
 
 /// The lines the user approves for a key switch to `public_key`.

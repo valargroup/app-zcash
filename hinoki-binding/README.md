@@ -8,7 +8,7 @@ A real Flex made the proof, witness and all, in 87 minutes 38 seconds on 22 Dece
 
 ## How it works
 
-The wallet sends the bytes it would show a Keystone as QR codes: a request to pair, or a key switch. The host passes them to the app and carries the response back. The Keystone firmware's own crate reads and checks a request (`wallet/`), compiled and paged like the prover. For a key switch it rebuilds the JoinSplits from their notes, checks that the transaction registers this device's key commitment, and computes the SigHash itself. The user then sees the new Bonsai key, what is spent, each output and the fee. Only after approval does the prover start, over that SigHash.
+The wallet sends the bytes it would show a Keystone as QR codes: a request to pair, or a key switch. The host passes them to the app and carries the response back. The Keystone firmware's own crate reads and checks a request (`wallet/`), compiled and paged like the prover. Either way the app first asks whether to pair, and derives no key before the user agrees (see the page requests of the wallet module, below). For a key switch it then rebuilds the JoinSplits from their notes, checks that the transaction registers this device's key commitment, and computes the SigHash itself. The user then sees the new Bonsai key, what is spent, each output and the fee. Only after approval does the prover start, over that SigHash.
 
 The spending key is ZIP 32 account 0 of the device's seed, as on a Keystone. The app derives it, the viewing key and the Bonsai key's secret in C (`device_keys` in `app/src/witness.c`). The Bonsai public key is worked out in the wallet module, whose memory leaves the device only sealed. The wallet module never has the spending key. The prover does: its witness holds the key's bits in paged memory, which leaves the device only sealed.
 
@@ -132,12 +132,12 @@ Measured with the Flex build of the commands above, over HID.
 
 | | Requests | Emulator time |
 |---|---|---|
-| Pairing | 252 | 4 s |
-| A key switch refused for another commitment, or for none | about 1,770 | 4 s |
-| A key switch checked and shown | about 3,870 | 12 s |
-| The proof, in two runs | 328,323 and 328,064 | 261 s and 315 s |
+| Pairing | 269 | 4 s |
+| A key switch refused for another commitment, or for none | about 1,800 | 4 s |
+| A key switch checked and shown | about 3,900 | 15 s |
+| The proof, in three runs | 328,323, 328,064 and 327,142 | 261 s, 315 s and 388 s |
 
-The time on a device is not measured. The wallet module makes 96 million paged loads to work out the Bonsai public key, and 118 million for a whole key switch check. At the Flex's 0.42 µs a load (measured) that is 40 and 50 seconds before any arithmetic (worked out), so pairing will take around a minute and a key switch another before the user sees it.
+The time on a device is not measured. The wallet module makes 96 million paged loads to work out the Bonsai public key, and 118 million for a whole key switch check. At the Flex's 0.42 µs a load (measured) that is 40 and 50 seconds before any arithmetic (worked out), so pairing will take around a minute, and a key switch another between the question whether to pair and its review.
 
 ### Flash by piece
 
@@ -152,7 +152,7 @@ The time on a device is not measured. The wallet module makes 96 million paged l
 | Ledger's SDK, with its review screens | 40,994 |
 | **All of it** | **675,427 of 409,600** |
 
-These are the sizes of the compiled files, and the SDK's is what is left. A shipping version has to lose 265,827 bytes, and the wallet module is 248,284. 64 KB of its constants are the Sinsemilla table. The review screens took about 20 KB more of the SDK. The limit is not only the installer's: the operating system's screen code finds pictures and texts only in an app's first 400 KB, so `FLASH` builds link the generated code last.
+These are the sizes of the compiled files, and the SDK's is what is left. A shipping version has to lose 265,827 bytes, and the wallet module is 248,284. 64 KB of its constants are the Sinsemilla table. The prover alone leaves no room for these checks, so a separate app that only holds the prover and the checks does not fit either. The review screens took about 20 KB more of the SDK. The limit is not only the installer's: the operating system's screen code finds pictures and texts only in an app's first 400 KB, so `FLASH` builds link the generated code last.
 
 ### The proof alone
 
@@ -433,7 +433,9 @@ The check starts where the prover has its witness. The app's own code makes it b
 
 This is a test, not a proof. It covers the inputs it was run with. Two things it holds fixed are public in a real run: the challenges, and the seed of the BEEP mixer, which the proof publishes.
 
-The wallet module is different. For pairing, its page requests are the same for three wallets, up to and after approval. For a key switch they are not: the same request under three wallets' keys gave three different traces. Nothing is approved at that point, so a host that was never paired can see them. They part after the Bonsai key is made, where the firmware's crate unpacks the viewing key: a request whose transaction doesn't even parse shows it too. So what could leak is about the viewing key. The spending key and the Bonsai secret are not used there. How much it gives away is not worked out. A question before the check, or a check of the commitment before the viewing key is unpacked, would close it to a host that was never paired.
+The wallet module is different: its page requests do follow the viewing key. To check a key switch, the firmware's crate turns the key into curve points and hashes it with Sinsemilla. Both look up tables by digits of the key, in the square root of `pasta_curves` and in Sinsemilla's 64 KB table. The tables are in the device's flash and are never asked for, but reading one takes a place in the cache, so the pages that make room for it show. 400 wallets given one request sent 400 different sequences (in the simulator). Changing only `ak`, only `nk` or only `rivk` changes the sequence. Changing only `r` or only the Bonsai secret does not, and the module never has the spending key. How much of the viewing key could be worked out from a sequence is not known, so take it as all of it.
+
+The app therefore asks "Pair with this wallet?" before a key switch too, and derives nothing until the user agrees. A wallet that is agreed to may see the viewing key anyway: pairing sends it. Up to that question the pages touched are the same for 12 wallets, and so is everything after a rejection. An earlier build checked the key switch first, so any computer the device was plugged into could tell one wallet from another without a word on the screen.
 
 ## The witness
 
