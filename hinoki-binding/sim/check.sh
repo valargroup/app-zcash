@@ -31,6 +31,7 @@ probe/target/release/hinoki-probe cells | app/order.py | cmp - app/src/order.h &
 probe/target/release/hinoki-probe sites | cmp - app/src/hash_sites.h && echo "hash_sites.h: up to date"
 probe/target/release/hinoki-probe steps | cmp - app/src/cell_steps.h && echo "cell_steps.h: up to date"
 app/bitz_table.py | cmp - app/src/bitz_powers.h && echo "bitz_powers.h: up to date"
+probe/target/release/hinoki-probe schedule | cmp - app/src/schedule.h && echo "schedule.h: up to date"
 probe/target/release/hinoki-probe pin | cmp - app/src/steps_pin.h && echo "steps_pin.h: up to date"
 probe/target/release/hinoki-probe bindings | cmp - app/src/bindings.h && echo "bindings.h: up to date"
 probe/target/release/hinoki-probe opening | cmp - app/src/opening_layout.h && echo "opening_layout.h: up to date"

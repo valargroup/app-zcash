@@ -305,6 +305,29 @@ def shape(data):
     return "read" if data[0] == READ else "other"
 
 
+def hand_off(link, request, response):
+    """Have the Zcash app answer the wallet's request in the file `request`. Returns once the user
+    approved a key switch there and the proof app is up. Ends the script when the app refuses, and
+    when the request was a pairing, whose answer goes to the file `response`."""
+    try:
+        data, status = link.ask(open(request, "rb").read())
+    except OSError as error:
+        sys.exit(f"lost the device while the Zcash app had the request: {error}")
+    if status in REFUSALS:
+        print(f"the Zcash app refused: {REFUSALS[status]}")
+        sys.exit(3)
+    if status != OK:
+        sys.exit(f"the Zcash app stopped with status {status:04x}")
+    if data:
+        open(response, "wb").write(data)
+        print(f"paired, response {len(data)} bytes")
+        sys.exit(0)
+    print("the user approved the key switch in the Zcash app, and has to tap Start in the proof app", flush=True)
+    # The proof app sets USB up again, and a command sent before that is lost.
+    if not link.reconnect():
+        sys.exit("the device did not come back")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("data")
@@ -329,23 +352,7 @@ def main():
     except OSError as error:
         sys.exit(str(error))
     if not args.resume:
-        try:
-            data, status = link.ask(open(args.request, "rb").read())
-        except OSError as error:
-            sys.exit(f"lost the device while the Zcash app had the request: {error}")
-        if status in REFUSALS:
-            print(f"the Zcash app refused: {REFUSALS[status]}")
-            sys.exit(3)
-        if status != OK:
-            sys.exit(f"the Zcash app stopped with status {status:04x}")
-        if data:
-            open(args.response, "wb").write(data)
-            print(f"paired, response {len(data)} bytes")
-            sys.exit(0)
-        print("the user approved the key switch in the Zcash app, and has to tap Start in the proof app", flush=True)
-        # The proof app sets USB up again, and a command sent before that is lost.
-        if not link.reconnect():
-            sys.exit("the device did not come back")
+        hand_off(link, args.request, args.response)
     earlier = iter(logged(args.log) if args.resume else ())
     log = open(args.log, "ab" if args.resume else "wb") if args.log else None
 

@@ -15,11 +15,10 @@ APPVERSION   = "$(APPVERSION_M).$(APPVERSION_N).$(APPVERSION_P)"
 
 APP_SOURCE_PATH += src
 
-# STAGES=1 builds another app from these sources: prove.c's prover, which keeps every secret
-# on the device and has no paged memory (src/prove_session.c). It has a name of its own so that
-# a device can hold both.
+# STAGES=1 builds the app around another prover: prove.c's, which keeps every secret on the
+# device and has no paged memory (src/prove_session.c). The Zcash app calls either build by the
+# one name, so a device holds one of them.
 ifeq ($(STAGES),1)
-APPNAME = "Hinoki stages"
 DEFINES += STAGES WITNESS_TABLE
 endif
 

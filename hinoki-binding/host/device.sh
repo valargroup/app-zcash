@@ -15,7 +15,9 @@
 # HID (needs libusb1 in venv/), RESUME=1 to carry on with a key switch whose server was stopped
 # while the proof app stayed open (it saves the response, but the demo wallet is gone by then),
 # STOP_AFTER to a number of seconds to time that much and stop, and PROBE=1 to time the device's
-# own costs first (host/probe.py, for a proof app built with PROBE set).
+# own costs first (host/probe.py, for a proof app built with PROBE set). STAGES=1 is for a proof app
+# built with STAGES=1, which host/stages.py serves and which RESUME, STOP_AFTER and PROBE do not
+# apply to.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 proof=$1 zcash=$2 run=$3
@@ -51,8 +53,12 @@ wait_for() {
     fi
     echo "[$(date +%H:%M:%S)] running the prover"
     out=build/run-$run
-    serve="$py -u host/serve.py data $([ "${WEBUSB:-0}" = 1 ] && echo --webusb || echo --hid) \
-        --log build/requests-$run.log ${STOP_AFTER:+--stop-after $STOP_AFTER}"
+    link=$([ "${WEBUSB:-0}" = 1 ] && echo --webusb || echo --hid)
+    serve="$py -u host/serve.py data $link --log build/requests-$run.log \
+        ${STOP_AFTER:+--stop-after $STOP_AFTER}"
+    if [ "${STAGES:-0}" = 1 ]; then
+        serve="$py -u host/stages.py data $link"
+    fi
     if [ "${RESUME:-0}" = 1 ]; then
         caffeinate -i $serve --resume --request "$out/key-switch-request.bin" \
             --response "$out/key-switch-response.bin"

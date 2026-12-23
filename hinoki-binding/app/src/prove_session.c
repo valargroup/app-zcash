@@ -14,6 +14,7 @@
 #include "prove.h"
 #include "screen.h"
 #include "session.h"
+#include "spending_key.h"
 #include "usbd_ledger.h"
 #include "ux.h"
 
@@ -58,8 +59,9 @@ extern uint8_t _estack;
 
 #define STACK_PAINT 0xa5
 
-// Marks the unused stack, so that stack_used can tell how deep the run went.
-static void stack_paint(void) {
+// Marks the unused stack, so that stack_used can tell how deep the run went, and wipes what an
+// earlier call left there.
+void stack_paint(void) {
   volatile uint8_t here;
   for (uint8_t* at = &_stack; at < (uint8_t*)&here - 64; at++) {
     *at = STACK_PAINT;
@@ -197,7 +199,7 @@ static int on_proof(void* to, int second, const uint8_t* bytes, uint32_t length)
   UNUSED(to);
   while (length > 0) {
     uint32_t part = MIN(length, (uint32_t)REQUEST_BYTES);
-    request[0] = second ? REQUEST_SECOND : REQUEST_PROOF;
+    request[0] = second ? REQUEST_SECOND : REQUEST_RESPONSE;
     if (put(1, bytes, part)) {
       return 1;
     }
@@ -257,23 +259,22 @@ void session_wipe(void) {
   explicit_bzero(&input, sizeof(input));
 }
 
-// The key is made up, as session.c's: PROTOTYPE_KEY is `hinoki-probe`'s default, so that it
-// can check the proof.
-#define PROTOTYPE_KEY 0x17
-void session_run(void) {
+bool session_run(const key_switch_t* key_switch) {
   // A constant that holds addresses is linked at one address and runs at another.
   const prove_link_t link = {
       .host = {.ask = PIC(host_ask), .read = PIC(host_read), .write = PIC(host_write)},
       .proof = PIC(on_proof),
       .pass = PIC(on_pass),
   };
-  memset(input.key, PROTOTYPE_KEY, sizeof(input.key));
-  memset(input.extra, 0x2a, sizeof(input.extra));
-  memset(input.signed_message, 0x5c, sizeof(input.signed_message));
+  stack_paint();
+  if (spending_key(input.key)) {
+    THROW(FAILED_KEY);
+  }
+  memcpy(input.extra, key_switch->public_key, sizeof(input.extra));
+  memcpy(input.signed_message, key_switch->sighash, sizeof(input.signed_message));
   cx_trng_get_random_data((uint8_t*)&seeds, sizeof(seeds));
   asks = percent_shown = 0;
   stage_now = PROVE_STAGES;
-  stack_paint();
   show_progress(0);
   int stopped = prove_run(&memory, &input, &seeds, &link);
   session_wipe();
@@ -282,6 +283,7 @@ void session_run(void) {
   request[0] = REQUEST_DONE;
   memcpy(request + 1, report, sizeof(report));
   io_send_response_pointer(request, 1 + sizeof(report), 0x9000);
+  return stopped == 0;
 }
 
 void session_failed(uint16_t status) {

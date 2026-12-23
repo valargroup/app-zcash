@@ -20,6 +20,13 @@
 // What a call that the user stops ends with.
 #define STOPPED 0x6985
 
+// How long a run takes on a Flex or a Stax, for the question before one.
+#ifdef STAGES
+#define RUN_TAKES "an hour"
+#else
+#define RUN_TAKES "90 minutes"
+#endif
+
 // Whether another app called this one.
 static bool called;
 
@@ -86,7 +93,7 @@ void show_progress(uint32_t percent) {
 // Asks whether to start the proof.
 static void show_question(void) {
   nbgl_layout_t* layout = new_screen();
-  nbgl_layoutAddText(layout, "Prove your key switch?", "Takes about 90 minutes. Stay plugged in.");
+  nbgl_layoutAddText(layout, "Prove your key switch?", "Takes about " RUN_TAKES ". Stay plugged in.");
   nbgl_layoutChoiceButtons_t buttons = {.topText = "Start",
                                         .bottomText = "Reject",
                                         .token = TOKEN_CHOICE,

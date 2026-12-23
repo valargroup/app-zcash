@@ -80,6 +80,12 @@ Flex and Stax have 36 KB of RAM, so their build takes a smaller cache: 81 data p
 app/build.sh flex PG_SLOTS=81 PG_SLOTS_POW2=128 PG_COUNTER_SLOTS=10
 ```
 
+`STAGES=1` builds the proof app around the prover that keeps every secret on the device (see The stages as an app). `host/speculos.sh` and `host/device.sh` take `STAGES=1` for it too.
+
+```bash
+app/build.sh flex STAGES=1
+```
+
 The Zcash app builds from the root of the repository, in the same Docker image:
 
 ```bash
@@ -200,6 +206,7 @@ Measured on 22 and 23 December, over HID with Ledger's SDK as it is, and with th
 |---|---|---|---|
 | The Zcash app, 16,784 of it for the key switch | 295,638 | 113,962 | 13,180 of 21,332 bytes, up to the review, before it checked for the proof app |
 | The proof app | 407,643 | 1,957 | 6,864 of 7,124 bytes, with the Zcash app's share |
+| The proof app built with `STAGES=1` | 377,443 | 32,157 | 6,624 of 7,400 bytes, with the Zcash app's share |
 
 A first version was one app that also checked the key switch, with the Keystone firmware's own crate compiled and paged like the prover. That took 675,427 bytes: the prover is 358,050 as generated C, the crate was 248,284, and the review screens took about 20 KB of Ledger's SDK. The Zcash app already has most of what the checks need, so there they cost 16 KB. The prover alone leaves no room in the proof app for more than it has.
 
@@ -974,13 +981,13 @@ The stages' states take turns in one block of memory, 24,520 bytes on the Flex's
 | Ring switch | 368 | ring switch | trace packing |
 | Trace packing | 1,624 | trace packing | opening |
 
-`app/build.sh flex STAGES=1` builds another app from the same sources, "Hinoki stages", with `app/src/prove_session.c` where the paged prover's session is. It has no paged memory and none of the generated prover. The default build is the same 404,067 bytes as before.
+`app/build.sh flex STAGES=1` builds the proof app around this prover, with `app/src/prove_session.c` where the paged prover's session is. It has no paged memory and none of the generated prover. The Zcash app calls either build the same way and by the same name, so a device holds one of them. The default build is 407,643 bytes.
 
-- **The device** draws the run's seeds from its random generator, runs `prove_run`, and clears the block when the run ends or stops. The key is made up, as the paged app's.
-- **The host** (`host/stages.py`) serves the schedule and works out the hash circuit's weights with the helper the paged prover uses. It keeps the records the device hands it and puts the proof together. It holds nothing sealed, because nothing secret reaches it.
+- **The device** derives the spending key as the paged build does (`app/src/spending_key.c`) and takes the Bonsai public key and the SigHash from the call. It draws the run's seeds from its random generator, runs `prove_run`, and clears the block when the run ends or stops.
+- **The host** (`host/stages.py`) passes the wallet's request to the Zcash app as `host/serve.py` does. For the proof it serves the schedule and works out the hash circuit's weights with the helper the paged prover uses. It keeps the records the device hands it, puts the proof together and writes the wallet's response around it. It holds nothing sealed, because nothing secret reaches it.
 - **Each pass tells the host** it has started, so the device listens to its screen and to USB every few seconds at most.
 
-In the emulator (`STAGES=1 host/speculos.sh flex build/stages/app.elf stages`) the app writes a proof of 59,990 bytes and the verifier accepts it. A proof's size moves by a few hundred bytes with the rows it opens.
+In the emulator (`STAGES=1 host/speculos.sh flex`) a Flex with the Zcash app and this build pairs with the demo wallet, refuses the three altered key switches and makes the real one, with the key of the emulator's seed. The proof was 59,766 bytes and the demo's chain accepted the transaction (measured, one run on 23 December). A proof's size moves by a few hundred bytes with the rows it opens.
 
 | Stage | Passes | Requests |
 | --- | ---: | ---: |
@@ -989,16 +996,20 @@ In the emulator (`STAGES=1 host/speculos.sh flex build/stages/app.elf stages`) t
 | Bit sumcheck | 61 | 83 |
 | BitZ | 514 | 1,128 |
 | Hash circuit | 18 | 36 |
-| Its weights | 1 | 25,119 |
-| Ring switch | 28 | 43,653 |
+| Its weights | 1 | 25,121 |
+| Ring switch | 28 | 43,661 |
 | Trace packing | 1 | 64 |
-| Opening of the commitment | 432 | 2,876 |
+| Opening of the commitment | 434 | 2,861 |
 
-That is 73,249 requests, with 17.1 MB to the device and 0.8 MB from it. The paged prover's Flex build made 325,529 requests in the emulator, with 77 MB to the device and 45 MB from it.
+That is 73,244 requests, with 17.1 MB to the device and 0.8 MB from it. The paged prover's Flex build made about 326,000 requests there, with 77 MB to the device and 45 MB from it.
 
-The app is 376,418 bytes of flash, of which 198 KB are the gate stage's tables and the witness's curve table. Its data take 29,464 of the Flex's 36,864 bytes of RAM, which leaves a stack of 7,400. The run used 5,920 of it (measured in the emulator).
+Two more runs there went as they should, one each. With `REJECT=proof` the user says no at the proof app's question, and the host reports that and gets no proof. With `TAMPER=steps` the host serves a schedule with one byte spoiled, and the app stops in the weights stage, where it reads the schedule and checks its hash.
 
-On a Flex over HID, on 23 December, the app wrote a proof of 59,286 bytes in 58 minutes 23 seconds, and the verifier accepts it (measured). The paged prover took 105 minutes 51 seconds on the same Flex over the same link.
+The app is 377,443 bytes of flash, of which 198 KB are the gate stage's tables and the witness's curve table. Its data take 29,464 of the Flex's 36,864 bytes of RAM, which leaves a stack of 7,400. The run used 6,624 of it, with the Zcash app's share (measured in the emulator).
+
+No device has run this build with the Zcash app. The Flex run below is of the build before it: an app of its own with a made-up key, on the statement before the one that commits to the Bonsai public key, which has 32 fewer bits of witness.
+
+On a Flex over HID, on 23 December, that app wrote a proof of 59,286 bytes in 58 minutes 23 seconds, and the verifier accepted it (measured). The paged prover took 105 minutes 51 seconds on the same Flex over the same link.
 
 | Stage | Passes | Requests | Time |
 | --- | ---: | ---: | ---: |
@@ -1017,7 +1028,7 @@ On a Flex over HID, on 23 December, the app wrote a proof of 59,286 bytes in 58 
 - **The weights and the ring switch are mostly the link.** Their 68,772 requests took 18 minutes 23 seconds, 16.0 ms each. At the paged prover's packet times the whole run's link time is about 15 minutes (estimated, this run did not time its packets).
 - **The emulator's times were no guide.** The Flex took 8 to 13 times as long as the emulator for the stages that mostly hash and make the witness, 32 times for BitZ and 104 times for the hash circuit, whose time is products in the large field.
 
-The app's code takes 735 blocks of 512 bytes on the device, 376,320 bytes (from its install script).
+That app's code took 735 blocks of 512 bytes on the device, 376,320 bytes (from its install script).
 
 The BitZ leaves' arithmetic has since lost its branches (see What the staged prover shows its host). The build with that change is the same 376,418 bytes. In the emulator it wrote a proof of 59,318 bytes in 73,222 requests, which the verifier accepts, on the same 5,920 bytes of stack (measured, one run on 23 December). No Flex has run it.
 
@@ -1074,6 +1085,7 @@ A second review with the same two models went on 20 December, while the timed ru
 ## Limits
 
 - **The handover between the two apps is not reliable.** A Flex has finished a proof with them, but it asks for the PIN again as one app hands over to the other, and the USB link can go quiet after that until the host resets it (see The two apps on a Flex). That was before the proof app checked its caller and the call took its present form. A missing proof app has been tried only in the emulator (see Calls that are refused). No other device has run the two, nor has the emulator run any but the Flex's.
+- **The build with `STAGES=1` has not run with the Zcash app on a device.** The emulator has run the two together, and a Flex has run the build before it alone (see The stages as an app).
 - **Nothing shows the caller that the proof app is this one.** It calls whatever app has the name "Hinoki binding", which gets the Zcash app's RAM and maybe its path permission. The SDK has no way to name an app's hash or its signer, so this rests on Ledger's review of what it signs, and on the user for an app that Ledger didn't sign.
 - **The proof app doesn't work out the Bonsai public key.** It checks the call's tag, and has 1,957 bytes of flash left.
 - **The proof app has 260 bytes of stack to spare** on the Flex, with the Zcash app's share on it (measured in the emulator). The call's present form takes 96 of what was spare.

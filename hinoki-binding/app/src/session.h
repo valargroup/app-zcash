@@ -43,9 +43,11 @@
 //                   addresses.
 //   REQUEST_STAGE   the name of the stage that starts, or no name for one more pass of the
 //                   stage the run is in. The host answers with nothing.
-//   REQUEST_PROOF   the proof's next bytes, up to the opening's second stream.
+//   REQUEST_RESPONSE  the proof's next bytes, up to the opening's second stream.
 //   REQUEST_SECOND  the next bytes of that stream, which the proof holds after their length
-//                   (u32). The host writes the length when the run is done.
+//                   (u32). The host writes that length when the run is done, and the response's
+//                   header and the proof's length before the proof: the app learns neither
+//                   length until the end.
 //   REQUEST_DONE    the result (i32), which is 1 or minus one more than the stage that
 //                   stopped (prove.h), then the stack used and the requests made.
 

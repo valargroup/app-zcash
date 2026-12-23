@@ -9,7 +9,8 @@
 # which a touch model needs to have. With WEBUSB=1 the run goes over the SDK's WebUSB interface and
 # not HID. TAMPER=<key or steps> spoils a byte of that public file, which the app must notice, and
 # REJECT=<pair, review or proof> says no to the pairing, to the key switch in the Zcash app's review,
-# or in the proof app.
+# or in the proof app. STAGES=1 is for a proof app built with STAGES=1, which host/stages.py serves
+# and which reads no key file.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 model=${1:-flex}
@@ -32,6 +33,11 @@ python3 rt/gf_tables.py build/gf_powers.h
 out=build/run-$run
 mkdir -p "$out/data"
 cp data/binding_key.bin data/binding_steps.bin "$out/data/"
+server=host/serve.py
+if [ "${STAGES:-0}" = 1 ]; then
+    server=host/stages.py
+    cp data/binding_addresses.bin "$out/data/"
+fi
 if [ -n "${TAMPER:-}" ]; then
     python3 -c "
 import sys
@@ -51,5 +57,5 @@ docker run -d --rm --name "$name" -v "$(dirname "$PWD")":/work -w "/work/$(basen
         -l 'Hinoki binding:$elf' $out/zcash.elf > $out/speculos.out 2>&1" > /dev/null
 sleep 5
 docker exec -d "$name" sh -c "python3 host/approve.py $out ${REJECT:+--reject=$REJECT} > $out/screens.log 2>&1"
-"$phone" --seed "$seed" "$out" docker exec "$name" python3 -u host/serve.py "$out/data" \
+"$phone" --seed "$seed" "$out" docker exec "$name" python3 -u $server "$out/data" \
     --weights build/weights-linux 2>&1 | tee "$out/run.log"

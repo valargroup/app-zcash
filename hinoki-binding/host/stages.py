@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Drive the Ledger app built with STAGES=1 and hold its public data.
+"""Have the Zcash app answer a wallet's request, and drive the proof app built with STAGES=1
+when the request is a key switch, as serve.py does for the paged build.
 
-    stages.py <data directory> [--port 9999 | --hid | --webusb] [--proof out.bin]
-              [--weights build/weights]
+    stages.py <data directory> [--port 9999 | --hid | --webusb] --request <file>
+              --response <file> [--proof out.bin] [--weights build/weights]
 
-That app keeps every secret itself, so nothing this script holds is sealed. It serves the hash
-circuit's schedule and the weights that follow from it, which the helper built from
+That proof app keeps every secret itself, so nothing this script holds is sealed. It serves the
+hash circuit's schedule and the weights that follow from it, which the helper built from
 host/weights.c works out, and it keeps public records the app hands over to read back. The app
 checks all of it: a wrong byte from here stops the run. The requests are in app/src/session.h.
 
-On USB the app must be the one open, by name, before this script sends it anything else.
+The Zcash app must be the one open, by name, before this script sends anything else.
 """
 import argparse
 import struct
@@ -17,11 +18,14 @@ import subprocess
 import sys
 import time
 
-from serve import LOCKED, OK, REPEATED, Hid, Tcp, WebUsb
+from serve import LOCKED, OK, REFUSALS, REPEATED, USER_ANSWERS_IN, Hid, Tcp, WebUsb, hand_off
 
-NAME = b"Hinoki stages"
+NAME = b"Zcash"
 CLA, START, CONTINUE, REPEAT = 0xD8, 0x10, 0x11, 0x12
-READ, STAGE, PROOF, DONE, WEIGHTS, KEEP, SECOND = 3, 4, 5, 6, 7, 8, 9
+READ, STAGE, RESPONSE, DONE, WEIGHTS, KEEP, SECOND = 3, 4, 5, 6, 7, 8, 9
+# What a response that carries a proof starts with, in the key switch demo's HWKS encoding. The
+# proof's length follows.
+PROVED = b"HWKS\x05\x04"
 # app/src/host_data.h's streams that this script fills. The rest are the app's records.
 STEPS, DERIVED, SLOTS = 0, 1, 2
 
@@ -45,7 +49,9 @@ def main():
     parser.add_argument("--port", type=int, default=9999)
     parser.add_argument("--hid", action="store_true")
     parser.add_argument("--webusb", action="store_true")
-    parser.add_argument("--proof")
+    parser.add_argument("--request", required=True, help="the wallet's request")
+    parser.add_argument("--response", required=True, help="a file for the device's response")
+    parser.add_argument("--proof", help="a file for the proof alone")
     parser.add_argument("--weights", default="build/weights")
     args = parser.parse_args()
 
@@ -60,8 +66,12 @@ def main():
 
     # The dashboard and every app answer this with the name of what is open.
     data, status = link.command(bytes([0xB0, 0x01, 0, 0, 0]))
+    while status == LOCKED:
+        time.sleep(1)
+        data, status = link.command(bytes([0xB0, 0x01, 0, 0, 0]))
     if status != OK or data[2 : 2 + data[1]] != NAME:
         sys.exit(f"{NAME.decode()} is not the app that is open: nothing more was sent")
+    hand_off(link, args.request, args.response)
 
     away = helper = 0.0
 
@@ -69,13 +79,16 @@ def main():
         """Send `command`, which answers the app's request `last` or starts a run when there
         is none, and return the app's next request. Sends it again while the device is locked.
         After the link dropped, has the app repeat the request it waits on, to learn whether
-        the command arrived."""
+        the command arrived. A run starts when the user says so, which can take a while."""
         nonlocal away
+        patience = {} if last is not None else {"patience": USER_ANSWERS_IN}
         repeat = locked = False
         while True:
             try:
                 data, status = (
-                    link.command(bytes([CLA, REPEAT, 0, 0, 0]), late=OK) if repeat else link.command(command)
+                    link.command(bytes([CLA, REPEAT, 0, 0, 0]), late=OK)
+                    if repeat
+                    else link.command(command, **patience)
                 )
             except OSError as error:
                 print(f"[{time.strftime('%H:%M:%S')}] lost the device ({error})", flush=True)
@@ -102,6 +115,11 @@ def main():
                     # The app never had the command.
                     continue
                 return data
+            if status in REFUSALS:
+                print(f"the proof app stopped: {REFUSALS[status]}")
+                sys.exit(3)
+            if status == 0x6D00 and last is None:
+                sys.exit("the proof app is not a build with STAGES=1: it did not take the command to start")
             if status != OK:
                 sys.exit(f"the device stopped with status {status:04x} after {link.trips} requests")
             return data
@@ -145,7 +163,7 @@ def main():
                 stage_done()
                 stage, passes, trips, began = data[1:].decode(), 0, link.trips, time.time()
             passes += 1
-        elif kind == PROOF:
+        elif kind == RESPONSE:
             head += data[1:]
         elif kind == SECOND:
             second += data[1:]
@@ -158,8 +176,10 @@ def main():
 
     result, stack, asks = struct.unpack_from("<i2I", data, 1)
     proof = head + struct.pack("<I", len(second)) + second
-    print(f"\nresult {result} (1 = proved: probe verify checks the proof)")
+    print(f"\nresult {result} (1 = proved: the wallet checks the proof)")
     print(f"proof {len(proof)} bytes")
+    if result == 1:
+        open(args.response, "wb").write(PROVED + struct.pack("<I", len(proof)) + proof)
     if args.proof:
         open(args.proof, "wb").write(proof)
     print(f"requests {asks}, bytes to device {link.bytes_out}, from device {link.bytes_in}")
