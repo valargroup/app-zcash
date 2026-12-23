@@ -79,22 +79,9 @@ pub fn app_hash_bits(sites: &HashSites, input: &[u8; 260]) -> Vec<(usize, bool)>
     bits
 }
 
-/// cell_bits.h's `cell_steps_t`.
-#[repr(C)]
-pub struct CellSteps {
-    program: *const u8,
-    length: u32,
-    shapes: *const u8,
-    shape_at: *const u8,
-    weights: *const [u64; 4],
-}
-
 extern "C" {
-    /// The statement's steps, from the app's cell_steps.h.
-    static CELL_STEPS: CellSteps;
     fn cell_bits_start(
         state: *mut c_void,
-        steps: *const CellSteps,
         public_values: *const [u8; 32],
         put: extern "C" fn(*mut c_void, u32, u64, u32),
         to: *mut c_void,
@@ -127,13 +114,12 @@ pub fn app_packed_witness(witness: &[u8], words: usize) -> Vec<u64> {
     let to = (&raw mut packed).cast();
     // More room than the 560 bytes of cell_bits.h's `cell_bits_t`, aligned as its words are.
     let mut state = [0u64; 256];
-    // SAFETY: the tables are laid out as the headers', the state has room, `put_words` gets the
+    // SAFETY: the hash table is laid out as the header's, the state has room, `put_words` gets the
     // words it expects, and the buffers hold what the calls read.
     unsafe {
         hash_bits_write(&raw const HASH_SITES, input.as_ptr(), put_words, to);
         cell_bits_start(
             state.as_mut_ptr().cast(),
-            &raw const CELL_STEPS,
             public_values.as_ptr().cast(),
             put_words,
             to,

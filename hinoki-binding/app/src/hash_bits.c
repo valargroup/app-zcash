@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "os_pic.h"
 #include "os_utils.h"
 
 // The two runs of addresses: the bits the Pallas relation reads for a word addition, and the
@@ -33,11 +34,13 @@ static const uint64_t PARAMETERS[3] = {0x01010040, 0x78455f687361635a, 0x6465655
 static const uint8_t LENGTHS[4] = {33, 33, 33, 161};
 
 typedef struct {
-  const hash_sites_t* sites;
+  // The table's parts, where the device has them.
+  const uint64_t* masks;
+  const uint8_t (*kinds)[HASH_BITS_WORDS];
+  const uint8_t* mix;  // The next mix's kind.
   hash_bits_put_t put;
   void* to;
-  uint32_t at[2];        // The next address of each run.
-  const uint8_t* mix;    // The next mix's kind.
+  uint32_t at[2];  // The next address of each run.
   uint64_t v[16];
 } hash_bits_t;
 
@@ -75,16 +78,16 @@ static void half(hash_bits_t* g, const uint8_t at[4], uint64_t word, const uint8
   uint64_t* v = g->v;
   uint64_t a = v[at[0]], b = v[at[1]];
   uint64_t two = a + b, sum = two + word;
-  put(g, WORDS, b, g->sites->masks[masks[0]]);
-  put(g, WORDS, a, g->sites->masks[masks[1]]);
-  put(g, WORDS, sum, g->sites->masks[masks[2]]);
+  put(g, WORDS, b, g->masks[masks[0]]);
+  put(g, WORDS, a, g->masks[masks[1]]);
+  put(g, WORDS, sum, g->masks[masks[2]]);
   // The two bits above the sum's 64.
-  put(g, WORDS, (uint64_t)(two < a) + (sum < two), g->sites->masks[masks[2]] & 3);
-  put(g, REST, (a ^ b ^ two) >> 1, g->sites->masks[masks[3]]);
+  put(g, WORDS, (uint64_t)(two < a) + (sum < two), g->masks[masks[2]] & 3);
+  put(g, REST, (a ^ b ^ two) >> 1, g->masks[masks[3]]);
   v[at[0]] = sum;
   v[at[3]] = rotated(v[at[3]] ^ sum, rotations[0]);
   uint64_t c = v[at[2]], d = v[at[3]];
-  put(g, REST, (c ^ d ^ (c + d)) >> 1, g->sites->masks[masks[4]]);
+  put(g, REST, (c ^ d ^ (c + d)) >> 1, g->masks[masks[4]]);
   v[at[2]] = c + d;
   v[at[1]] = rotated(v[at[1]] ^ v[at[2]], rotations[1]);
 }
@@ -112,7 +115,7 @@ static void hash(hash_bits_t* g, const uint8_t* input, uint32_t length) {
     }
     for (uint32_t i = 0; i < HASH_BITS_MIXES; i++) {
       const uint8_t* order = SIGMA[i / 8 % 10] + i % 8 * 2;
-      const uint8_t* masks = g->sites->kinds[*g->mix++];
+      const uint8_t* masks = g->kinds[*g->mix++];
       half(g, MIXED[i % 8], block[order[0]], ROTATIONS, masks);
       half(g, MIXED[i % 8], block[order[1]], ROTATIONS + 2, masks + HASH_BITS_WORDS / 2);
     }
@@ -131,7 +134,13 @@ static void hash(hash_bits_t* g, const uint8_t* input, uint32_t length) {
 
 void hash_bits_write(const hash_sites_t* sites, const uint8_t input[HASH_BITS_INPUT],
                      hash_bits_put_t put, void* to) {
-  hash_bits_t g = {.sites = sites, .put = put, .to = to, .mix = sites->mixes};
+  // A table in the app's flash holds its parts' addresses as linked, which PIC turns into theirs
+  // on the device.
+  hash_bits_t g = {.masks = PIC(sites->masks),
+                   .kinds = PIC(sites->kinds),
+                   .mix = PIC(sites->mixes),
+                   .put = put,
+                   .to = to};
   memcpy(g.at, sites->start, sizeof(g.at));
   for (uint32_t i = 0; i < sizeof(LENGTHS); i++) {
     hash(&g, input, LENGTHS[i]);

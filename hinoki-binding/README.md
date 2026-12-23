@@ -580,7 +580,9 @@ What the feature leaves stored: the auxiliary trees, the BitZ factors, and the w
 
 The table comes from matching values, not from the BLAKE2b gadget's rules. Where the circuit commits a bit that is the same for every input, the table may take it from an earlier word with the same value. A bit that differed from its match on very few inputs would pass both steps. A table derived from the gadget's rules would rule that out, and has not been written.
 
-Built for the Flex's processor on its own (`arm-none-eabi-gcc -Os -mcpu=cortex-m35p`) it is 2,346 bytes, 986 of them tables, and uses 520 bytes of stack. In the app the linker leaves it out while nothing calls it, so the Flex app is the same 404,067 bytes. One call takes 9.9 microseconds on the build machine. It has not run on a device.
+Built for the Flex's processor on its own (`arm-none-eabi-gcc -Os -mcpu=cortex-m35p`) it is 2,340 bytes, 986 of them tables, and uses 528 bytes of stack. In the app the linker leaves it out while nothing calls it, so the Flex app is the same 404,067 bytes.
+
+The table is a constant that holds the addresses of its three parts. An app's constants are linked at one address and run at another, so the generator reads those addresses through the SDK's `PIC`. Neither the Mac nor the emulator can show a missing `PIC`, since both run the code where it was linked. One call takes 9.9 microseconds on the build machine. It has not run on a device.
 
 ### The cells' bits without the key's program
 
@@ -594,7 +596,7 @@ The prover packs these by running the witness program in its key, 8,844 steps wi
 
 `hinoki-probe steps` writes `cell_steps.h` from the key's program, so it is derived, where `hash_sites.h` is matched. `hinoki-probe witness <count>` has `witness.c` make the witness for that many spending keys, packs it with `hash_bits.c` and `cell_bits.c`, and compares every word with the prover's own packed witness. 2,000 keys were the same, and with one constant of the table changed none of 5 keys was. `sim/check.sh` runs 300 and checks that `cell_steps.h` is what `steps` writes.
 
-Built for the Flex's processor on its own it is 4,657 bytes, 3,479 of them tables, with 560 bytes of state and about 400 of stack. In the app the linker leaves it out while nothing calls it, and the Flex app is the same 404,067 bytes. It has not run on a device.
+Built for the Flex's processor on its own it is 4,639 bytes, 3,459 of them tables, with 560 bytes of state and about 400 of stack. In the app the linker leaves it out while nothing calls it, and the Flex app is the same 404,067 bytes. It has not run on a device.
 
 What it does not change is the time `witness.c` takes to make the cells, 20.7 seconds on the Flex, nearly all of it the 128 curve multiplications. A prover that made the witness again for each pass could not pay that each time.
 

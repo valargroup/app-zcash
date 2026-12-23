@@ -299,7 +299,7 @@ fn cell_steps() -> String {
         let words = weight.as_chunks::<8>().0.iter().map(|word| u64::from_le_bytes(*word));
         out += &row(&[format!("{{{}}}", words.map(|word| format!("{word:#018x}")).collect::<Vec<_>>().join(", "))]);
     }
-    out += "};\nconst cell_steps_t CELL_STEPS = {CELL_PROGRAM, sizeof(CELL_PROGRAM), CELL_SHAPES, CELL_SHAPE_AT,\n                                 CELL_WEIGHTS};\n";
+    out += "};\n";
     out
 }
 

@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "cell_steps.h"
 #include "cx.h"
 #include "os_utils.h"
 #include "words.h"
@@ -51,7 +52,7 @@ static void add_weighted(cell_bits_t* g, uint64_t sum[4], uint32_t weight,
   } else {
     uint64_t scaled[4];
     memcpy(scaled, value, sizeof(scaled));
-    multiply(g, scaled, g->steps->weights[weight - 2]);
+    multiply(g, scaled, CELL_WEIGHTS[weight - 2]);
     add(sum, scaled);
     explicit_bzero(scaled, sizeof(scaled));
   }
@@ -61,7 +62,7 @@ static void add_weighted(cell_bits_t* g, uint64_t sum[4], uint32_t weight,
 static void sum_of(cell_bits_t* g, const uint8_t** shape, uint64_t sum[4]) {
   memset(sum, 0, 4 * sizeof(uint64_t));
   for (uint32_t terms = *(*shape)++; terms > 0; terms--) {
-    uint32_t back = g->steps->program[g->at++];
+    uint32_t back = CELL_PROGRAM[g->at++];
     add_weighted(g, sum, *(*shape)++, g->values[(g->kept - back) % CELL_BITS_KEPT]);
   }
 }
@@ -72,7 +73,7 @@ static void value_of(cell_bits_t* g, const uint8_t* shape, uint64_t value[4]) {
   uint32_t constant = *shape++;
   sum_of(g, &shape, value);
   if (constant > 0) {
-    add(value, g->steps->weights[constant - 1]);
+    add(value, CELL_WEIGHTS[constant - 1]);
   }
   for (uint32_t products = *shape++; products > 0; products--) {
     uint32_t weight = *shape++;
@@ -103,8 +104,8 @@ static void write(cell_bits_t* g, const uint64_t value[4], uint32_t width, uint3
 
 // Runs the program up to the next cell it reads, or to its end.
 static void advance(cell_bits_t* g) {
-  const uint8_t* program = g->steps->program;
-  while (g->run == 0 && g->at < g->steps->length) {
+  const uint8_t* program = CELL_PROGRAM;
+  while (g->run == 0 && g->at < sizeof(CELL_PROGRAM)) {
     uint32_t step = program[g->at++];
     uint64_t value[4];
     switch (step >> 6) {
@@ -122,18 +123,16 @@ static void advance(cell_bits_t* g) {
         write(g, value, 64, 0);
         break;
       default:
-        value_of(g, g->steps->shapes + g->steps->shape_at[step & 31], value);
+        value_of(g, CELL_SHAPES + CELL_SHAPE_AT[step & 31], value);
         write(g, value, 255, step >> 5 & 1);
         explicit_bzero(value, sizeof(value));
     }
   }
 }
 
-void cell_bits_start(cell_bits_t* g, const cell_steps_t* steps,
-                     const uint8_t public_values[CELL_BITS_PUBLIC][32], hash_bits_put_t put,
-                     void* to) {
+void cell_bits_start(cell_bits_t* g, const uint8_t public_values[CELL_BITS_PUBLIC][32],
+                     hash_bits_put_t put, void* to) {
   memset(g, 0, sizeof(*g));
-  g->steps = steps;
   g->public_values = public_values;
   g->put = put;
   g->to = to;
@@ -155,9 +154,7 @@ void cell_bits_cell(cell_bits_t* g, const uint8_t cell[32]) {
 }
 
 int cell_bits_end(cell_bits_t* g) {
-  int failed = g->failed | (g->run != 0) | (g->at != g->steps->length);
+  int failed = g->failed | (g->run != 0) | (g->at != sizeof(CELL_PROGRAM));
   explicit_bzero(g, sizeof(*g));
   return failed;
 }
-
-#include "cell_steps.h"
