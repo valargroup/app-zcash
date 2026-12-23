@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-from serve import LOCKED, OK, REFUSALS, REPEATED, USER_ANSWERS_IN, Hid, Tcp, WebUsb, hand_off
+from serve import BUSY, LOCKED, OK, REFUSALS, REPEATED, USER_ANSWERS_IN, Hid, Tcp, WebUsb, hand_off
 
 NAME = b"Zcash"
 CLA, START, CONTINUE, REPEAT = 0xD8, 0x10, 0x11, 0x12
@@ -104,6 +104,11 @@ def main():
                 if not locked:
                     print(f"[{time.strftime('%H:%M:%S')}] the device is locked: unlock it to carry on", flush=True)
                 locked = True
+                time.sleep(1)
+                away += 1
+                continue
+            if repeat and status == BUSY:
+                # The app is still sending an earlier answer, as it can be after a USB reset.
                 time.sleep(1)
                 away += 1
                 continue
