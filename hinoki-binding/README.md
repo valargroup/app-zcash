@@ -10,7 +10,7 @@ A real Flex made the proof, witness and all, in 87 minutes 38 seconds on 22 Dece
 
 The wallet sends the bytes it would show a Keystone as QR codes: a request to pair, or a key switch. The host passes them to the app and carries the response back. The Keystone firmware's own crate reads and checks a request (`wallet/`), compiled and paged like the prover. For a key switch it rebuilds the JoinSplits from their notes, checks that the transaction registers this device's key commitment, and computes the SigHash itself. The user then sees the new Bonsai key, what is spent, each output and the fee. Only after approval does the prover start, over that SigHash.
 
-The spending key is ZIP 32 account 0 of the device's seed, as on a Keystone. The app derives it, the viewing key and the Bonsai key's secret in C (`device_keys` in `app/src/witness.c`). The Bonsai public key is worked out in the wallet module, whose memory leaves the device only sealed. The spending key itself never enters paged memory.
+The spending key is ZIP 32 account 0 of the device's seed, as on a Keystone. The app derives it, the viewing key and the Bonsai key's secret in C (`device_keys` in `app/src/witness.c`). The Bonsai public key is worked out in the wallet module, whose memory leaves the device only sealed. The wallet module never has the spending key. The prover does: its witness holds the key's bits in paged memory, which leaves the device only sealed.
 
 The prover is halo2's device prover, the one a Keystone's firmware depends on, compiled to WebAssembly and then to C with `wasm2c`. Every memory access in the generated C goes through a small page cache instead of a flat array. On a miss the app asks the host for the page and, if it needs the room, hands a page back.
 
