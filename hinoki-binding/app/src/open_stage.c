@@ -227,6 +227,11 @@ static void absorb_pass(open_stage_t* s, const commit_seeds_t* seeds) {
   for (uint32_t at = COMMIT_PADS; at < COMMIT_WORDS; at++) {
     absorb(s, data_weight(s, at));
   }
+  // Nothing made from the weights is sent once one did not come back as it was handed over.
+  if (s->work.folds.weights.lost) {
+    s->failed = 1;
+    return;
+  }
   absorb(s, c->target);
   exchange_grind(&s->stream, OPENING_BATCH_WORK[0]);
   s->scale = exchange_draw(&s->stream);
@@ -372,6 +377,11 @@ static void fold_pass(open_stage_t* s, const witness_input_t* input,
     }
   }
   if (++s->window == windows) {
+    // As in `absorb_pass`: a fold's values are not sent over a weight that was lost.
+    if (s->work.folds.weights.lost) {
+      s->failed = 1;
+      return;
+    }
     fold_end(s);
     if (s->fold == OPEN_FOLDS) {
       s->phase = PHASE_WEIGHTS;
