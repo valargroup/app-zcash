@@ -7,6 +7,9 @@
 //!   hinoki-probe cells
 //!   hinoki-probe sites
 //!   hinoki-probe steps
+//!   hinoki-probe rows
+//!   hinoki-probe commit [count]
+//!   hinoki-probe layout
 //!
 //! `witness` runs the app's witness.c, built both ways, against orchard's witness for that many
 //! spending keys, and the packed witness its hash_bits.c and cell_bits.c make from it against the
@@ -18,7 +21,7 @@
 //! The statement is orchard's key switch authorization. The spending key is the key byte
 //! repeated, 0x17 unless given.
 
-use std::{env, fs, path::Path, process::ExitCode};
+use std::{env, fs, path::Path, process::ExitCode, sync::atomic::Ordering};
 
 use ff::PrimeField;
 use orchard::circuit::{
@@ -41,7 +44,10 @@ mod sdk;
 
 /// What the core's prover takes from the app. The probe reads a key and never proves.
 mod hinoki {
-    use std::sync::OnceLock;
+    use std::sync::{
+        atomic::{AtomicU64, Ordering},
+        OnceLock,
+    };
 
     /// The schedule's step stream, which a device reads from its host.
     pub(crate) static STEPS: OnceLock<Vec<u8>> = OnceLock::new();
@@ -64,8 +70,22 @@ mod hinoki {
             }
         )*};
     }
+    /// How many seeds the prover has drawn.
+    pub(crate) static DRAWN: AtomicU64 = AtomicU64::new(0);
+
+    /// Seed `index` of those the prover draws here, made up so that a check can give the
+    /// app's code the same ones.
+    pub(crate) fn seed(index: u64) -> [u8; 32] {
+        *blake3::Hasher::new().update(b"a seed").update(&index.to_le_bytes()).finalize().as_bytes()
+    }
+
+    /// Fills `bytes` with the next seed.
+    pub(crate) fn fill_random(bytes: &mut [u8]) -> bool {
+        bytes.copy_from_slice(&seed(DRAWN.fetch_add(1, Ordering::Relaxed)));
+        true
+    }
+
     device_only! {
-        fill_random(&mut [u8]) -> bool;
         stage(&str);
         request_weights(&[u8]);
         read_weights(bool, usize, &mut [u8]);
@@ -98,25 +118,32 @@ fn witness_bytes(instance: &[Vec<Base>], bits: &[bool], tape: &[Base]) -> Vec<u8
 /// Checks the app's witness against orchard's for `count` spending keys made from a counter,
 /// and the packed witness the app's hash_bits.c and cell_bits.c make from it against the
 /// prover's.
-fn check_witnesses(count: u32) -> bool {
-    let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
-    let core = core_key();
+/// Made-up spending keys, each with the data committed beside it and the message signed, and
+/// the witness orchard works out for them: its public values, hash input bits and cells.
+fn made_up(
+    device: &KeySwitchAuthDeviceKey,
+) -> impl Iterator<Item = ([[u8; 32]; 3], Vec<Vec<Base>>, Vec<bool>, Vec<Base>)> + '_ {
     let part = |name: &[u8], i: u32| -> [u8; 32] {
         *blake3::Hasher::new().update(name).update(&i.to_le_bytes()).finalize().as_bytes()
     };
-    let keys = (0..).filter_map(|i| {
-        let key = part(b"key", i);
-        Some((i, key, Option::<SpendingKey>::from(SpendingKey::from_bytes(key))?))
-    });
-    let (mut good, mut tabled, mut packed) = (0, 0, 0);
-    for (i, key, sk) in keys.take(count as usize) {
-        let (extra, message) = (part(b"extra", i), part(b"message", i));
+    (0..).filter_map(move |i| {
+        let (key, extra, message) = (part(b"key", i), part(b"extra", i), part(b"message", i));
+        let sk = Option::<SpendingKey>::from(SpendingKey::from_bytes(key))?;
         let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&sk);
+        let (instance, bits, tape) = device
+            .tape(&sk, &KeyCommitmentExtra::from_bytes(extra), &trapdoor, &message)
+            .expect("the witness");
+        Some(([key, extra, message], instance, bits, tape))
+    })
+}
+
+fn check_witnesses(count: u32) -> bool {
+    let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
+    let core = core_key();
+    let (mut good, mut tabled, mut packed) = (0, 0, 0);
+    for ([key, extra, message], instance, bits, tape) in made_up(&device).take(count as usize) {
         let made = sdk::app_witness(key, extra, message, false);
         tabled += u32::from(sdk::app_witness(key, extra, message, true) == made);
-        let extra = KeyCommitmentExtra::from_bytes(extra);
-        let (instance, bits, tape) =
-            device.tape(&sk, &extra, &trapdoor, &message).expect("the witness");
         good += u32::from(made == witness_bytes(&instance, &bits, &tape));
         let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
         let expected = core.packed_witness(&instance, &bits, &tape).expect("the witness packs");
@@ -128,8 +155,80 @@ fn check_witnesses(count: u32) -> bool {
     good == count && tabled == count && packed == count
 }
 
+/// Whether the app's commit stage makes the prover's root and binding values for `count`
+/// made-up keys, each from the six seeds the prover drew.
+fn check_commit(count: u32) -> bool {
+    let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
+    let core = core_key();
+    let mut good = 0;
+    for ([key, extra, message], instance, bits, tape) in made_up(&device).take(count as usize) {
+        let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
+        let first = hinoki::DRAWN.load(Ordering::Relaxed);
+        let (root, mixer, values) = core.commit_stage(&instance, &bits, &tape).expect("a commitment");
+        // The bridge's pads, the Pallas pads, the masks, the mixer, the pads and the salts.
+        assert_eq!(hinoki::DRAWN.load(Ordering::Relaxed), first + 6, "one chance in 2^52");
+        let seeds = core::array::from_fn(|i| hinoki::seed(first + i as u64));
+        let made = sdk::app_commit_stage(key, extra, message, &seeds);
+        good += u32::from(seeds[3] == mixer && made == Some((root, values)));
+    }
+    println!("commit stage: {good} of {count} the same root and binding values as the prover's");
+    good == count
+}
+
+/// The app's commit_layout.h, from the prover's key.
+fn commit_layout() -> String {
+    let l = core_key().commit_layout();
+    let runs = |runs: [(usize, usize); 2]| runs.map(|(a, b)| format!("{{{a}, {b}}}")).join(", ");
+    let frame = l.frame.map(|byte| byte.to_string()).join(", ");
+    format!(
+        "\
+// Where the message the prover commits to holds what, for the key switch statement.
+// `hinoki-probe layout` writes this from the prover's key.
+
+#ifndef COMMIT_LAYOUT_H
+#define COMMIT_LAYOUT_H
+
+#include <stdint.h>
+
+enum {{
+  COMMIT_DATA_WORDS = {},  // The words at the message's end that hold data.
+  COMMIT_FINAL_LANES = {},  // The mixer's lanes.
+  // Of the data's words:
+  COMMIT_TAIL = {},  // the first the bridge pads,
+  COMMIT_ROUNDS = {},  // the first that pads a round,
+  COMMIT_ROUND_COUNT = {},  // and how many do,
+  COMMIT_PALLAS = {},  // the first of a Pallas pad, which is two words,
+  COMMIT_PALLAS_COUNT = {},  // and how many Pallas pads there are,
+  COMMIT_MASKS = {},  // the first mask,
+  COMMIT_MASK_COUNT = {},  // and how many masks there are.
+}};
+
+// The bytes that name the commitment's policy to a transcript.
+static const uint8_t COMMIT_FRAME[6] = {{{frame}}};
+
+// The runs of the Pallas pads, and of the masks, whose every third is the product of the two
+// before it.
+static const uint16_t COMMIT_PALLAS_TRIPLES[2][2] = {{{}}};
+static const uint16_t COMMIT_MASK_TRIPLES[2][2] = {{{}}};
+
+#endif
+",
+        l.data_words,
+        l.final_lanes,
+        l.tail,
+        l.rounds,
+        l.round_count,
+        l.pallas,
+        l.pallas_count,
+        l.masks,
+        l.mask_count,
+        runs(l.pallas_triples),
+        runs(l.mask_triples),
+    )
+}
+
 /// Whether the app's commit_rows.c makes the prover's rows of the code from a made-up message,
-/// taking the message's words out of order, and its commit_root.c the prover's root of them.
+/// taking the message's words out of order.
 fn check_rows() -> bool {
     const WORDS: usize = 8192;
     let mut bytes = vec![0u8; WORDS * 16];
@@ -142,11 +241,7 @@ fn check_rows() -> bool {
     let made = sdk::app_code_rows(&message, &order, WORDS);
     let same = expected.chunks(16).zip(made.chunks(16)).filter(|(a, b)| a == b).count();
     println!("commit_rows.c: {same} of {WORDS} rows the same as the prover's");
-    let seed = *blake3::hash(b"salt seed").as_bytes();
-    let root = core_key().commit_root(&message, seed).expect("the commitment's root");
-    let rooted = sdk::app_commit_root(&made, &seed) == root;
-    println!("commit_root.c: the root is {}", if rooted { "the prover's" } else { "NOT the prover's" });
-    same == WORDS && made.len() == expected.len() && rooted
+    same == WORDS && made.len() == expected.len()
 }
 
 /// The bytes of each of the statement's four hash inputs, and of all of them.
@@ -507,6 +602,14 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("rows") => ExitCode::from(u8::from(!check_rows())),
+        Some("commit") => {
+            let count = args.get(2).map_or(1, |count| count.parse().expect("a count"));
+            ExitCode::from(u8::from(!check_commit(count)))
+        }
+        Some("layout") => {
+            print!("{}", commit_layout());
+            ExitCode::SUCCESS
+        }
         Some("cells") => {
             let (key, _) = KeySwitchAuthDeviceKey::new().expect("the statement's key").into_split();
             let key = DeviceKey::from_bytes(&key, domain(&key)).expect("the key reads back");

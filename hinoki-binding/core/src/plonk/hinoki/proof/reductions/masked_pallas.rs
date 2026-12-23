@@ -83,6 +83,21 @@ impl Layout {
         }
     }
 
+    /// Ledger: the two runs of words `prepare` takes in threes, the third the product of the
+    /// two before it. See `DeviceKey::commit_layout`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::plonk::hinoki) fn triples(self) -> [(usize, usize); 2] {
+        let sacrifice = if self.batch_products() {
+            SACRIFICE_WORDS
+        } else {
+            0
+        };
+        [
+            (self.messages, self.product_start(self.products)),
+            (self.words() - sacrifice, self.words()),
+        ]
+    }
+
     pub(in crate::plonk::hinoki) fn prepare(self, words: &mut [Fp]) {
         for i in 0..self.products {
             let start = self.product_start(i);

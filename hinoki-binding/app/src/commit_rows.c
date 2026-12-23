@@ -50,7 +50,8 @@ void commit_rows_start(commit_rows_t* g, const commit_basis_t* basis, uint32_t f
   }
 }
 
-void commit_rows_add(commit_rows_t* g, uint32_t at, gf_t word) {
+void commit_rows_add(void* rows, uint32_t at, gf_t word) {
+  commit_rows_t* g = rows;
   uint32_t block = at / COMMIT_LANES;
   gf_t product = gf_mul(word, g->multipliers[block >> COMMIT_ROWS_LOG]);
   gf_t* sum = &g->rows[block % COMMIT_ROWS][at % COMMIT_LANES];

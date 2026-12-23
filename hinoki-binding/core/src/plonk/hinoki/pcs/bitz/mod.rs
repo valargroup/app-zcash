@@ -154,6 +154,23 @@ impl Layout {
         gkr::MaskLayout::new(self.shape).with_tree(arity, 1)
     }
 
+    /// Ledger: of the witness's 128-bit words, the first that `pad` fills, the first of its
+    /// round pads, the first of its Pallas pads and the end, and then how many Pallas pads
+    /// there are and their runs of three. See `DeviceKey::commit_layout`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::plonk::hinoki) fn pads(self) -> ([usize; 4], usize, [(usize, usize); 2]) {
+        (
+            [
+                self.first_bit / WORD_BITS,
+                self.round_start() / WORD_BITS,
+                self.pallas_start() / WORD_BITS,
+                self.end_word(),
+            ],
+            self.pallas.words(),
+            self.pallas.triples(),
+        )
+    }
+
     pub(in crate::plonk::hinoki) fn pad(self, data: &Packed) -> Option<Padding> {
         let mut witness = Packed {
             words: data.words.clone(),

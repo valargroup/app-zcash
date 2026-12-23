@@ -17,6 +17,9 @@ probe/target/release/hinoki-probe verify build/proof.bin
 # follow.
 probe/target/release/hinoki-probe witness 300
 probe/target/release/hinoki-probe rows
+# The app's commit stage from a key and six seeds, against the prover's own.
+probe/target/release/hinoki-probe commit 2
+probe/target/release/hinoki-probe layout | cmp - app/src/commit_layout.h && echo "commit_layout.h: up to date"
 probe/target/release/hinoki-probe cells | app/order.py | cmp - app/src/order.h && echo "order.h: up to date"
 probe/target/release/hinoki-probe sites | cmp - app/src/hash_sites.h && echo "hash_sites.h: up to date"
 probe/target/release/hinoki-probe steps | cmp - app/src/cell_steps.h && echo "cell_steps.h: up to date"

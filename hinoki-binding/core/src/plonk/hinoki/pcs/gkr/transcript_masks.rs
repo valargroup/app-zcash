@@ -68,6 +68,13 @@ impl Layout {
         }
     }
 
+    /// Ledger: the words `prepare` takes in threes, the third the product of the two before
+    /// it. See `DeviceKey::commit_layout`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::plonk::hinoki::pcs) fn triples(self) -> (usize, usize) {
+        (self.round_words, self.words())
+    }
+
     fn product(self, depth: usize) -> usize {
         self.round_words + depth * TRIPLE_WORDS
     }

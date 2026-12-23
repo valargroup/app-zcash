@@ -238,6 +238,18 @@ impl BinaryMasks {
         self.gkr_words() + self.circuit.map_or(0, CircuitMasks::words)
     }
 
+    /// Ledger: how many masks `sample` gives, and the two runs of them it takes in threes. See
+    /// `DeviceKey::commit_layout`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn triples(self) -> (usize, [(usize, usize); 2]) {
+        let start = self.gkr_words();
+        let circuit = self.circuit.map_or((0, 0), CircuitMasks::triples);
+        (
+            self.committed_words() - self.witness_words,
+            [self.gkr.triples(), (start + circuit.0, start + circuit.1)],
+        )
+    }
+
     fn sample(self) -> Option<Vec<F>> {
         let mut masks = beep::random_fields(self.committed_words() - self.witness_words - 1)?;
         self.gkr.prepare(&mut masks);

@@ -202,6 +202,14 @@ impl Policy {
         }
     }
 
+    /// Ledger: the data words at the message's end and the mixer's lanes. See
+    /// `DeviceKey::commit_layout`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::plonk::hinoki) fn mixer(&self) -> (usize, usize) {
+        let layout = self.mask_layout();
+        (layout.active, layout.final_lanes)
+    }
+
     pub(super) fn initial_params(&self) -> Code {
         self.params(0, self.packed_log)
     }
@@ -223,23 +231,6 @@ impl Policy {
         let message: Vec<F> = message.iter().map(|&word| F::from_bytes(word)).collect();
         let rows = code.evaluate_rows(&message, positions);
         Some(rows.into_iter().map(F::to_bytes).collect())
-    }
-
-    /// Ledger: the root of the first code's tree over `message`, with the rows' salts from
-    /// `seed`, as the prover commits to it. `hinoki-probe` checks the app's commit_root.c
-    /// against it.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(in crate::plonk::hinoki) fn commit_root(
-        &self,
-        message: &[[u8; 16]],
-        seed: Hash,
-    ) -> Option<Hash> {
-        let code = self.initial_params();
-        if message.len() != 1 << code.message_log {
-            return None;
-        }
-        let message: Vec<F> = message.iter().map(|&word| F::from_bytes(word)).collect();
-        Some(code.commit_salted(&message, seed).root())
     }
 
     pub(in crate::plonk::hinoki) fn final_log(&self) -> usize {

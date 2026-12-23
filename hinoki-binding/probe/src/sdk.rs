@@ -1,5 +1,5 @@
-//! The app's witness.c, hash_bits.c and cell_bits.c, with the SDK calls they make done by other
-//! libraries.
+//! The app's witness.c, its bit generators and its commit stage, with the SDK calls they make
+//! done by other libraries.
 //! See sdk/cx.h.
 
 use std::{cell::RefCell, ffi::c_void, slice};
@@ -231,9 +231,14 @@ extern "C" {
     fn commit_rows_start(rows: *mut c_void, basis: *const c_void, first: u32);
     fn commit_rows_add(rows: *mut c_void, at: u32, word: Gf);
     fn commit_rows_end(rows: *mut c_void) -> *const Gf;
-    fn commit_root_start(root: *mut c_void, seed: *const u8);
-    fn commit_root_row(root: *mut c_void, row: *const [u8; 16]);
-    fn commit_root_end(root: *const c_void) -> *const [u8; 32];
+    fn commit_stage_start(stage: *mut c_void, seeds: *const [[u8; 32]; 6]);
+    /// Returns a `commit_stage_result_t`.
+    fn commit_stage_pass(
+        stage: *mut c_void,
+        input: *const Input,
+        seeds: *const [[u8; 32]; 6],
+    ) -> i32;
+    fn commit_stage_end(stage: *mut c_void, root: *mut u8, values: *mut u8);
 }
 
 /// commit_rows.h's COMMIT_ROWS and COMMIT_LANES.
@@ -268,19 +273,30 @@ pub fn app_code_rows(message: &[[u8; 16]], order: &[usize], positions: usize) ->
     rows
 }
 
-/// The root that the app's commit_root.c makes of the code's `rows`, 16 words each, with the
-/// salts from `seed`.
-pub fn app_commit_root(rows: &[[u8; 16]], seed: &[u8; 32]) -> [u8; 32] {
-    // More room than commit_root.h's `commit_root_t`, aligned as it is.
-    let mut state = [0u64; 96];
-    // SAFETY: the state has room, a row is 16 words laid out as `gf_t`, and the root lives as
-    // long as the state.
+/// The root and the binding values that the app's commit stage makes for a key, from
+/// commit_message.h's six seeds in their order. None when it asks for other seeds.
+pub fn app_commit_stage(
+    key: [u8; 32],
+    extra: [u8; 32],
+    signed_message: [u8; 32],
+    seeds: &[[u8; 32]; 6],
+) -> Option<([u8; 32], [u8; 32])> {
+    let input = Input { key, extra, signed_message };
+    // More room than commit_stage.h's `commit_stage_t`, aligned as it is.
+    let mut stage = vec![0u64; 2048];
+    let (mut root, mut values) = ([0; 32], [0; 32]);
+    // SAFETY: the state has room, and the input and the seeds are laid out as the app's.
     unsafe {
-        commit_root_start(state.as_mut_ptr().cast(), seed.as_ptr());
-        for row in rows.chunks_exact(COMMIT_LANES) {
-            commit_root_row(state.as_mut_ptr().cast(), row.as_ptr());
-        }
-        *commit_root_end(state.as_ptr().cast())
+        commit_stage_start(stage.as_mut_ptr().cast(), seeds);
+        let result = loop {
+            match commit_stage_pass(stage.as_mut_ptr().cast(), &input, seeds) {
+                0 => {}
+                result => break result,
+            }
+        };
+        assert!(result < 3, "the calls below do not fail");
+        commit_stage_end(stage.as_mut_ptr().cast(), root.as_mut_ptr(), values.as_mut_ptr());
+        (result == 1).then_some((root, values))
     }
 }
 

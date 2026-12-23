@@ -27,6 +27,10 @@ fn main() {
             "../app/src/field.c",
             "../app/src/commit_rows.c",
             "../app/src/commit_root.c",
+            "../app/src/commit_message.c",
+            "../app/src/commit_bind.c",
+            "../app/src/commit_stage.c",
+            "../app/src/witness_bits.c",
             "../app/src/blake3_chunk.c",
             "../app/src/rt/gf.c",
         ])

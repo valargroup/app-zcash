@@ -18,6 +18,8 @@ use crate::plonk::Circuit;
 
 use super::{binary_field::F128, HinokiKey, HinokiProof};
 #[cfg(not(target_arch = "wasm32"))]
+use super::{circuit::relation::Packed, pcs::CommittedWitness};
+#[cfg(not(target_arch = "wasm32"))]
 pub use super::circuit::relation::{WitnessStep, WitnessStepKind};
 
 /// How the current thread proves. Without `std` there is one mode for the
@@ -264,6 +266,31 @@ impl LiveMap {
 #[cfg(any(feature = "device-key", feature = "device-prover"))]
 const DEVICE_KEY_VERSION: u8 = 1;
 
+/// Ledger: where the commitment's message holds what, for `hinoki-probe layout` to write the
+/// app's commit_layout.h from. A run of threes is a range of pads or masks whose every third is
+/// the product of the two before it.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct CommitLayout {
+    /// The words at the message's end that hold data, and the mixer's lanes.
+    pub data_words: usize,
+    pub final_lanes: usize,
+    /// The bytes that name the commitment's policy to a transcript.
+    pub frame: [u8; 6],
+    /// Of the data's words: the first the bridge pads, the first that pads a round and how
+    /// many do, and the first of a Pallas pad, which is two words.
+    pub tail: usize,
+    pub rounds: usize,
+    pub round_count: usize,
+    pub pallas: usize,
+    /// The Pallas pads and their runs of threes.
+    pub pallas_count: usize,
+    pub pallas_triples: [(usize, usize); 2],
+    /// The first mask among the data's words, the masks and their runs of threes.
+    pub masks: usize,
+    pub mask_count: usize,
+    pub mask_triples: [(usize, usize); 2],
+}
+
 /// The prover's key in device form.
 pub struct DeviceKey {
     key: HinokiKey,
@@ -412,11 +439,49 @@ impl DeviceKey {
         self.key.beep.code_rows(message, positions)
     }
 
-    /// Ledger: the root of the commitment to a message, for `hinoki-probe`. See
-    /// `Policy::commit_root`.
+    /// Ledger: the prover's commit stage for a tape, with the seeds its build's `fill_random`
+    /// gives: the commitment's root, the mixer's seed and the binding values. `hinoki-probe`
+    /// checks the app's commit stage against these.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn commit_root(&self, message: &[[u8; 16]], seed: [u8; 32]) -> Option<[u8; 32]> {
-        self.key.beep.commit_root(message, seed)
+    pub fn commit_stage(
+        &self,
+        instance: &[&[Fp]],
+        inputs: &[bool],
+        tape: &[Fp],
+    ) -> Result<([u8; 32], [u8; 32], [u8; 32]), &'static str> {
+        let mut witness = Packed {
+            words: self.packed_witness(instance, inputs, tape)?,
+        };
+        witness.words.resize((1 << self.key.shape.log_bits()) / 64, 0);
+        let padding = self.key.opening.pad(&witness).ok_or("no bridge pads")?;
+        let commitment =
+            CommittedWitness::new(&self.key.beep, &padding.witness, self.key.binary_masks)
+                .ok_or("no commitment")?;
+        let binding = commitment.binding(&self.key.beep);
+        Ok((commitment.root().0, binding.mixer_seed, binding.values))
+    }
+
+    /// Ledger: where the commitment's message holds what. See `CommitLayout`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn commit_layout(&self) -> CommitLayout {
+        let (data_words, final_lanes) = self.key.beep.mixer();
+        let ([tail, rounds, pallas, masks], pallas_count, pallas_triples) =
+            self.key.opening.pads();
+        let (mask_count, mask_triples) = self.key.binary_masks.triples();
+        CommitLayout {
+            data_words,
+            final_lanes,
+            frame: self.key.beep.frame(),
+            tail,
+            rounds,
+            round_count: 2 * self.key.shape.log_bits(),
+            pallas,
+            pallas_count,
+            pallas_triples,
+            masks,
+            mask_count,
+            mask_triples,
+        }
     }
 
     /// The binary circuit's bits for `inputs` in slot order, each with its address in the

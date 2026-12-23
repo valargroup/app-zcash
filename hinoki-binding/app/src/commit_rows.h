@@ -40,9 +40,9 @@ void commit_basis_start(commit_basis_t* basis);
 // multiple of COMMIT_ROWS.
 void commit_rows_start(commit_rows_t* g, const commit_basis_t* basis, uint32_t first);
 
-// Adds the message's word `at`. Words may come in any order and in parts: parts of a word add
-// up. The time does not depend on the word.
-void commit_rows_add(commit_rows_t* g, uint32_t at, gf_t word);
+// Adds the message's word `at` to the rows, a `commit_rows_t`. Words may come in any order and
+// in parts: parts of a word add up. The time does not depend on the word.
+void commit_rows_add(void* rows, uint32_t at, gf_t word);
 
 // Finishes the rows once every word is added and returns them, COMMIT_LANES words a row.
 const gf_t* commit_rows_end(commit_rows_t* g);

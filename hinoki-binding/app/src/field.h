@@ -16,4 +16,8 @@ void field_sub(uint64_t a[4], const uint64_t b[4]);
 // Sets `a` to a * b.
 void field_mul(uint64_t a[4], const uint64_t b[4]);
 
+// Sets `a` to the value of 64 bytes, lowest first, in the field. Its time does not depend on
+// the bytes.
+void field_from_wide(uint64_t a[4], const uint8_t bytes[64]);
+
 #endif

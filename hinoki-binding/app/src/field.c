@@ -32,7 +32,7 @@ void field_sub(uint64_t a[4], const uint64_t b[4]) {
   add_masked(a, BASE_MODULUS, 0 - borrow);
 }
 
-// Sets `a` to a * b / 2^256, Montgomery's product.
+// Sets `a` to a * b / 2^256, Montgomery's product. `b` may be any 256 bits.
 static void product(uint64_t a[4], const uint64_t b[4]) {
   uint32_t x[8], y[8];
   // The sum so far. It is below twice the modulus after each word of `b`, and so in eight words.
@@ -66,4 +66,17 @@ static void product(uint64_t a[4], const uint64_t b[4]) {
 void field_mul(uint64_t a[4], const uint64_t b[4]) {
   product(a, b);
   product(a, SQUARE);
+}
+
+void field_from_wide(uint64_t a[4], const uint8_t bytes[64]) {
+  uint64_t halves[2][4];
+  uint64_t low[4] = {1};
+  memcpy(halves, bytes, sizeof(halves));
+  // The upper half times 2^256, and the lower half as it is.
+  memcpy(a, SQUARE, sizeof(SQUARE));
+  product(a, halves[1]);
+  field_mul(low, halves[0]);
+  field_add(a, low);
+  explicit_bzero(halves, sizeof(halves));
+  explicit_bzero(low, sizeof(low));
 }

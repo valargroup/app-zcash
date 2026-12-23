@@ -606,7 +606,7 @@ What it does not change is the time `witness.c` takes to make the cells, 20.7 se
 
 A prover that keeps nothing on its host makes the witness again for each pass, some hundreds of times, and can pay neither figure above each time. Two parts bring a witness down. The app uses the first only in `cell_bits.c`, which it does not call yet, and is built without the second.
 
-**`app/src/field.c`** adds, subtracts and multiplies in Pallas's base field. The multiplication is Montgomery's, on 32-bit words, twice over so that values stay as they are written. `cell_bits.c` multiplies with it, and makes no SDK call now.
+**`app/src/field.c`** adds, subtracts and multiplies in Pallas's base field. The multiplication is Montgomery's, on 32-bit words, twice over so that values stay as they are written. `cell_bits.c` multiplies with it, and makes no SDK call now. It also takes 64 bytes as a value of the field, which the commit stage's Pallas pads are drawn as.
 
 **`witness.c` built with `WITNESS_TABLE`** takes the curve points from a table. ak = ask G is worked out 4 bits of ask at a time, and the witness has each window's own multiple of G and the sum so far, 127 points. The default build multiplies for each, 161 ms a time on a Flex. This build multiplies once, for ak, and then:
 
@@ -617,7 +617,7 @@ With the table, the additions that build ak from ask's digits are the app's own 
 
 `hinoki-probe witness <count>` builds `witness.c` both ways and compares the two witnesses, and both with orchard's. They are the same for 2,000 keys, and with one point of the table spoiled 11 of 300 are not. In the emulator a Flex build gives orchard's witness for the made-up key, and 300 products of `field.c` are the same as Python's. The app as it is built is the same bytes as before.
 
-Built for the Flex, `field.c` is 714 bytes and this `witness.c` 69,128, of which 65,536 are the table, against 3,330 for the default build.
+Built for the Flex, `field.c` is 746 bytes and this `witness.c` 69,128, of which 65,536 are the table, against 3,330 for the default build.
 
 On a Flex, in the app that only times them (measured on 22 December):
 
@@ -640,13 +640,13 @@ The prover encodes the whole message at once: 8,192 words of 16 bytes into 8,192
 - `commit_rows_add` multiplies a word by its block's multiplier and adds it to its row and lane. The sum is linear, so the words can come in any order, and a word can come in parts.
 - `commit_rows_end` runs the encoder's last five stages on the 32 rows.
 
-256 passes make every row. The message's pads and mixer, and the binding sums, are not written.
+256 passes make every row. The next section makes the message's words for them.
 
 `app/src/commit_root.c` makes the tree's root from the rows in order. The prover keeps every level of the tree over the 8,192 leaves, 512 KB. Taken in order, the leaves need one hash kept for each level, 13 of them: a new hash joins the one waiting at its level for as long as there is one. A leaf is the hash of a row and its salt, and the salt is 32 bytes from the row's place in a keyed stream.
 
 `app/src/blake3_chunk.c` is the hash under both: BLAKE3 for an input of one chunk, with its output read from any byte on. The SDK's BLAKE3 writes a stream only from its start, so a salt or a pad could not be made again from its place.
 
-`hinoki-probe rows` takes a made-up message, adds its words out of order, and compares all 8,192 rows with the prover's own `evaluate_rows`. They are the same, also at 16 and 64 rows a pass, and none is with one twiddle spoiled. It then compares the root `commit_root.c` makes of those rows with the prover's own for the same salt seed. It is the same, and is not with one row's salt spoiled. `sim/check.sh` runs it.
+`hinoki-probe rows` takes a made-up message, adds its words out of order, and compares all 8,192 rows with the prover's own `evaluate_rows`. They are the same, also at 16 and 64 rows a pass, and none is with one twiddle spoiled. `sim/check.sh` runs it. The root is checked with the whole stage, in the next section.
 
 Built for the Flex's processor on their own:
 
@@ -657,6 +657,36 @@ Built for the Flex's processor on their own:
 | `blake3_chunk.c` | 820 bytes | None | In the line above |
 
 None of the three has run on a device.
+
+### The commit stage from a key and six seeds
+
+`app/src/commit_stage.c` is the commit stage of a prover that keeps nothing on its host. From the spending key and six 32-byte seeds it gives the commitment's root and the two binding values, the same bytes the prover gives from those seeds. The app does not call it yet.
+
+The prover builds the message once and holds it, 128 KB. It draws the six seeds on the way: for the bridge's pads, for the Pallas pads among them, for the masks, for the mixer, for the 2,048 pads and for the salts. Here each pass makes the message again and hands its words on one at a time:
+
+- `commit_message.c` makes every word that comes from the seeds alone, each from its place in its keyed stream: the pads, the pad times a scale that the mixer adds to each word from 4,480 on, the bridge's 150 pads with their 31 Pallas values, and the 751 masks. Some Pallas pads and masks are the product of the two before them, and the last mask is a square. `commit_layout.h` says where those are. `hinoki-probe layout` writes it from the prover's key.
+- `witness_bits.c` runs `witness.c` through `hash_bits.c` and `cell_bits.c`. Their 12,656 runs of bits go on as 3,774 parts of the message's words.
+
+A word goes to whatever the pass holds. 256 passes hold 32 rows of the code each and hash them into the root. The binding values are sums of the message's words with weights drawn from the root, so they come after it: 12 more passes hold 512 of the message's words each (`commit_bind.c`), and 7 of those need the witness. The words between the pads and 4,480 are zero and take no pass.
+
+The mixer's draws are public, from a seed the proof carries. The device still makes them itself: a host that chose the pads could choose one twice.
+
+The prover draws a pad for a round again when it is not two values of the 64-bit field, about one run in 2^52. `commit_stage_pass` says so instead, and its caller starts over from six new seeds. Pads drawn either way are as random.
+
+`hinoki-probe commit` checks it. The probe's build of the prover draws its seeds from a counter, so the app's code can be given the same six. For made-up keys it compares the root and the binding values with those of the prover's own commit stage, and `sim/check.sh` runs it for two keys. The two agree. They do not with one row's salt spoiled, the last mask left unsquared, one Pallas product left as drawn, one scale of the mixer changed, one run of the witness's bits dropped in one pass, the witness left out of one binding pass, or one lane's weight taken from the next.
+
+Built for the Flex's processor on their own:
+
+| | Flash | State |
+|---|---|---|
+| `commit_message.c` | 1,826 bytes | None. About 1 KB of stack with the hash under it |
+| `commit_bind.c` | 910 bytes | 9,032 bytes, in place of the rows |
+| `commit_stage.c` | 372 bytes | 9,888 bytes: the basis, the root's hashes, and the rows or the binding's words |
+| `witness_bits.c` | 208 bytes | 1,160 bytes |
+
+With the rows, the root and the hash that is 5.3 KB of flash, and about 11 KB of RAM beside what `witness.c` takes.
+
+A measuring app outside this repository runs the stage on the Flex's processor in the emulator, for one made-up key and seeds: the root and the binding values are the same as this machine's. It has not run on a device, so its time there is not known.
 
 ## Ideas tried and dropped
 
