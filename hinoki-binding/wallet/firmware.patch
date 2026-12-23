@@ -1,0 +1,10 @@
+--- a/rust/apps/zcash_hw_key/src/review.rs
++++ b/rust/apps/zcash_hw_key/src/review.rs
+@@ -70,5 +70,6 @@ pub struct Review {
+     pub outputs: Vec<ReviewedOutput>,
+     /// What the JoinSplits release that no output takes.
+     pub fee: u64,
+-    sighash: [u8; 32],
++    /// The SigHash of the transaction it shows.
++    pub sighash: [u8; 32],
+ }
