@@ -1,4 +1,4 @@
-// What the opening's last stage takes from the commitment's policy, and the basis of its trace
+// What the opening's last stages take from the commitment's policy, and the basis of the trace
 // packing. `hinoki-probe opening` writes this from the prover's key.
 
 #ifndef OPENING_LAYOUT_H
@@ -11,20 +11,15 @@
 enum {
   OPENING_QUERY_WORK = 13,  // The bits of work before a level's rows are picked.
   OPENING_TRACE_BIT = 121,  // The lowest bit of the trace's mask.
+  OPENING_FOLD_SAMPLES = 5,  // The points every fold samples.
+  OPENING_QUERIES_MOST = 58,  // The most rows a level opens.
 };
 
-// For each of the two levels: the rows of its code, how many are opened, the bits of work
-// before a fold's challenge and before a batch's, the points each fold samples, and the points
-// that bind the level's message.
-static const uint16_t OPENING_POSITIONS[2] = {8192, 8192};
+// For each of the two levels: the rows it opens, and the bits of work before a fold's
+// challenge and before a batch's.
 static const uint8_t OPENING_QUERIES[2] = {58, 33};
 static const uint8_t OPENING_FOLD_WORK[2] = {13, 13};
 static const uint8_t OPENING_BATCH_WORK[2] = {10, 9};
-static const uint8_t OPENING_FOLD_SAMPLES[2][4] = {{5, 5, 5, 5}, {5, 5, 5, 0}};
-static const uint8_t OPENING_BINDING_SAMPLES[2] = {2, 2};
-
-// The bits of a word whose sum is the word's trace.
-static const gf_t OPENING_TRACE = {0x0000000000000000, 0x8200000000000000};
 
 // The dual of the basis of bits under the trace: the trace of a bit's word times a dual word
 // is one where the two have the same place and zero elsewhere.

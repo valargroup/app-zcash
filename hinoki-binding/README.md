@@ -815,7 +815,40 @@ A sweep is seven passes, each over a window of the witness made again: a quarter
 
 Built for the Flex's processor on their own (measured, not run): the projection stage is 4,470 bytes of flash with its two readers and a state of 13,792 bytes, and the ring switch stage is 7,036 bytes and 17,568. With the five claims it reads the ring switch holds 22.8 KB, which is close to what the app has. The ring switch is about 2.3 minutes of arithmetic on a Flex (estimated from counts of products, not run), and the two stages read 16.4 MB from the host, 6 to 8 minutes at the 35 to 44 KB a second the paged prover saw. The host could fold the weights itself after the first sweep, which would cut 7.8 MB of that. Not built.
 
-What is left of the opening: the claim's last reduction to one about the committed words, and the opening of the commitment (not built).
+### The trace packing, and the masks' weights kept by the host
+
+`app/src/trace_stage.c` ends the second stream with the trace packing, 2,080 bytes: 128 values, a blinded sum and two nonces. It turns the ring switch's claim about the witness's bits into one sum over the committed words.
+
+The prover adds the witness's words up by the bits of their public weights. Here one pass over the witness does that, and the rest is arithmetic on 128 sums.
+
+The packing needs the weight of every mask the earlier stages used. The BitZ stage's 540 follow from its challenges, but a round's weight is not known until its layer ends, and the stage has no room to keep them. So it hands the host what each round and each layer leaves of them, reads that back at its end, and hands over the weights themselves (`host_record_put` and `host_record_get` in `host_data.c`).
+
+- **Every record carries a tag**: a keyed BLAKE3 hash of the stream, the record's number and its bytes, under a key that never leaves the device. A reader takes back only what the device handed over, where it handed it.
+- **The weights are public.** They follow from the proof's challenges, so the host learns nothing from holding them.
+
+`hinoki-probe stages` checks the bytes, and that a spoiled record stops the stage. Built for the Flex's processor (measured, not run): 4,514 bytes of flash and a state of 7,880 bytes.
+
+### The opening of the commitment
+
+`app/src/open_stage.c` is the rest of the proof, 43,296 bytes for the keys tried: the proof that the committed message, under the weights the packing leaves, comes to its target. It is the prover's BEEP opening, two levels of folds, each followed by rows of its code opened at places the transcript picks.
+
+The prover holds the message and the weights, 128 KB each, and folds both in place. Here:
+
+- **A fold of the first level is a few passes over the message**, made again from the key and the seeds a window of 512 folded words at a time. Four folds take 12, 6, 3 and 2 windows, and the witness is made for 12 of them.
+- **The weights are not held.** A word of the witness's bits takes its weight from its place (`open_weights.c`), a mask takes the weight its stage left, and a pad takes what the words that the mixer gives it carry. Each row of weights that a fold adds is a product over the bits of a word's place, so it is kept as its factors, 22 rows in under 4 KB.
+- **After four folds the message and the weights are 8 KB each**, and the second level folds them where they are.
+
+A level opens rows of its code with the hashes beside their paths, which needs the whole tree. So each tree is made a second time. For the first level that is the commit stage's 256 passes again. The tree meets those hashes in another order than the proof lists them, and there are too many to hold (about 15 KB), so the host keeps them under tags until the proof takes them. They are part of the proof, so the host learns nothing early.
+
+The second run of a tree must give the root the proof already has, or the stage stops.
+
+`hinoki-probe stages` now runs every stage from a key and the seeds alone: the commit stage's root and values, then each stream. For two keys the bytes are the prover's own proof, and the verifier accepts them. It also checks that a spoiled hash stops the opening.
+
+Built for the Flex's processor (measured, not run): 9,114 bytes of flash and 918 for the weights, a state of 20,800 bytes, and a deepest frame of 1,296. With the packing's claim the stage holds 22.4 KB. Its time is mostly the first tree's second run, about 6.6 minutes by the commit stage's measured time. The folds are about 45 seconds and the second level about 25 (estimated from counts, not run).
+
+What the host does for this prover, all of it public and all of it checked on the device: it holds the schedule, works out the hash circuit's weights, and keeps the masks' weights and the trees' hashes that the device hands it. No secret leaves the device, sealed or not.
+
+The app does not call these stages yet.
 
 ## Ideas tried and dropped
 

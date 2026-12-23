@@ -828,6 +828,7 @@ extern "C" {
         root: *const u8,
         mixer: *const u8,
         values: *const u8,
+        salts: *const u8,
         host: *const HostData,
         key: *const u8,
     );
@@ -842,7 +843,8 @@ extern "C" {
 }
 
 /// The bytes the app's opening stage writes for a key, after its trace stage, whose claim it
-/// takes with the commitment's root and binding values. `tags` is the key of the host's tags.
+/// takes with the commitment's root and binding values. `salts` is the seed of its second
+/// tree's salts, and `tags` the key of the host's tags.
 pub fn app_open_stage(
     key: [u8; 32],
     extra: [u8; 32],
@@ -851,6 +853,7 @@ pub fn app_open_stage(
     trace: &[u64],
     root: &[u8; 32],
     values: &[u8; 32],
+    salts: &[u8; 32],
     host: &mut Host,
     tags: &[u8; 32],
 ) -> Option<Vec<u8>> {
@@ -869,6 +872,7 @@ pub fn app_open_stage(
             root.as_ptr(),
             seeds[3].as_ptr(),
             values.as_ptr(),
+            salts.as_ptr(),
             &data,
             tags.as_ptr(),
         );

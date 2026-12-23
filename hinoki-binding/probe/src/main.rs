@@ -201,7 +201,7 @@ fn check_stages(count: u32) -> bool {
     let phone = KeySwitchAuthKey::new().expect("the statement's key");
     let core = core_key();
     let (mut verified, mut gate, mut bit, mut bitz, mut binary, mut ring) = (0, 0, 0, 0, 0, 0);
-    let (mut trace, mut open) = (0, 0);
+    let (mut trace, mut open, mut proofs) = (0, 0, 0);
     let mut spoiled = true;
     for ([key, extra, message], instance, bits, tape) in made_up(&device).take(count as usize) {
         let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
@@ -218,9 +218,11 @@ fn check_stages(count: u32) -> bool {
         let seeds = core::array::from_fn(|i| hinoki::seed(first + i as u64));
         // The root, the mixer's seed, the binding values, a nonce, and each stage's bytes,
         // the gate stage's after their length.
-        let part = |at: usize| proof[at..at + 32].try_into().expect("32 bytes");
-        let (root, mixer, values): ([u8; 32], [u8; 32], [u8; 32]) = (part(0), part(32), part(64));
-        assert_eq!(seeds[3], mixer, "the prover drew its seeds in another order");
+        let Some((root, values)) = sdk::app_commit_stage(key, extra, message, &seeds) else {
+            continue;
+        };
+        // Everything the app's stages write, in the proof's order.
+        let mut whole = [root, seeds[3], values].concat();
         let mut expected = &proof[96..];
         let Some((nonce, bytes, mut handed)) =
             sdk::app_gate_stage(key, extra, message, &seeds, &root, &values)
@@ -232,11 +234,13 @@ fn check_stages(count: u32) -> bool {
         made.extend(bytes);
         gate += u32::from(expected.starts_with(&made));
         expected = &expected[made.len()..];
+        whole.extend(&made);
         let Some((bytes, claim)) = sdk::app_bit_stage(key, extra, message, &seeds, &mut handed)
         else {
             continue;
         };
         bit += u32::from(expected.starts_with(&bytes));
+        whole.extend(&bytes);
         expected = &expected[bytes.len()..];
         let steps = hinoki::STEPS.get().expect("the step stream");
         let addresses = core.binary_addresses();
@@ -254,8 +258,10 @@ fn check_stages(count: u32) -> bool {
         let mut made = (bytes.len() as u32).to_le_bytes().to_vec();
         made.extend(bytes);
         bitz += u32::from(expected.starts_with(&made));
+        whole.extend(&made);
         // The opening's second stream, after its length.
         expected = &expected[made.len() + 4..];
+        let mut second = Vec::new();
         let Some((bytes, binary_claim)) =
             sdk::app_binary_stage(key, extra, message, &seeds, &mut opening)
         else {
@@ -263,6 +269,7 @@ fn check_stages(count: u32) -> bool {
         };
         binary += u32::from(expected.starts_with(&bytes));
         expected = &expected[bytes.len()..];
+        second.extend(&bytes);
         // A spoiled byte of the schedule or of either file of weights stops the projection
         // stage, which writes nothing: the ring switch's bytes show its claim is right.
         if verified == 1 {
@@ -299,6 +306,7 @@ fn check_stages(count: u32) -> bool {
         };
         ring += u32::from(bytes.len() == 800 && expected.starts_with(&bytes));
         expected = &expected[bytes.len()..];
+        second.extend(&bytes);
         // A weight of the BitZ stage's masks spoiled on the host stops the trace stage.
         if verified == 1 {
             host.spoil = Some((5, 1000));
@@ -317,17 +325,33 @@ fn check_stages(count: u32) -> bool {
         };
         trace += u32::from(expected.starts_with(&bytes));
         expected = &expected[bytes.len()..];
+        second.extend(&bytes);
+        // The prover's seventh seed is for its own check of the host's weights, and its eighth
+        // for the salts of the opening's second tree.
+        let salts = hinoki::seed(first + 7);
+        // A hash beside an opened path spoiled on the host stops the opening.
+        if verified == 1 {
+            host.spoil = Some((6, 100));
+            let caught = sdk::app_open_stage(
+                key, extra, message, &seeds, &trace_claim, &root, &values, &salts, &mut host, &tags,
+            )
+            .is_none();
+            println!("opening stage, a spoiled hash: {}", if caught { "stopped" } else { "NOT CAUGHT" });
+            spoiled &= caught;
+            host.spoil = None;
+        }
         let Some(bytes) = sdk::app_open_stage(
-            key, extra, message, &seeds, &trace_claim, &root, &values, &mut host, &tags,
+            key, extra, message, &seeds, &trace_claim, &root, &values, &salts, &mut host, &tags,
         ) else {
             continue;
         };
-        let same = bytes.iter().zip(expected).take_while(|(a, b)| a == b).count();
-        if same != bytes.len() {
-            println!("opening stage: {same} of {} bytes the same, of the proof's {}", bytes.len(), expected.len());
-        }
-        println!("opening stage: {} bytes made", bytes.len());
-        open += u32::from(expected.starts_with(&bytes));
+        open += u32::from(expected == bytes);
+        second.extend(&bytes);
+        whole.extend((second.len() as u32).to_le_bytes());
+        whole.extend(&second);
+        // The app's stages alone, from the key and the seeds, make the proof.
+        let accepted = phone.verify(&commitment, &message, &KeySwitchAuthProof::from_bytes(whole.clone()));
+        proofs += u32::from(accepted && whole == proof);
     }
     println!("prover core on this machine: {verified} of {count} proofs verify");
     println!("gate stage: {gate} of {count} the same bytes as the prover's proof");
@@ -337,24 +361,19 @@ fn check_stages(count: u32) -> bool {
     println!("projection and ring switch stages: {ring} of {count} the same bytes as the prover's proof");
     println!("trace stage: {trace} of {count} the same bytes as the prover's proof");
     println!("opening stage: {open} of {count} the same bytes as the prover's proof");
-    spoiled && [verified, gate, bit, bitz, binary, ring, trace, open] == [count; 8]
+    println!("the app's stages together: {proofs} of {count} proofs the prover's own, and accepted");
+    spoiled && [verified, gate, bit, bitz, binary, ring, trace, open, proofs] == [count; 9]
 }
 
 /// The app's opening_layout.h, from the prover's key.
 fn opening_layout() -> String {
     let (levels, query_work) = core_key().opening_levels();
     let (trace, dual) = DeviceKey::trace_basis();
-    let list = |values: &[usize]| values.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
-    let field = |levels: &dyn Fn(usize) -> usize| format!("{{{}, {}}}", levels(0), levels(1));
-    let samples: Vec<String> = levels
-        .iter()
-        .map(|level| {
-            // A fold more than the second level has, so both fit one table.
-            let mut samples = level.fold_samples.clone();
-            samples.resize(4, 0);
-            format!("{{{}}}", list(&samples))
-        })
-        .collect();
+    let pair = |of: &dyn Fn(usize) -> usize| format!("{{{}, {}}}", of(0), of(1));
+    // The app's opening stage is written for these shapes.
+    let samples = levels[0].fold_samples[0];
+    assert!(levels.iter().all(|level| level.fold_samples.iter().all(|&count| count == samples)));
+    assert!(levels.iter().all(|level| level.positions == 8192 && level.binding_samples == 2));
     let words: Vec<String> = dual
         .iter()
         .map(|word| {
@@ -365,7 +384,7 @@ fn opening_layout() -> String {
         .collect();
     format!(
         "\
-// What the opening's last stage takes from the commitment's policy, and the basis of its trace
+// What the opening's last stages take from the commitment's policy, and the basis of the trace
 // packing. `hinoki-probe opening` writes this from the prover's key.
 
 #ifndef OPENING_LAYOUT_H
@@ -378,20 +397,15 @@ fn opening_layout() -> String {
 enum {{
   OPENING_QUERY_WORK = {query_work},  // The bits of work before a level's rows are picked.
   OPENING_TRACE_BIT = {},  // The lowest bit of the trace's mask.
+  OPENING_FOLD_SAMPLES = {samples},  // The points every fold samples.
+  OPENING_QUERIES_MOST = {},  // The most rows a level opens.
 }};
 
-// For each of the two levels: the rows of its code, how many are opened, the bits of work
-// before a fold's challenge and before a batch's, the points each fold samples, and the points
-// that bind the level's message.
-static const uint16_t OPENING_POSITIONS[2] = {};
+// For each of the two levels: the rows it opens, and the bits of work before a fold's
+// challenge and before a batch's.
 static const uint8_t OPENING_QUERIES[2] = {};
 static const uint8_t OPENING_FOLD_WORK[2] = {};
 static const uint8_t OPENING_BATCH_WORK[2] = {};
-static const uint8_t OPENING_FOLD_SAMPLES[2][4] = {{{}}};
-static const uint8_t OPENING_BINDING_SAMPLES[2] = {};
-
-// The bits of a word whose sum is the word's trace.
-static const gf_t OPENING_TRACE = {{0x{:016x}, 0x{:016x}}};
 
 // The dual of the basis of bits under the trace: the trace of a bit's word times a dual word
 // is one where the two have the same place and zero elsewhere.
@@ -402,14 +416,10 @@ static const gf_t OPENING_DUAL[128] = {{
 #endif
 ",
         trace.trailing_zeros(),
-        field(&|i| levels[i].positions),
-        field(&|i| levels[i].queries),
-        field(&|i| levels[i].fold_work),
-        field(&|i| levels[i].batch_work),
-        samples.join(", "),
-        field(&|i| levels[i].binding_samples),
-        trace as u64,
-        (trace >> 64) as u64,
+        levels[0].queries.max(levels[1].queries),
+        pair(&|i| levels[i].queries),
+        pair(&|i| levels[i].fold_work),
+        pair(&|i| levels[i].batch_work),
         words.join("\n"),
     )
 }
