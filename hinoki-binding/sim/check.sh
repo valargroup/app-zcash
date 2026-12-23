@@ -13,9 +13,10 @@ REBUILD=1 sim/build.sh "$bits" "$slots" "$counters" 32 > build/build-normal.log 
 "build/sim-$bits-$slots-$counters-32" data build/proof.bin | grep -E "^result|^accesses|^round trips|^public|^host time"
 # The verifier a phone runs, on the prover orchard pins.
 probe/target/release/hinoki-probe verify build/proof.bin
-# The app's own witness, for other keys, and the table it follows.
+# The app's own witness and hash bits, for other keys and inputs, and the tables they follow.
 probe/target/release/hinoki-probe witness 300
 probe/target/release/hinoki-probe cells | app/order.py | cmp - app/src/order.h && echo "order.h: up to date"
+probe/target/release/hinoki-probe sites | cmp - app/src/hash_sites.h && echo "hash_sites.h: up to date"
 # The host's weights for the ring switch, spoiled three ways: each must stop the prover.
 for which in slots derived second; do
     SIM_BAD_WEIGHT=$which "build/sim-$bits-$slots-$counters-32" data 2>&1 | grep -q "^trap" \

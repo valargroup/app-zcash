@@ -43,7 +43,7 @@ A build can also keep pages in the app's own flash, between RAM and the host (`P
 - `app/` is the Ledger app. `app/src/session.h` describes the protocol. `app/src/witness.c` makes the witness, in the order `app/order.py` writes to `order.h`.
 - `host/serve.py` is the host side. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs the app in the emulator, and `host/device.sh` loads it on a Ledger and runs it there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_webusb.py` has the emulator serve WebUSB's endpoints.
 - `sim/` runs the same paged prover on the Mac with counters and a miss profile. `sim/trace.sh` checks whether page requests follow secrets, and `sim/diverge.py` finds the first access that does. `sim/check.sh` runs that and the proof check after a rebuild. `sim/profile.sh` prints where a stage's page misses come from. `sim/model.c` replays a page trace under other cache sizes and policies. `sim/public.py` compares the pages moved by runs under different secrets, to find the ones whose contents are public.
-- `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream and, for the simulator, a witness. `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard.
+- `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream and, for the simulator, a witness. `sites` writes `app/src/hash_sites.h` (see The hashes' bits without the schedule). `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard.
 - `data/` is written by `sim/data.sh` with the probe: those files for a made-up spending key, and for two more.
 
 ## Build and run
@@ -567,6 +567,20 @@ Eight and sixteen columns do not run with the Flex's cache. A pass then touches 
 At four columns the feature adds 15.5 million field multiplies, 2.7 million carry-less ones and 4.6 million powers. A power is ten multiplies, so that is about 62 million field multiplies, 17 minutes at the Flex's measured 16.6 µs. It takes 22,201 round trips off, under 5 minutes at the rates in A store in the app's flash. Both times are worked out, not run on a device. So on this prototype the feature loses about 12 minutes. It is here as a measurement: a prover that kept every secret in RAM would have to make this forest this way, and these are its counts.
 
 What the feature leaves stored: the auxiliary trees, the BitZ factors, and the witness itself, which a pass reads from paged memory.
+
+### The hashes' bits without the schedule
+
+`app/src/hash_bits.c` works out the 163,325 witness bits of the statement's four BLAKE2b hashes from the hashes' inputs, without the schedule. The app does not call it yet. It is a part for a prover that keeps nothing on its host. Such a prover makes the witness again for each pass, and can neither read 422 KB of schedule each time nor hold the 350,356 wire values an evaluation of it takes.
+
+- It runs BLAKE2b itself. For each half of a mix the circuit commits bits of up to five words: the first addition's two operands and its sum with the two bits above, or that addition's 63 carries where the message word is a constant 0, and the second addition's 63 carries. A hash's input bits come before its mixes and its digest after.
+- The circuit commits a bit only where it is neither a constant nor committed already. `app/src/hash_sites.h` says which bits those are: 9 masks, 15 kinds of mix, and the kind of each of the 480 mixes, 710 bytes in all.
+- The bits go to two runs of addresses, as the prover places them: those the word additions take from 189,052 up, and the rest from 262,144 up.
+
+`hinoki-probe sites` writes `hash_sites.h`. It has `hash_bits.c` write every bit of every word for 128 made-up inputs, and keeps the bits that are the circuit's next one, in the same run of addresses, on all of them. `hinoki-probe witness <count>` then compares what `hash_bits.c` writes with the prover's own evaluation of the schedule, bit and address, for that many other inputs. 4,000 were the same. `sim/check.sh` runs 300 and checks that `hash_sites.h` is what `sites` writes.
+
+The table comes from matching values, not from the BLAKE2b gadget's rules. Where the circuit commits a bit that is the same for every input, the table may take it from an earlier word with the same value. A bit that differed from its match on very few inputs would pass both steps. A table derived from the gadget's rules would rule that out, and has not been written.
+
+Built for the Flex's processor on its own (`arm-none-eabi-gcc -Os -mcpu=cortex-m35p`) it is 2,346 bytes, 986 of them tables, and uses 520 bytes of stack. In the app the linker leaves it out while nothing calls it, so the Flex app is the same 404,067 bytes. One call takes 9.9 microseconds on the build machine. It has not run on a device.
 
 ## Ideas tried and dropped
 

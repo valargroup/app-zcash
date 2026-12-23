@@ -1,6 +1,7 @@
-//! The app's witness.c, with the SDK calls it makes done by other libraries. See sdk/cx.h.
+//! The app's witness.c and hash_bits.c, with the SDK calls they make done by other libraries.
+//! See sdk/cx.h.
 
-use std::{cell::RefCell, slice};
+use std::{cell::RefCell, ffi::c_void, slice};
 
 use ff::{Field, PrimeField};
 use pasta_curves::{
@@ -39,6 +40,42 @@ pub fn app_witness(key: [u8; 32], extra: [u8; 32], signed_message: [u8; 32]) -> 
     let failed = unsafe { witness_write(&Input { key, extra, signed_message }, put) };
     assert_eq!(failed, 0, "the calls below do not fail");
     PARTS.take().concat()
+}
+
+/// hash_bits.h's `hash_sites_t`.
+#[repr(C)]
+pub struct HashSites {
+    pub start: [u32; 2],
+    pub masks: *const u64,
+    pub kinds: *const [u8; 10],
+    pub mixes: *const u8,
+}
+
+extern "C" {
+    /// The statement's sites, from the app's hash_sites.h.
+    pub static HASH_SITES: HashSites;
+    fn hash_bits_write(
+        sites: *const HashSites,
+        input: *const u8,
+        put: extern "C" fn(*mut c_void, u32, u64, u32),
+        to: *mut c_void,
+    );
+}
+
+/// Takes the next bits of the hashes, each with its address.
+extern "C" fn put_bits(to: *mut c_void, address: u32, bits: u64, count: u32) {
+    // SAFETY: `app_hash_bits` passes its own list.
+    let to = unsafe { &mut *to.cast::<Vec<(usize, bool)>>() };
+    to.extend((0..count).map(|i| ((address + i) as usize, bits >> i & 1 != 0)));
+}
+
+/// The bits the app works out for the four hash inputs, each with its address in the witness,
+/// in the order it writes them.
+pub fn app_hash_bits(sites: &HashSites, input: &[u8; 260]) -> Vec<(usize, bool)> {
+    let mut bits = Vec::new();
+    // SAFETY: the sites are laid out as hash_bits.h's, and `put_bits` gets the list it expects.
+    unsafe { hash_bits_write(sites, input.as_ptr(), put_bits, (&raw mut bits).cast()) };
+    bits
 }
 
 /// The SDK's hash state, which here only gathers what is hashed.

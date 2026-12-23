@@ -5,9 +5,12 @@
 //!   hinoki-probe verify <proof> [key byte]
 //!   hinoki-probe witness <count>
 //!   hinoki-probe cells
+//!   hinoki-probe sites
 //!
 //! `witness` runs the app's witness.c against orchard's witness for that many spending keys, and
-//! `cells` lists the witness cells in the order the prover reads them, for app/order.py.
+//! its hash_bits.c against the prover's own bits for that many hash inputs. `cells` lists the
+//! witness cells in the order the prover reads them, for app/order.py. `sites` writes the app's
+//! hash_sites.h.
 //!
 //! The statement is orchard's key switch authorization. The spending key is the key byte
 //! repeated, 0x17 unless given.
@@ -34,6 +37,22 @@ mod sdk;
 
 /// What the core's prover takes from the app. The probe reads a key and never proves.
 mod hinoki {
+    use std::sync::OnceLock;
+
+    /// The schedule's step stream, which a device reads from its host.
+    pub(crate) static STEPS: OnceLock<Vec<u8>> = OnceLock::new();
+
+    /// The length of the step stream.
+    pub(crate) fn steps_len() -> usize {
+        STEPS.get().expect("the step stream").len()
+    }
+
+    /// Fills `bytes` from the step stream at `offset`.
+    pub(crate) fn read_steps(offset: usize, bytes: &mut [u8]) {
+        let steps = STEPS.get().expect("the step stream");
+        bytes.copy_from_slice(&steps[offset..offset + bytes.len()]);
+    }
+
     macro_rules! device_only {
         ($($name:ident($($arg:ty),*) $(-> $result:ty)?;)*) => {$(
             pub(crate) fn $name($(_: $arg),*) $(-> $result)? {
@@ -44,8 +63,6 @@ mod hinoki {
     device_only! {
         fill_random(&mut [u8]) -> bool;
         stage(&str);
-        steps_len() -> usize;
-        read_steps(usize, &mut [u8]);
         request_weights(&[u8]);
         read_weights(bool, usize, &mut [u8]);
         select16(*const u128, usize) -> u128;
@@ -99,6 +116,164 @@ fn check_witnesses(count: u32) -> bool {
     good == count
 }
 
+/// The bytes of each of the statement's four hash inputs, and of all of them.
+const HASH_BYTES: [usize; 4] = [33, 33, 33, 161];
+const INPUT_BYTES: usize = 260;
+/// The bytes of a hash block, and the mixes that go through it.
+const BLOCK_BYTES: usize = 128;
+const MIXES: usize = 96;
+/// The widths of the words of half a mix that hash_bits.c can write: the first addition's
+/// second operand, its first, its sum with the two bits above, its carries, and the second
+/// addition's carries.
+const WIDTHS: [usize; 5] = [64, 64, 66, 63, 63];
+/// Whether each of those words is among the bits of the word additions, as are a hash's
+/// inputs, or among the rest, as is its digest.
+const RESTS: [bool; 5] = [false, false, false, true, true];
+/// The hash inputs that `sites` learns from. `witness` checks later ones.
+const SAMPLES: u32 = 128;
+
+/// Made-up hash inputs, from a counter. Every bit varies, as the circuit allows, where a
+/// spending key's inputs repeat their domain bytes.
+fn hash_input(i: u32) -> [u8; INPUT_BYTES] {
+    let mut input = [0; INPUT_BYTES];
+    blake3::Hasher::new().update(b"hash input").update(&i.to_le_bytes()).finalize_xof().fill(&mut input);
+    input
+}
+
+/// The statement's key as the prover core reads it, with the step stream its walks read.
+fn core_key() -> DeviceKey {
+    let (key, frames) = KeySwitchAuthDeviceKey::new().expect("the statement's key").into_split();
+    let key = DeviceKey::from_bytes(&key, domain(&key)).expect("the key reads back");
+    hinoki::STEPS.get_or_init(|| key.expand_schedule(&frames));
+    key
+}
+
+/// The prover's bits for the hashes of `input`, each with its address, in the circuit's order.
+fn prover_hash_bits(key: &DeviceKey, input: &[u8; INPUT_BYTES]) -> Vec<(usize, bool)> {
+    let bits: Vec<bool> =
+        input.iter().flat_map(|byte| (0..8).map(move |bit| byte >> bit & 1 != 0)).collect();
+    key.binary_witness(&bits).expect("the circuit's bits")
+}
+
+/// Checks the app's hash bits against the prover's, bit and address, for `count` hash inputs.
+fn check_hash_bits(count: u32) -> bool {
+    let key = core_key();
+    let good = (SAMPLES..SAMPLES + count)
+        .filter(|&i| {
+            let input = hash_input(i);
+            let mut expected = prover_hash_bits(&key, &input);
+            // SAFETY: the app's table is constant.
+            let mut made = sdk::app_hash_bits(unsafe { &sdk::HASH_SITES }, &input);
+            expected.sort_unstable();
+            made.sort_unstable();
+            made == expected
+        })
+        .count();
+    println!("hash_bits.c: {good} of {count} the same as the prover's");
+    good == count as usize
+}
+
+/// The app's hash_sites.h: which bits of the words hash_bits.c works out are in the witness.
+///
+/// The circuit commits a bit of a word only where it is neither a constant nor already
+/// committed, which follows from the hashes' constants and input lengths. This has hash_bits.c
+/// write every bit of every word for `SAMPLES` inputs, and keeps the bits that are the
+/// circuit's next one on all of them and in the same run of addresses.
+fn hash_sites() -> String {
+    let key = core_key();
+    let blocks: usize = HASH_BYTES.iter().map(|bytes| bytes.div_ceil(BLOCK_BYTES)).sum();
+    let (masks, kinds) = ([0u64, !0, !0 >> 1], [[1u8, 1, 1, 2, 2, 1, 1, 1, 2, 2]]);
+    let mixes = vec![0u8; blocks * MIXES];
+    let every = sdk::HashSites {
+        start: [0; 2],
+        masks: masks.as_ptr(),
+        kinds: kinds.as_ptr(),
+        mixes: mixes.as_ptr(),
+    };
+    // A bit's values over the samples, for the circuit's bits and for the app's.
+    let (mut circuit, mut app, mut addresses) = (Vec::new(), Vec::new(), Vec::new());
+    for sample in 0..SAMPLES {
+        let input = hash_input(sample);
+        let expected = prover_hash_bits(&key, &input);
+        let made = sdk::app_hash_bits(&every, &input);
+        circuit.resize(expected.len(), 0u128);
+        app.resize(made.len(), 0u128);
+        addresses = expected.iter().map(|&(address, _)| address).collect();
+        for (values, (_, bit)) in circuit.iter_mut().zip(expected) {
+            *values |= u128::from(bit) << sample;
+        }
+        for (values, (_, bit)) in app.iter_mut().zip(made) {
+            *values |= u128::from(bit) << sample;
+        }
+    }
+    // The next bit of the circuit and of the app, the first address of each run, and the next
+    // address of the word additions' run. A bit with another address is in the rest.
+    let (mut slot, mut bit) = (0, 0);
+    let mut start = [None; 2];
+    let mut next_word = addresses[0];
+    // Which of the app's next `width` bits are the circuit's, as a mask and a count.
+    let mut take = |width: usize, rest: bool| -> (u128, usize) {
+        let (mut mask, before) = (0, slot);
+        for i in 0..width {
+            let found = circuit.get(slot) == Some(&app[bit]);
+            if found && (addresses[slot] != next_word) == rest {
+                mask |= 1u128.checked_shl(i as u32).unwrap_or(0);
+                start[usize::from(rest)].get_or_insert(addresses[slot]);
+                next_word += usize::from(!rest);
+                slot += 1;
+            }
+            bit += 1;
+        }
+        (mask, slot - before)
+    };
+    let (mut masks, mut kinds, mut mixes) = (vec![0u64], Vec::<[u8; 10]>::new(), Vec::new());
+    for bytes in HASH_BYTES {
+        assert_eq!(take(bytes * 8, false).1, bytes * 8, "an input bit");
+        for _ in 0..bytes.div_ceil(BLOCK_BYTES) * MIXES {
+            let mut kind = [0; 10];
+            for (word, index) in kind.iter_mut().enumerate() {
+                let (width, rest) = (WIDTHS[word % 5], RESTS[word % 5]);
+                let (mask, _) = take(width, rest);
+                // hash_bits.c writes a sum whole or not at all.
+                assert!(width != 66 || mask == 0 || mask == (1 << 66) - 1, "part of a sum");
+                let mask = mask as u64;
+                *index = masks.iter().position(|&known| known == mask).unwrap_or_else(|| {
+                    masks.push(mask);
+                    masks.len() - 1
+                }) as u8;
+            }
+            mixes.push(kinds.iter().position(|known| known == &kind).unwrap_or_else(|| {
+                kinds.push(kind);
+                kinds.len() - 1
+            }) as u8);
+        }
+        assert_eq!(take(512, true).1, 512, "a digest bit");
+    }
+    assert_eq!(slot, circuit.len(), "the circuit has bits hash_bits.c does not write");
+    assert!(masks.len() <= 256 && kinds.len() <= 256, "an index does not fit a byte");
+
+    let row = |values: &[String]| format!("    {},\n", values.join(", "));
+    let mut out = String::from("// Written by hinoki-probe sites. See hash_bits.h.\n");
+    out += "static const uint64_t SITE_MASKS[] = {\n";
+    for masks in masks.chunks(4) {
+        out += &row(&masks.iter().map(|mask| format!("{mask:#018x}")).collect::<Vec<_>>());
+    }
+    out += "};\nstatic const uint8_t SITE_KINDS[][HASH_BITS_WORDS] = {\n";
+    for kind in &kinds {
+        out += &row(&[format!("{{{}}}", kind.map(|index| index.to_string()).join(", "))]);
+    }
+    out += "};\nstatic const uint8_t SITE_MIXES[] = {\n";
+    for mixes in mixes.chunks(24) {
+        out += &row(&mixes.iter().map(u8::to_string).collect::<Vec<_>>());
+    }
+    let start = start.map(|address| address.expect("a bit in each run"));
+    out += &format!(
+        "}};\nconst hash_sites_t HASH_SITES = {{{{{}, {}}}, SITE_MASKS, SITE_KINDS, SITE_MIXES}};\n",
+        start[0], start[1]
+    );
+    out
+}
+
 /// The transcript domain that a device key's bytes name, after their format version.
 fn domain(key: &[u8]) -> &'static [u8] {
     let (domain, _): (&[u8], _) = postcard::take_from_bytes(&key[1..]).expect("a device key");
@@ -147,7 +322,11 @@ fn main() -> ExitCode {
         }
         Some("witness") => {
             let count = args[2].parse().expect("a count");
-            ExitCode::from(u8::from(!check_witnesses(count)))
+            ExitCode::from(u8::from(!(check_witnesses(count) & check_hash_bits(count))))
+        }
+        Some("sites") => {
+            print!("{}", hash_sites());
+            ExitCode::SUCCESS
         }
         Some("cells") => {
             let (key, _) = KeySwitchAuthDeviceKey::new().expect("the statement's key").into_split();
@@ -162,6 +341,7 @@ fn main() -> ExitCode {
             eprintln!("       hinoki-probe verify <proof> [key byte]");
             eprintln!("       hinoki-probe witness <count>");
             eprintln!("       hinoki-probe cells");
+            eprintln!("       hinoki-probe sites");
             ExitCode::from(2)
         }
     }

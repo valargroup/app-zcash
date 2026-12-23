@@ -376,6 +376,25 @@ impl DeviceKey {
             .collect()
     }
 
+    /// The binary circuit's bits for `inputs` in slot order, each with its address in the
+    /// packed witness.
+    ///
+    /// Ledger: `hinoki-probe` checks the app's `hash_bits.c` against these.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn binary_witness(&self, inputs: &[bool]) -> Result<Vec<(usize, bool)>, &'static str> {
+        let relation = &self.key.relation;
+        let placement = relation
+            .separated_binary
+            .as_ref()
+            .ok_or("the key's binary witness is not separated")?;
+        let bits = relation.binary.evaluate(inputs)?;
+        Ok(bits
+            .into_iter()
+            .enumerate()
+            .map(|(slot, bit)| (placement.address(slot), bit))
+            .collect())
+    }
+
     /// Splits the key into the bytes [`DeviceKey::to_bytes`] writes, with the
     /// binary schedule's zstd frames moved out, and those frames in the form
     /// a device build reads them back in from: the frame count, each frame's
