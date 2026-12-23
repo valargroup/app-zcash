@@ -68,6 +68,13 @@ impl TraceBasis {
     }
 }
 
+/// Ledger: the trace's mask and the dual basis, for `hinoki-probe trace` to write the app's
+/// table of them from.
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::plonk::hinoki) fn basis() -> (u128, [F; LANES]) {
+    (BASIS.trace, BASIS.dual)
+}
+
 /// The claim is a tensor-weighted sum of the witness bits plus an ordinary
 /// field-linear form in the auxiliary sumcheck masks.
 pub(super) struct Claim<'a> {

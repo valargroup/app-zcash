@@ -55,15 +55,12 @@ static uint32_t entry(const uint16_t moved[][2], uint32_t count, uint32_t lane, 
   return index / (COMMIT_FINAL_LANES - 1) * COMMIT_FINAL_LANES + offset + (offset >= lane);
 }
 
-// The mixer, as the prover's `Layout::visit`: for each word from COMMIT_MIXED on, a lane after
-// the other, draws a pad outside the word's lane that no other word of the lane takes, and a
-// scale that is not zero. Hands on the pad times the scale. The draws are public.
-static void mix(const commit_seeds_t* seeds, commit_put_t put, void* to) {
-  stream_t stream = {.input = seeds->mixer, .input_length = sizeof(seeds->mixer)};
-  blake3_chunk_t pads;
+void commit_mixer(const uint8_t seed[32], commit_mix_t visit, void* to) {
+  // As the prover's `Layout::visit`: for each word from COMMIT_MIXED on, draws a pad outside
+  // the word's lane that no other word of the lane takes, and a scale that is not zero.
+  stream_t stream = {.input = seed, .input_length = 32};
   uint16_t moved[DRAWS][2];
   blake3_chunk_derived(&stream.mode, "Halo2 BEEP compact mixer v1");
-  blake3_chunk_keyed(&pads, seeds->pads);
   for (uint32_t lane = 0; lane < COMMIT_FINAL_LANES; lane++) {
     uint32_t count = 0;
     // The pads in this lane are out.
@@ -71,7 +68,7 @@ static void mix(const commit_seeds_t* seeds, commit_put_t put, void* to) {
     for (uint32_t i = 0; i < DRAWS; i++) {
       uint32_t draw[2];
       uint32_t remaining = available - i;
-      gf_t scale, pad;
+      gf_t scale;
       take(&stream, draw, sizeof(draw));
       // The draw as a 64-bit number, modulo `remaining`, in 32-bit steps.
       uint32_t radix = (0xffffffff % remaining + 1) % remaining;
@@ -91,11 +88,41 @@ static void mix(const commit_seeds_t* seeds, commit_put_t put, void* to) {
       do {
         take(&stream, &scale, sizeof(scale));
       } while ((scale.lo | scale.hi) == 0);
-      blake3_chunk_output(&pads, NULL, 0, chosen * sizeof(gf_t), (uint8_t*)&pad, sizeof(pad));
-      put(to, COMMIT_MIXED + lane + i * COMMIT_FINAL_LANES, gf_mul(pad, scale));
+      visit(to, COMMIT_MIXED + lane + i * COMMIT_FINAL_LANES, chosen, scale);
     }
   }
+}
+
+// Where the mixer's products go.
+typedef struct {
+  blake3_chunk_t pads;
+  commit_put_t put;
+  void* to;
+} mix_t;
+
+// A `commit_mix_t` for a `mix_t`: hands on the pad times the scale.
+static void mix_put(void* to, uint32_t at, uint32_t pad, gf_t scale) {
+  mix_t* m = to;
+  gf_t word;
+  blake3_chunk_output(&m->pads, NULL, 0, pad * sizeof(gf_t), (uint8_t*)&word, sizeof(word));
+  m->put(m->to, at, gf_mul(word, scale));
+}
+
+// Hands on what the mixer adds to each word from COMMIT_MIXED on.
+static void mix(const commit_seeds_t* seeds, commit_put_t put, void* to) {
+  mix_t m = {.put = put, .to = to};
+  blake3_chunk_keyed(&m.pads, seeds->pads);
+  commit_mixer(seeds->mixer, mix_put, &m);
+  explicit_bzero(&m, sizeof(m));
+}
+
+gf_t commit_pad(const commit_seeds_t* seeds, uint32_t index) {
+  blake3_chunk_t pads;
+  gf_t word;
+  blake3_chunk_keyed(&pads, seeds->pads);
+  blake3_chunk_output(&pads, NULL, 0, index * sizeof(gf_t), (uint8_t*)&word, sizeof(word));
   explicit_bzero(&pads, sizeof(pads));
+  return word;
 }
 
 void commit_tail(const commit_seeds_t* seeds, uint32_t offset, void* out, uint32_t length) {
@@ -215,6 +242,11 @@ gf_t commit_mask(const commit_seeds_t* seeds, uint32_t index) {
   }
   explicit_bzero(&stream, sizeof(stream));
   return word;
+}
+
+void commit_message_tail(const commit_seeds_t* seeds, commit_put_t put, void* to) {
+  pad_pallas(seeds, put, to);
+  pad_tail(seeds, put, to);
 }
 
 int commit_message_write(const commit_seeds_t* seeds, commit_put_t put, void* to) {

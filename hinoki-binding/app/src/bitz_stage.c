@@ -105,8 +105,17 @@ static gf_t round_send(bitz_stage_t* s, const commit_seeds_t* seeds, gf_t y, gf_
   gf_t x = exchange_scalar(&s->stream);
   // The claim's weight, x / y. The endpoint's then comes to one more.
   gf_t prior = gf_is_zero(y) ? gf_add(GF_ONE, x) : gf_mul(x, gf_inverse(y));
+  gf_t square = gf_mul(x, gf_add(GF_ONE, x));
   s->claim = gf_add(gf_mul(s->claim, prior), gf_mul(endpoint, gf_add(GF_ONE, prior)));
-  s->claim = gf_add(s->claim, gf_mul(high, gf_mul(x, gf_add(GF_ONE, x))));
+  s->claim = gf_add(s->claim, gf_mul(high, square));
+  // The two masks' weights are the values' here times the claim's in the layer's later
+  // rounds: the product over the whole layer, less the rounds so far. A zero weight, once in
+  // 2^128 runs, stops the stage.
+  s->prefix = gf_mul(s->prefix, prior);
+  s->lost |= gf_is_zero(s->prefix);
+  gf_t rest = gf_inverse(s->prefix);
+  gf_t note[2] = {gf_mul(gf_add(GF_ONE, prior), rest), gf_mul(square, rest)};
+  s->lost |= host_record_put(s->host, s->key, HOST_ROUNDS, s->round - 1, note, sizeof(note));
   return x;
 }
 
@@ -131,6 +140,10 @@ static gf_t layer_send(bitz_stage_t* s, const commit_seeds_t* seeds, gf_t left, 
   exchange_field(&s->stream, kept[2]);
   gf_t next = exchange_scalar(&s->stream);
   s->claim = gf_join(left, right, next);
+  gf_t note[5] = {left, right, tau, next, s->prefix};
+  s->lost |= host_record_put(s->host, s->key, HOST_LAYERS, s->layer, note, sizeof(note));
+  s->prefix = GF_ONE;
+  s->firsts[s->layer + 1] = (uint8_t)s->round;
   return next;
 }
 
@@ -421,17 +434,73 @@ static gf_t join_products(gf_t low, gf_t high, gf_t sum, gf_t at) {
   return gf_add(low, gf_mul(at, inner));
 }
 
+// Adds a weight to the rounds' record of HOST_MASKS or, for `products`, to the layers', and
+// hands the record over once it is full. The rounds' masks come first.
+static void record_add(bitz_stage_t* s, uint32_t products, gf_t weight) {
+  gf_t* record = s->work.masks.records[products];
+  uint32_t filled = s->work.masks.filled[products]++;
+  record[filled % HOST_MASKS_RECORD] = weight;
+  if (filled % HOST_MASKS_RECORD == HOST_MASKS_RECORD - 1) {
+    uint32_t index = (products ? BITZ_MASK_PRODUCTS : 0) / HOST_MASKS_RECORD +
+                     filled / HOST_MASKS_RECORD;
+    s->lost |= host_record_put(s->host, s->key, HOST_MASKS, index, record,
+                               HOST_MASKS_RECORD * sizeof(gf_t));
+  }
+}
+
 // Sets the claim's target once the last layer is done: what the rounds left, the layers'
-// checks under a last block of challenges, and the checks' constant leaves.
-static void finish(bitz_stage_t* s) {
+// checks under a last block of challenges, and the checks' constant leaves. Hands the host
+// the masks' weights, as the prover's `State::finish` leaves them: each check's weight is its
+// challenge, and a layer's first check carries the claim its rounds left.
+static __attribute__((noinline)) void finish(bitz_stage_t* s) {
   gf_t target = s->claim;
+  // The weights of a layer's product masks wait for the next layer's: the two children go on
+  // into its claim, the left times `joined[0]` and the right times `joined[1]`.
+  gf_t* held = s->work.masks.held;
+  gf_t* joined = s->work.masks.joined;
+  memset(&s->work.masks, 0, sizeof(s->work.masks));
   exchange_work(&s->stream, 4 * BITZ_LAYERS);
   for (uint32_t layer = 0; layer < BITZ_LAYERS; layer++) {
     const gf_t* kept = s->products[layer];
-    target = gf_add(target, gf_mul(exchange_draw(&s->stream), kept[0]));
-    target = gf_add(target, gf_mul(exchange_draw(&s->stream), kept[1]));
-    target = gf_add(target, gf_mul(exchange_draw(&s->stream), kept[2]));
-    target = gf_add(target, gf_mul(exchange_draw(&s->stream), gf_mul(kept[1], kept[2])));
+    gf_t batch[4], note[5], round[2];
+    for (int i = 0; i < 4; i++) {
+      batch[i] = exchange_draw(&s->stream);
+    }
+    target = gf_add(target, gf_mul(batch[0], kept[0]));
+    target = gf_add(target, gf_mul(batch[1], kept[1]));
+    target = gf_add(target, gf_mul(batch[2], kept[2]));
+    target = gf_add(target, gf_mul(batch[3], gf_mul(kept[1], kept[2])));
+    s->lost |= host_record_get(s->host, s->key, HOST_LAYERS, layer, note, sizeof(note));
+    gf_t left = note[0], right = note[1], tau = note[2], next = note[3];
+    // What the layer's rounds make of the claim they start from, under the layer's check.
+    gf_t scale = gf_mul(note[4], batch[0]);
+    for (uint32_t i = s->firsts[layer]; i < s->firsts[layer + 1]; i++) {
+      s->lost |= host_record_get(s->host, s->key, HOST_ROUNDS, i, round, sizeof(round));
+      record_add(s, 0, gf_mul(round[0], scale));
+      record_add(s, 0, gf_mul(round[1], scale));
+    }
+    if (layer > 0) {
+      held[0] = gf_add(held[0], gf_mul(joined[0], scale));
+      held[1] = gf_add(held[1], gf_mul(joined[1], scale));
+      for (int i = 0; i < 6; i++) {
+        record_add(s, 1, held[i]);
+      }
+    }
+    // The two triples: a product a b = c and a second that checks it, a' b' = c'.
+    held[0] = gf_add(gf_mul(batch[0], right), batch[1]);
+    held[1] = gf_add(gf_mul(batch[0], left), batch[2]);
+    held[2] = gf_add(batch[0], batch[3]);
+    held[3] = gf_mul(tau, gf_add(batch[1], gf_mul(kept[2], batch[3])));
+    held[4] = gf_add(batch[2], gf_mul(kept[1], batch[3]));
+    held[5] = gf_mul(tau, batch[3]);
+    joined[0] = gf_add(GF_ONE, next);
+    joined[1] = next;
+  }
+  // The last layer's children go into the claim itself.
+  held[0] = gf_add(held[0], joined[0]);
+  held[1] = gf_add(held[1], joined[1]);
+  for (int i = 0; i < 6; i++) {
+    record_add(s, 1, held[i]);
   }
   // A check's first leaf is a constant, in the first row of its lane.
   gf_t row = GF_ONE;
@@ -563,8 +632,11 @@ static int announce(bitz_stage_t* s, const commit_seeds_t* seeds) {
 
 void bitz_stage_start(bitz_stage_t* s, const uint8_t context[32], const uint8_t root[32],
                       const uint8_t mixer[32], const uint8_t values[32],
-                      const gate_claim_t* gates, const bit_claim_t* bits) {
+                      const gate_claim_t* gates, const bit_claim_t* bits,
+                      const uint8_t key[32]) {
   memset(s, 0, sizeof(*s));
+  memcpy(s->key, key, sizeof(s->key));
+  s->prefix = GF_ONE;
   exchange_start(&s->stream, "Halo2 BitZ Akita reduction v1", context, root, mixer, values);
   exchange_follow(&s->opening, "Halo2 BitZ ring switch v1", context, root, mixer, values,
                   BITZ_STAGE_PROOF);
@@ -574,9 +646,10 @@ void bitz_stage_start(bitz_stage_t* s, const uint8_t context[32], const uint8_t 
 }
 
 bitz_stage_result_t bitz_stage_pass(bitz_stage_t* s, const witness_input_t* input,
-                                    const commit_seeds_t* seeds, uint8_t out[BITZ_STAGE_OUT],
-                                    uint32_t* length) {
+                                    const commit_seeds_t* seeds, const host_data_t* host,
+                                    uint8_t out[BITZ_STAGE_OUT], uint32_t* length) {
   int failed = 0, done = 0;
+  s->host = host;
   s->stream.out = out;
   s->stream.length = 0;
   s->stream.next = &s->opening;
@@ -613,6 +686,7 @@ bitz_stage_result_t bitz_stage_pass(bitz_stage_t* s, const witness_input_t* inpu
     }
   }
   *length = s->stream.length;
+  failed |= s->lost != 0;
   return failed ? BITZ_STAGE_FAILED : done ? BITZ_STAGE_DONE : BITZ_STAGE_MORE;
 }
 

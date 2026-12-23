@@ -62,6 +62,21 @@ pub(in crate::plonk::hinoki) struct Policy {
     data_words: usize,
 }
 
+/// Ledger: a level's code and what its rounds draw. See `Policy::opening_levels`.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct OpeningLevel {
+    /// The rows of the level's code, and how many of them are opened.
+    pub positions: usize,
+    pub queries: usize,
+    /// The bits of work before a fold's challenge and before a batch's.
+    pub fold_work: usize,
+    pub batch_work: usize,
+    /// The points each fold samples the message at.
+    pub fold_samples: Vec<usize>,
+    /// The points that bind the level's message.
+    pub binding_samples: usize,
+}
+
 struct Security {
     positions: usize,
     list: usize,
@@ -208,6 +223,38 @@ impl Policy {
     pub(in crate::plonk::hinoki) fn mixer(&self) -> (usize, usize) {
         let layout = self.mask_layout();
         (layout.active, layout.final_lanes)
+    }
+
+    /// Ledger: what the opening takes from the policy at each of its two levels, for
+    /// `hinoki-probe layout` to write the app's opening_layout.h from. The second is the
+    /// query work.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::plonk::hinoki) fn opening_levels(&self) -> ([OpeningLevel; 2], usize) {
+        let mut log = self.packed_log;
+        let levels = core::array::from_fn(|level| {
+            let params = self.params(level, log);
+            let security = self.security(&params, level);
+            let binding_samples = if level == 0 {
+                BINDING_SAMPLES
+            } else {
+                security.binding_samples(log)
+            };
+            let fold_samples = (0..self.levels[level].lanes_log)
+                .map(|_| {
+                    log -= 1;
+                    security.fold_samples(log)
+                })
+                .collect();
+            OpeningLevel {
+                positions: security.positions,
+                queries: security.queries,
+                fold_work: security.fold_work,
+                batch_work: security.batch_work,
+                fold_samples,
+                binding_samples,
+            }
+        });
+        (levels, self.query_work)
     }
 
     pub(super) fn initial_params(&self) -> Code {

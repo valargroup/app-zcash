@@ -10,6 +10,8 @@ mod gkr;
 mod ring_switch;
 
 pub(super) use self::beep::{Binding, Policy};
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::plonk::hinoki) use self::{beep::OpeningLevel, ring_switch::trace_basis};
 pub(super) use self::gkr::transcript_masks::{Layout as CircuitMasks, State as MaskState};
 use self::{
     beep::PackedClaim,

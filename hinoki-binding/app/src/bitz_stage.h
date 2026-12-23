@@ -18,6 +18,7 @@
 #define BITZ_STAGE_H
 
 #include "bitz_checks.h"
+#include "host_data.h"
 #include "witness_window.h"
 
 enum {
@@ -32,6 +33,7 @@ enum {
                 BITZ_ROWS_LOG * (BITZ_ROWS_LOG - 1) / 2,
   // The masks: two for each round, then six for each layer's product.
   BITZ_MASK_PRODUCTS = 2 * BITZ_ROUNDS,
+  BITZ_MASKS = BITZ_MASK_PRODUCTS + 6 * BITZ_LAYERS,
   // A sweep's passes: the witness's windows, the folds' trees, and each check's tree.
   BITZ_SWEEP_PASSES = WITNESS_ROWS_STEP + 1 + BITZ_CHECKS,
   // The sweeps: one for the folds, then 51 over the layers.
@@ -94,25 +96,45 @@ typedef struct {
       bitz_pads_t pads;
       gf_t table[8][BITZ_TREES];  // The trees' lanes of the table.
     } trees;
+    // As the stage ends, the masks' weights on their way to the host: the rounds' next
+    // record and the layers', and a layer's that wait for the next layer.
+    struct {
+      gf_t records[2][HOST_MASKS_RECORD];
+      uint32_t filled[2];
+      gf_t held[6], joined[2];
+    } masks;
   } work;
   uint32_t folded;  // Whether the folds are announced.
   uint32_t layer;
   uint32_t bound;  // The row coordinates the layer's rounds have bound.
   uint32_t pass;   // The passes done of the sweep.
   uint32_t round;  // The rounds done.
+  // For the masks' weights, which the stage hands to the host: see `bitz_stage_start`.
+  const host_data_t* host;
+  uint8_t key[32];
+  gf_t prefix;                         // The product of the claim's weights in the layer so far.
+  uint8_t firsts[BITZ_LAYERS + 1];     // Each layer's first round.
+  uint32_t lost;                       // Whether the host failed.
 } bitz_stage_t;
 
 // Starts the stage from the bit stage's claim and the gate stage's, which are read until the
 // stage ends. `context` is 32 bytes drawn from the proof's transcript after the bit stage.
+//
+// The claim the stage leaves has a weight for each of its BITZ_MASKS masks. They are public
+// and follow from the stream's challenges, but a round's are not known until its layer ends
+// and the stage has no room to keep them. So it hands the host what each round and layer
+// leaves of them, and at its end reads that back and hands over the weights themselves, as
+// HOST_MASKS. Every record is under a tag made with `key`, a secret of this run alone.
 void bitz_stage_start(bitz_stage_t* s, const uint8_t context[32], const uint8_t root[32],
                       const uint8_t mixer[32], const uint8_t values[32],
-                      const gate_claim_t* gates, const bit_claim_t* bits);
+                      const gate_claim_t* gates, const bit_claim_t* bits,
+                      const uint8_t key[32]);
 
 // Runs the next pass. Sets `out` and `length` to the bytes of the reduction's stream that the
 // pass made, which follow the earlier passes'.
 bitz_stage_result_t bitz_stage_pass(bitz_stage_t* s, const witness_input_t* input,
-                                    const commit_seeds_t* seeds, uint8_t out[BITZ_STAGE_OUT],
-                                    uint32_t* length);
+                                    const commit_seeds_t* seeds, const host_data_t* host,
+                                    uint8_t out[BITZ_STAGE_OUT], uint32_t* length);
 
 // Writes the claim once the stage is done, and the transcript of the opening's second stream,
 // which has taken all of this one. Forgets the rest.

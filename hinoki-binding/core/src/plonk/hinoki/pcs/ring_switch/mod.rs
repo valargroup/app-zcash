@@ -15,6 +15,8 @@ use super::{
 };
 
 pub(super) use self::trace_packing::MASK_WORDS;
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::plonk::hinoki) use self::trace_packing::basis as trace_basis;
 
 const LANES: usize = 1 << PACKING_LOG;
 

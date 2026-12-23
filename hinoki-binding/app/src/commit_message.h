@@ -42,6 +42,20 @@ typedef void (*commit_put_t)(void* to, uint32_t at, gf_t word);
 // that pad again. A caller here starts over from new seeds, which gives pads as random.
 int commit_message_write(const commit_seeds_t* seeds, commit_put_t put, void* to);
 
+// Hands `put` the data's words between the witness's bits and the masks, without the pads the
+// mixer adds: the bridge's pads and the Pallas pads.
+void commit_message_tail(const commit_seeds_t* seeds, commit_put_t put, void* to);
+
+// What the mixer adds to the message's word `at`: pad `pad` times `scale`. All public.
+typedef void (*commit_mix_t)(void* to, uint32_t at, uint32_t pad, gf_t scale);
+
+// Hands `visit` the mixer's draws for a seed, a lane after the other and a lane's words in
+// order: COMMIT_WORDS - COMMIT_MIXED draws.
+void commit_mixer(const uint8_t seed[32], commit_mix_t visit, void* to);
+
+// Pad `index` of the COMMIT_PADS at the message's start.
+gf_t commit_pad(const commit_seeds_t* seeds, uint32_t index);
+
 // Pallas pad `index` of the COMMIT_PALLAS_COUNT the message holds: a value of Pallas's base
 // field from its place in the stream, or for the third of a three the product of the two
 // before it. The sumcheck over that field masks its messages with these.

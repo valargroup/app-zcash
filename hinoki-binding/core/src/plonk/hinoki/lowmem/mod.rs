@@ -510,6 +510,20 @@ impl DeviceKey {
         }
     }
 
+    /// Ledger: what the opening takes from the policy at each of its two levels, and the
+    /// query work. See `Policy::opening_levels`.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn opening_levels(&self) -> ([super::pcs::OpeningLevel; 2], usize) {
+        self.key.beep.opening_levels()
+    }
+
+    /// Ledger: the trace's mask and the dual basis of the opening's trace packing.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn trace_basis() -> (u128, Vec<[u8; 16]>) {
+        let (trace, dual) = super::pcs::trace_basis();
+        (trace, dual.iter().map(|word| word.to_bytes()).collect())
+    }
+
     /// The binary circuit's bits for `inputs` in slot order, each with its address in the
     /// packed witness.
     ///

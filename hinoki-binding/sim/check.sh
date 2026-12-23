@@ -30,6 +30,7 @@ probe/target/release/hinoki-probe steps | cmp - app/src/cell_steps.h && echo "ce
 app/bitz_table.py | cmp - app/src/bitz_powers.h && echo "bitz_powers.h: up to date"
 probe/target/release/hinoki-probe pin | cmp - app/src/steps_pin.h && echo "steps_pin.h: up to date"
 probe/target/release/hinoki-probe bindings | cmp - app/src/bindings.h && echo "bindings.h: up to date"
+probe/target/release/hinoki-probe opening | cmp - app/src/opening_layout.h && echo "opening_layout.h: up to date"
 # The host's weights for the ring switch, spoiled three ways: each must stop the prover.
 for which in slots derived second; do
     SIM_BAD_WEIGHT=$which "build/sim-$bits-$slots-$counters-32" data 2>&1 | grep -q "^trap" \
