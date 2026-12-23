@@ -2,11 +2,15 @@
 
 A Ledger Nano S Plus has 40 KB of RAM. The low-memory Hinoki prover needs several megabytes. This prototype runs the prover on the Ledger anyway by keeping 25 KB of the prover's memory in RAM and parking the rest on the host, one encrypted 256-byte page at a time.
 
-The proof is orchard's key switch authorization, the one a Keystone makes. The app works out its witness from a spending key on the device, and orchard's verifier, which a phone runs, accepts the proof. That is so in Ledger's emulator (Speculos), as a Nano S Plus app and as a Flex app, both under the SDK's 400 KB. The build here takes only ordinary APDUs.
+The proof is orchard's key switch authorization, the one a Keystone makes. In Ledger's emulator (Speculos), a Flex build pairs with Vizor's key switch demo as a Keystone would, with keys from the device's own seed. It checks the demo's key switch, shows it, proves it once approved, and the demo's chain accepts the transaction. That build is a test build. At 675,427 bytes it is over the 409,600 an app may have (see Flash by piece).
 
-A real Flex made this proof, witness and all, in 87 minutes 38 seconds on 22 December (measured), over the SDK's WebUSB interface with a patch that makes it faster. The patch is to Ledger's SDK, and is kept as a separate change on top of this one. With the SDK as it is, this version has not been timed. The version before it took 106 minutes 19 seconds that way and 85 minutes 43 seconds with the patch, for about the same number of requests. That version had an older copy of the prover, an older statement of about the same size and a witness read from a file, and most of the device times in this file are of it. It is not safe to ship. See Limits.
+A real Flex made the proof, witness and all, in 87 minutes 38 seconds on 22 December (measured), over the SDK's WebUSB interface with a patch that makes it faster. The patch is to Ledger's SDK, and is kept as a separate change on top of this one. That run had a made-up key, and neither the wallet's request nor the digests below, which no device has run. The version before it took 106 minutes 19 seconds that way and 85 minutes 43 seconds with the patch, for about the same number of requests. That version had an older copy of the prover, an older statement of about the same size and a witness read from a file, and most of the device times in this file are of it. It is not safe to ship. See Limits.
 
 ## How it works
+
+The wallet sends the bytes it would show a Keystone as QR codes: a request to pair, or a key switch. The host passes them to the app and carries the response back. The Keystone firmware's own crate reads and checks a request (`wallet/`), compiled and paged like the prover. For a key switch it rebuilds the JoinSplits from their notes, checks that the transaction registers this device's key commitment, and computes the SigHash itself. The user then sees the new Bonsai key, what is spent, each output and the fee. Only after approval does the prover start, over that SigHash.
+
+The spending key is ZIP 32 account 0 of the device's seed, as on a Keystone. The app derives it, the viewing key and the Bonsai key's secret in C (`device_keys` in `app/src/witness.c`). The Bonsai public key is worked out in the wallet module, whose memory leaves the device only sealed. The spending key itself never enters paged memory.
 
 The prover is halo2's device prover, the one a Keystone's firmware depends on, compiled to WebAssembly and then to C with `wasm2c`. Every memory access in the generated C goes through a small page cache instead of a flat array. On a miss the app asks the host for the page and, if it needs the room, hands a page back.
 
@@ -18,7 +22,7 @@ When the prover frees a buffer, the allocator tells the page cache. Those pages 
 
 Field arithmetic in GF(2^128) runs natively, outside the paged memory.
 
-The witness is made on the device, so the host never has it. `app/src/witness.c` takes the spending key through the statement's four BLAKE2b hashes, the reductions of three of them, and one curve multiplication in 64 steps, and writes the 6,986 values the prover reads straight into its memory. The hashes and the curve are the operating system's. See The witness.
+The witness is made on the device, so the host never has it. `app/src/witness.c` takes the spending key through the statement's four BLAKE2b hashes, the reductions of three of them, and one curve multiplication in 64 steps, and writes the 6,994 values the prover reads straight into its memory. The hashes and the curve are the operating system's. See The witness.
 
 The circuit's schedule is public. The host expands it once into a stream of steps in evaluation order, and the device reads it a step at a time. It never decodes a schedule chunk into paged memory. The stream is 422 KB. See The step stream.
 
@@ -38,11 +42,13 @@ A build can also keep pages in the app's own flash, between RAM and the host (`P
 
 ## Layout
 
+- `wallet/` is the wallet module, a small crate around the Keystone firmware's `zcash_hw_key`, which `wallet/firmware.sh` fetches at a pinned commit. `app/src/wallet.c` gives it the keys and the screens.
+- `phone/` is the wallet's side: Vizor's key switch demo, its phone and its chain, with the app in the Keystone's place.
 - `core/` is the prover as a `wasm32` library. `core/src/plonk/hinoki` is halo2's prover, at the path its own visibility rules expect. The changes made for the Ledger are marked `Ledger:`.
 - `rt/` is the paged memory (`pg_cache.c`), the hooks that point `wasm2c`'s loads and stores at it, and the native field arithmetic (`gf.c`). `rt/prover_wasm.sh` builds the prover's WebAssembly as a device gets it, for the app, the simulator and the leak check alike.
-- `app/` is the Ledger app. `app/src/session.h` describes the protocol. `app/src/witness.c` makes the witness, in the order `app/order.py` writes to `order.h`.
-- `host/serve.py` is the host side. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs the app in the emulator, and `host/device.sh` loads it on a Ledger and runs it there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_webusb.py` has the emulator serve WebUSB's endpoints.
-- `sim/` runs the same paged prover on the Mac with counters and a miss profile. `sim/trace.sh` checks whether page requests follow secrets, and `sim/diverge.py` finds the first access that does. `sim/check.sh` runs that and the proof check after a rebuild. `sim/profile.sh` prints where a stage's page misses come from. `sim/model.c` replays a page trace under other cache sizes and policies. `sim/public.py` compares the pages moved by runs under different secrets, to find the ones whose contents are public.
+- `app/` is the Ledger app. `app/src/session.h` describes the protocol. `app/src/witness.c` makes the witness, in the order `app/order.py` writes to `order.h`. `app/digests.py` writes the digests of the public files.
+- `host/serve.py` is the host side. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs the app in the emulator, and `host/device.sh` loads it on a Ledger and runs it there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_webusb.py` has the emulator serve WebUSB's endpoints, and `host/approve.py` plays the user there.
+- `sim/` runs the same paged prover on the Mac with counters and a miss profile, and `sim/wallet.sh` builds the same for the wallet module. `sim/trace.sh` checks whether page requests follow secrets, and `sim/diverge.py` finds the first access that does. `sim/check.sh` runs that and the proof check after a rebuild. `sim/profile.sh` prints where a stage's page misses come from. `sim/model.c` replays a page trace under other cache sizes and policies. `sim/public.py` compares the pages moved by runs under different secrets, to find the ones whose contents are public.
 - `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream and, for the simulator, a witness. `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard.
 - `data/` is written by `sim/data.sh` with the probe: those files for a made-up spending key, and for two more.
 
@@ -60,23 +66,19 @@ sim/build.sh 8 99 10 32 && build/sim-8-99-10-32 data
 sim/check.sh
 ```
 
+Flex and Stax have 36 KB of RAM, so their build takes a smaller cache: 79 data pages and 10 counter pages, where the Nano S Plus has 99 and 10. The screens for the review took the room of two pages, which costs 0.6 percent more round trips (simulator).
+
 ```bash
-app/build.sh nanos2
+FLASH=1024K app/build.sh flex PG_SLOTS=79 PG_SLOTS_POW2=128 PG_COUNTER_SLOTS=10
 ```
 
 ```bash
-host/speculos.sh nanosp
+host/speculos.sh flex
 ```
 
-The emulator run takes about 6 minutes and writes `build/speculos-nanosp.log`.
+This pairs the app with the demo wallet, sends it key switches that it must refuse, and then makes the real one. It takes about 6 minutes, and leaves its log, the messages and pictures of the screens in `build/run-flex/`. `TAMPER=key`, `TAMPER=steps` and `REJECT=1` each check one way for it to stop. It plays the user by touch, so it doesn't run a Nano.
 
-Flex and Stax have 36 KB of RAM, so their build takes a smaller cache: 81 data pages and 10 counter pages, where the Nano S Plus has 99 and 10. Of the splits of each RAM tried in the simulator, these took the fewest requests.
-
-```bash
-app/build.sh flex PG_SLOTS=81 PG_SLOTS_POW2=128 PG_COUNTER_SLOTS=10
-```
-
-To run on a Ledger, copy `host/`, `rt/gf.c`, `rt/gf.h`, `build/gf_powers.h`, `data/` and the app's `app.apdu` and `app.elf` to the machine it is plugged into. That machine needs a `venv/` with `hidapi` and `ledgerblue`. Then someone at the device unlocks it, approves the install and opens "Hinoki binding".
+To run on a Ledger, copy `host/`, `rt/gf.c`, `rt/gf.h`, `build/gf_powers.h`, `data/`, `phone/target/release/hinoki-phone` and the app's `app.apdu` and `app.elf` to the machine it is plugged into. That machine needs a `venv/` with `hidapi` and `ledgerblue`. Then someone at the device unlocks it, approves the install and opens "Hinoki binding".
 
 ```bash
 WEBUSB=1 host/device.sh build/flex flex
@@ -124,7 +126,37 @@ app/build.sh flex PG_SLOTS=81 PG_SLOTS_POW2=128 PG_COUNTER_SLOTS=10 PROBE=4
 
 ## Results
 
-Measured with the Nano S Plus and Flex builds in Speculos, unless marked otherwise.
+### The key switch in the emulator
+
+Measured with the Flex build of the commands above, over HID.
+
+| | Requests | Emulator time |
+|---|---|---|
+| Pairing | 252 | 4 s |
+| A key switch refused for another commitment, or for none | about 1,770 | 4 s |
+| A key switch checked and shown | about 3,870 | 12 s |
+| The proof, in two runs | 328,323 and 328,064 | 261 s and 315 s |
+
+The time on a device is not measured. The wallet module makes 96 million paged loads to work out the Bonsai public key, and 118 million for a whole key switch check. At the Flex's 0.42 µs a load (measured) that is 40 and 50 seconds before any arithmetic (worked out), so pairing will take around a minute and a key switch another before the user sees it.
+
+### Flash by piece
+
+| | Bytes |
+|---|---|
+| Prover, as generated C | 358,050 |
+| Wallet module, as generated C | 168,876 of code and 79,408 of constants |
+| Page cache, field arithmetic and seal | 18,940 |
+| Session, with 1,680 bytes of digests | 4,119 |
+| Witness and key derivation | 3,556 |
+| Entry, screens and the wallet module's imports | 1,484 |
+| Ledger's SDK, with its review screens | 40,994 |
+| **All of it** | **675,427 of 409,600** |
+
+These are the sizes of the compiled files, and the SDK's is what is left. A shipping version has to lose 265,827 bytes, and the wallet module is 248,284. 64 KB of its constants are the Sinsemilla table. The review screens took about 20 KB more of the SDK. The limit is not only the installer's: the operating system's screen code finds pictures and texts only in an app's first 400 KB, so `FLASH` builds link the generated code last.
+
+### The proof alone
+
+Measured with the Nano S Plus and Flex builds in Speculos before the wallet's side was added, unless marked otherwise.
 
 | | Nano S Plus | Flex |
 |---|---|---|
@@ -401,9 +433,11 @@ The check starts where the prover has its witness. The app's own code makes it b
 
 This is a test, not a proof. It covers the inputs it was run with. Two things it holds fixed are public in a real run: the challenges, and the seed of the BEEP mixer, which the proof publishes.
 
+The wallet module is different. For pairing, its page requests are the same for three wallets, up to and after approval. For a key switch they are not: the same request under three wallets' keys gave three different traces. Nothing is approved at that point, so a host that was never paired can see them. They part after the Bonsai key is made, where the firmware's crate unpacks the viewing key: a request whose transaction doesn't even parse shows it too. So what could leak is about the viewing key. The spending key and the Bonsai secret are not used there. How much it gives away is not worked out. A question before the check, or a check of the commitment before the viewing key is unpacked, would close it to a host that was never paired.
+
 ## The witness
 
-The prover reads 6,986 values: bits, nibbles, words and curve coordinates that all follow from the spending key. halo2 makes them by running the circuit, which as WebAssembly takes twice the flash an app may have, and whose table lookups by secret digits would show in the page requests. `app/src/witness.c` works them out directly instead:
+The prover reads 6,994 values: bits, nibbles, words and curve coordinates that all follow from the spending key. halo2 makes them by running the circuit, which as WebAssembly takes twice the flash an app may have, and whose table lookups by secret digits would show in the page requests. `app/src/witness.c` works them out directly instead:
 
 - It hashes the spending key for ask, nk and rivk, and divides each hash by its modulus a bit at a time, always 512 steps. The quotient, the remainder and the carries that check them are the first values.
 - ak is ask times orchard's generator, four bits of ask at a time. The operating system does each multiplication, 128 in all, and the points on the way are the values the circuit wants. The rest is one modular inverse.
@@ -411,7 +445,7 @@ The prover reads 6,986 values: bits, nibbles, words and curve coordinates that a
 
 It took 20.7 seconds on the Flex for each of three keys (measured, with the same C in an earlier build), and 2.5 KB of flash.
 
-`hinoki-probe witness 300` runs the same C on the build machine, with the operating system's calls done by orchard's own libraries, and compares every byte with orchard's witness for 300 spending keys. `sim/check.sh` runs it, and checks that `order.h` is what `app/order.py` writes.
+`hinoki-probe witness 300` runs the same C on the build machine, with the operating system's calls done by orchard's own libraries, and checks that orchard's statement holds for the witness of 300 spending keys, and that the keys the app derives are orchard's. `sim/check.sh` runs it, and checks that `order.h` is what `app/order.py` writes.
 
 ## The host's weights
 
@@ -434,12 +468,20 @@ The check only holds while the host does not know the point. The point comes fro
 
 ## The step stream
 
-`hinoki-probe export` writes the schedule as one record for each step, in the order the prover takes them. The first version wrote every step out whole and came to 5.57 MB. The device reads the stream twice, which took 46,418 requests. The stream is now 422 KB, and the two reads take 3,514. The format is described in `core/src/plonk/hinoki/lowmem/compact.rs`, and `host/weights.c` reads the same bytes.
+`hinoki-probe export` writes the schedule as one record for each step, in the order the prover takes them. The first version wrote every step out whole and came to 5.57 MB. The device reads the stream twice, which took 46,418 requests. The stream is now 422 KB, and the two reads take 3,514 requests of 240 bytes each, or 208 pieces of 4,080. The format is described in `core/src/plonk/hinoki/lowmem/compact.rs`, and `host/weights.c` reads the same bytes.
 
 - The counters are not written. Gates, products and derived wires are numbered in the order they come, and a gate writes the slot after the last one written.
 - A wire is written as its distance back from the counter it belongs to, which is a small number for most wires.
 - A run of additions is a run of bits.
 - A step that repeats one of the last two, with every wire moved along by as much as the counters moved, is one or two bytes. Most of the circuit is such repeats.
+
+## Digests of the public files
+
+The app has the size and a BLAKE2b-128 digest of the key, and one for each 4,080 bytes of the step stream (`app/digests.py`, 1,680 bytes of flash). The prover reads the key in one piece and the steps in those pieces, front to back, twice. The app hashes each piece as it comes in and compares it before the prover gets to run on it. One digest for the whole stream would be smaller and too late: the prover uses each step as it reads it, and the app has nowhere to keep the stream until the end.
+
+The larger pieces cost no requests to speak of: 289,289 round trips against 289,105 with 240 bytes at a time (simulator). The hashing covers 1.47 MB a run. At the 0.62 ms the Flex takes to hash a 256-byte page (measured), that is about 4 seconds (worked out).
+
+In the emulator, one flipped bit in the middle of the key stops the run while the key is read, and one in the steps stops it at the piece that has it.
 
 ## Changes to the prover
 
@@ -567,14 +609,17 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **One finished device run of this version, on one Flex.** It was with a patched SDK, which is not in this change. The twelve other finished runs are of the version before it. One run of that version, without the wake-up call, stopped halfway. The power-off timer is the likely cause, not a proven one (see Locking, as seen on the device). `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
-- **The spending key is made up.** It is a constant in `app/src/session.c`, and so are the data it signs. A product takes the key from the wallet's seed and shows the user what they agree to.
-- **The public files are not authenticated.** The key and step stream are read from the host as they come. A real app would pin a digest of the key and stream. The host's weights are the exception: the device checks them.
+- **The wallet's side has run only in the emulator**, and only for the Flex. The Nano S Plus app builds and has not been run. Pairing, the checks and the digests have no device time.
+- **It is 266 KB over an app's flash.** See Flash by piece.
+- **A key switch check shows the host page requests that depend on the viewing key**, before anything is approved. See Page requests and secrets.
+- **The firmware's crate takes a one-line patch** (`wallet/firmware.patch`), which makes the SigHash it computed readable.
+- **The demo's chain is not Zcash.** It checks the proofs and the key switch as Vizor's demo does. Signing a payment with the new key is not here.
+- **One finished device run of the proof, on one Flex.** It was with a patched SDK, which is not in this change. The twelve other finished runs are of the version before it. One run of that version, without the wake-up call, stopped halfway. The power-off timer is the likely cause, not a proven one (see Locking, as seen on the device). `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
 - **The page seal puts Ledger's ChaCha20 and keyed BLAKE3 together as encrypt then MAC**, and that composition needs review. The tag covers the nonce and the encrypted page, and is checked before the page is decrypted. Neither has the protection against power analysis that the hardware AES has. Nor does the prover's own arithmetic on the witness.
-- **Only the Nano S Plus and Flex builds have been run.** The Flex build has 20 KB of data pages. In the BEEP stage it takes 29,000 requests where the Nano S Plus build takes 16,000. In the simulator that stage's page reads stay high up to 84 data pages and halve at 96, so what a coset's encoding keeps in use seems to lie between the two. Stax has the same RAM and builds the same way, and Apex builds too, but neither has been run. The Nano X has 28 KB of RAM and is out of scope.
-- **The Flex's screens are plain.** The home screen is two lines and a Quit button. The SDK's home screen and its settings pages took 20 KB of flash, and with them the build had 564 bytes left. Without them, and with the progress screen, which took 1 KB, the build here has 5.5 KB to spare.
+- **Only the Nano S Plus and Flex builds of the proof have been run.** The Flex build has 20 KB of data pages. In the BEEP stage it takes 29,000 requests where the Nano S Plus build takes 16,000. In the simulator that stage's page reads stay high up to 84 data pages and halve at 96, so what a coset's encoding keeps in use seems to lie between the two. Stax has the same RAM and builds the same way, and Apex builds too, but neither has been run. The Nano X has 28 KB of RAM and is out of scope.
+- **The Flex's screens are plain.** The home screen is two lines and a Quit button. The SDK's home screen and its settings pages took 20 KB of flash, and with them the build had 564 bytes left.
 - **Ledger's build image cannot build this.** It has no `wasm-opt`, `wasm2c` or Rust target for WebAssembly, and the generated C is not in the repository.
 - **The app holds off the auto-lock and the power-off** for as long as a run lasts. A product needs a decision on leaving a device unlocked for that long.
-- **Stack overflow** is caught only by the SDK's canary. In the emulator the Nano S Plus build uses 6,064 bytes of a 6,548-byte stack region, and the Flex build 6,064 of 7,132. A redraw of the progress takes 542 bytes on a Flex, and is put off while less than 800 are free. BLAKE3 keeps about 500 bytes of state on the stack while it tags a page.
+- **Stack overflow** is caught only by the SDK's canary. In the emulator the Nano S Plus build uses 6,064 bytes of a 6,548-byte stack region, and the Flex build here 6,072 of 6,700. A redraw of the progress takes 542 bytes on a Flex, and is put off while less than 800 are free. BLAKE3 keeps about 500 bytes of state on the stack while it tags a page.
 - **The store in flash has three device runs**, keeps pages unsealed, and wears flash whose endurance is not known. See A store in the app's flash.
 - **A version counter that runs out stops the run.** A data page can be written out 32,512 times, and 128 pages can pass 127 times. In the simulator a run's busiest page is written out 501 times with the Flex's cache, and 71 pages pass 127.
