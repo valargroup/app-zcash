@@ -49,6 +49,19 @@ const MASK_SPLIT: usize = 16;
 /// Ledger: a packed layer's rounds are proved from its rows until its table has this many rows.
 const STREAMED_ROWS: usize = 256;
 
+/// Ledger: the witness columns [`Forest::bound_columns`] reads at a time. A column is two
+/// kilobytes of witness bits at the Ledger's shape, and a batch is all of the witness that a
+/// pass over the forest holds at once.
+const COLUMN_BATCH: usize = 4;
+
+/// Ledger: by columns, a layer's rounds are proved from the witness until its table has this
+/// many rows, and only the layers that small are kept.
+const COLUMN_ROWS: usize = 16;
+
+/// Ledger: a value for each lane of a batch of columns, a fold's columns together.
+type BatchValues = [F; COLUMN_BATCH * ARITHMETIC_FOLDS];
+const BATCH_ONES: BatchValues = [F::ONE; COLUMN_BATCH * ARITHMETIC_FOLDS];
+
 struct Forest<'a> {
     shape: Shape,
     lanes: ActiveLanes,
@@ -177,7 +190,9 @@ impl<'a> Forest<'a> {
         // than eight columns can read the bits directly.
         let mask_bytes = active_columns.min(64).div_ceil(8);
         let mask_stride = (shape.rows() / MASK_SPLIT).max(64).ilog2() as usize;
-        let columns = if active_columns >= 8 {
+        // Ledger: by columns, nothing reads the row masks.
+        let by_column = products.by_column();
+        let columns = if active_columns >= 8 && !by_column {
             (0..active_columns.div_ceil(64))
                 .into_par_iter()
                 .map(|block| {
@@ -225,7 +240,9 @@ impl<'a> Forest<'a> {
         // Reuse the eighth products in the reduction when it also uses a
         // dense layer. The streaming path keeps only the smaller parents.
         let rows = shape.rows() / 16;
-        let parents = if matches!(products, WitnessProducts::Reuse) {
+        let parents = if by_column {
+            forest.bound_columns(COLUMN_ROWS.ilog2() as usize, &[])
+        } else if matches!(products, WitnessProducts::Reuse) {
             let children = forest.materialize_packed_rows(PackedLayer::EighthProducts);
             let (left, right) = children.split_at(children.len() / 2);
             let parents = left
@@ -244,7 +261,13 @@ impl<'a> Forest<'a> {
             )
         };
         forest.internal.push(parents);
-        for _ in 4..shape.rows_log - 1 {
+        // Ledger: down to the layer of two rows, from the first layer's `COLUMN_ROWS` by columns.
+        let first = if by_column {
+            shape.rows_log - COLUMN_ROWS.ilog2() as usize
+        } else {
+            4
+        };
+        for _ in first..shape.rows_log - 1 {
             let children = forest.internal.last().unwrap();
             let (left, right) = children.split_at(children.len() / 2);
             forest.internal.push(
@@ -501,6 +524,169 @@ impl<'a> Forest<'a> {
             }
         };
         self.fill_rows(2 * half, round, fill)
+    }
+
+    /// Ledger: the products of the leaves of `count` columns from `first` on that sit in the
+    /// rows `1 << log_rows` apart from `row` on, which is row `row` of the layer of
+    /// `1 << log_rows` rows.
+    ///
+    /// Up to four of those leaf rows share a table of the products their bits can select, as
+    /// in [`Forest::fill_leaf_row`], so a column costs a product for each four rows.
+    fn column_products(
+        &self,
+        first: usize,
+        count: usize,
+        log_rows: usize,
+        row: usize,
+    ) -> BatchValues {
+        let words = self.shape.rows() / 64;
+        let leaves = self.shape.rows() >> log_rows;
+        let group = leaves.min(4);
+        let mut values = BATCH_ONES;
+        for start in (0..leaves).step_by(group) {
+            let leaf_row = |i: usize| row + ((start + i) << log_rows);
+            let cases: [[F; 16]; ARITHMETIC_FOLDS] = core::array::from_fn(|fold| {
+                let mut cases = [F::ONE; 16];
+                if fold < self.images.len() {
+                    for i in 0..group {
+                        let image = self.images.at(fold, leaf_row(i));
+                        let half = 1 << i;
+                        cases[half] = image;
+                        for j in 1..half {
+                            cases[half + j] = cases[j] * image;
+                        }
+                    }
+                }
+                cases
+            });
+            for column in 0..count {
+                let bits = &self.witness.words[(first + column) * words..][..words];
+                let pattern = (0..group).fold(0, |pattern, i| {
+                    let leaf = leaf_row(i);
+                    pattern | (((bits[leaf / 64] >> (leaf % 64)) & 1) << i)
+                });
+                for (fold, cases) in cases[..self.lanes.folds].iter().enumerate() {
+                    let selected = select(cases, pattern as usize);
+                    let value = &mut values[fold * count + column];
+                    *value = if start == 0 { selected } else { *value * selected };
+                }
+            }
+        }
+        values
+    }
+
+    /// Ledger: row `row` of the table [`Forest::bound_columns`] gives, for the `count` columns
+    /// from `first` on: the layer's rows that differ from it in the bound coordinates, joined
+    /// from the lowest coordinate up. `pending` has a row for each coordinate and one more.
+    fn bound_row(
+        &self,
+        first: usize,
+        count: usize,
+        log_rows: usize,
+        at: &[F],
+        pending: &mut [BatchValues],
+        row: usize,
+    ) -> BatchValues {
+        let half = (1usize << log_rows) >> (at.len() + 1);
+        let start = row / half * (1 << (log_rows - 1)) + row % half;
+        for other in 0..1usize << at.len() {
+            let mut values = self.column_products(first, count, log_rows, start + other * half);
+            let mut level = 0;
+            while (other >> level) & 1 == 1 {
+                let x = at[at.len() - 1 - level];
+                for (value, &low) in values.iter_mut().zip(&pending[level]) {
+                    *value = interpolate(low, *value, x);
+                }
+                level += 1;
+            }
+            pending[level] = values;
+        }
+        pending[at.len()]
+    }
+
+    /// Ledger: [`Forest::bound_rows`] for the layer of `1 << log_rows` rows, worked out from
+    /// the witness's columns, [`COLUMN_BATCH`] of them at a time, with nothing of the forest
+    /// kept between calls. A pass holds a batch's bits and a value a lane for each bound
+    /// coordinate.
+    fn bound_columns(&self, log_rows: usize, at: &[F]) -> Vec<F> {
+        let active = self.lanes.count();
+        let (columns, folds) = (self.lanes.columns, self.lanes.folds);
+        let rows = (1usize << log_rows) >> at.len();
+        let mut table = zeros(rows * active);
+        let mut pending = vec![BATCH_ONES; at.len() + 1];
+        for first in (0..columns).step_by(COLUMN_BATCH) {
+            let count = COLUMN_BATCH.min(columns - first);
+            for row in 0..rows {
+                let values = self.bound_row(first, count, log_rows, at, &mut pending, row);
+                for fold in 0..folds {
+                    let start = row * active + fold * columns + first;
+                    table[start..start + count].copy_from_slice(&values[fold * count..][..count]);
+                }
+            }
+        }
+        table
+    }
+
+    /// Ledger: what the next two rounds of the layer of `1 << log_rows` rows send, once the top
+    /// `at.len()` row coordinates of each of its halves are bound to `at`, worked out from the
+    /// witness's columns as [`Forest::bound_columns`] is. `point` is the layer's point down to
+    /// the coordinate the first of the two rounds binds.
+    ///
+    /// A round's coefficients are a sum over the lanes, and a lane's part needs only its own
+    /// column, so each batch of columns adds its part in a pass of its own. That pass serves
+    /// both rounds: see [`RoundPair`].
+    fn column_rounds(&self, log_rows: usize, at: &[F], point: &[F]) -> RoundPair {
+        let lane_log = self.shape.columns_log + FOLD_LOG;
+        let (columns, folds) = (self.lanes.columns, self.lanes.folds);
+        let quarter = (1usize << log_rows) >> (at.len() + 3);
+        let next = point.len() - 2;
+        // The second round's weight for a lane and for a row, the rows' as two factors.
+        let (lanes, rows) = point[..next].split_at(lane_log);
+        let mut lane_weights = equality_table(lanes);
+        self.lanes.compact(&mut lane_weights);
+        let (low, high) = rows.split_at(rows.len() / 2);
+        let (low, high) = (equality_table(low), equality_table(high));
+        let mut sums: [ProductSum; 9] = Default::default();
+        let mut pending = vec![BATCH_ONES; at.len() + 1];
+        for first in (0..columns).step_by(COLUMN_BATCH) {
+            let count = COLUMN_BATCH.min(columns - first);
+            for row in 0..quarter {
+                // A value's place: its half of the layer, then the coordinate the first round
+                // binds, then the second's.
+                let values: [BatchValues; 8] = core::array::from_fn(|place| {
+                    let row = row + place * quarter;
+                    self.bound_row(first, count, log_rows, at, &mut pending, row)
+                });
+                let row_weight = low[row % low.len()] * high[row / low.len()];
+                for lane in 0..folds * count {
+                    let weight =
+                        row_weight * lane_weights[lane / count * columns + first + lane % count];
+                    let [a, b] = [0, 4].map(|side| {
+                        core::array::from_fn::<F, 4, _>(|place| values[side + place][lane])
+                    });
+                    let products = [
+                        a[0] * b[0],
+                        a[1] * b[1],
+                        a[2] * b[2],
+                        a[3] * b[3],
+                        (a[0] + a[2]) * (b[0] + b[2]),
+                        (a[1] + a[3]) * (b[1] + b[3]),
+                        (a[0] + a[1]) * (b[0] + b[1]),
+                        (a[2] + a[3]) * (b[2] + b[3]),
+                        (a[0] + a[1] + a[2] + a[3]) * (b[0] + b[1] + b[2] + b[3]),
+                    ];
+                    for (sum, product) in sums.iter_mut().zip(products) {
+                        sum.add(weight, product);
+                    }
+                }
+            }
+        }
+        RoundPair {
+            sums: sums.map(ProductSum::sum),
+            next: point[next],
+            send_one: point[next + 1] == F::ZERO,
+            unit: self.lanes.unit_weight(&point[..lane_log]),
+        }
     }
 
     fn packed_round(&self, layer: PackedLayer, point: &[F], send_one: bool) -> [F; 2] {
@@ -891,6 +1077,31 @@ use transcript_masks::{Affine, State as MaskState};
 pub(super) enum WitnessProducts {
     Stream,
     Reuse,
+    /// Ledger: nothing of the forest is kept but the layers of [`COLUMN_ROWS`] rows and fewer,
+    /// and no row masks are made. Every other layer's rounds are worked out again from the
+    /// witness's columns: see [`Forest::bound_columns`].
+    #[cfg(feature = "forest-by-column")]
+    Columns,
+}
+
+impl WitnessProducts {
+    /// Ledger: a device's mode: `Columns` in a build with `forest-by-column`, `Stream` in
+    /// any other.
+    pub(super) fn low_memory() -> Self {
+        #[cfg(feature = "forest-by-column")]
+        return Self::Columns;
+        #[cfg(not(feature = "forest-by-column"))]
+        Self::Stream
+    }
+
+    /// Ledger: whether this is `Columns`, which only a build with `forest-by-column` has. A
+    /// build without it carries none of that mode's code.
+    fn by_column(self) -> bool {
+        #[cfg(feature = "forest-by-column")]
+        return matches!(self, Self::Columns);
+        #[cfg(not(feature = "forest-by-column"))]
+        false
+    }
 }
 
 struct ExtraLanes<'a> {
@@ -972,6 +1183,7 @@ fn reduce_forest(
     );
     let packed_lanes = Some(lanes);
     let reuse_products = matches!(extra.witness_products, WitnessProducts::Reuse);
+    let by_column = extra.witness_products.by_column();
     for depth in 0..shape.rows_log {
         let branch = extra.coordinate;
         let mut auxiliary = extra.trees.as_deref_mut().map(|trees| {
@@ -1004,7 +1216,9 @@ fn reduce_forest(
             Some(at)
         };
         let mut rounds = point.len();
-        let packed = if depth + 1 == shape.rows_log && reuse_products {
+        let packed = if by_column {
+            None
+        } else if depth + 1 == shape.rows_log && reuse_products {
             let tail = rounds - 3;
             let cross = forest
                 .as_ref()
@@ -1107,6 +1321,29 @@ fn reduce_forest(
                 });
                 rounds -= 1;
                 bound.push(row_round(&mut point, rounds, round)?);
+            }
+        } else if by_column && 2 << depth > COLUMN_ROWS {
+            // Ledger: the layer has no table. Its rounds are proved from the witness's columns,
+            // two to a pass, until the table left to make is small.
+            let mut bound = Vec::new();
+            loop {
+                let rows = (2usize << depth) >> bound.len();
+                if rows <= COLUMN_ROWS {
+                    break forest
+                        .as_ref()
+                        .map(|forest| forest.bound_columns(depth + 1, &bound));
+                }
+                let pair = forest
+                    .as_ref()
+                    .map(|forest| forest.column_rounds(depth + 1, &bound, &point[..rounds]));
+                rounds -= 1;
+                let at = row_round(&mut point, rounds, pair.as_ref().map(RoundPair::first))?;
+                bound.push(at);
+                if rows > 2 * COLUMN_ROWS {
+                    rounds -= 1;
+                    let second = pair.map(|pair| pair.second(at));
+                    bound.push(row_round(&mut point, rounds, second)?);
+                }
             }
         } else {
             forest
@@ -1275,6 +1512,48 @@ fn unit_lane_weight(fold_point: &[F], active_folds: usize) -> F {
     fold_point[1]
 }
 
+/// Ledger: what one pass over a layer leaves for two of its rounds: see
+/// [`Forest::column_rounds`].
+///
+/// Each of a layer's two halves has four values where the two coordinates are still free, and
+/// what a round sends is a sum of products of a value of one half and the same of the other.
+/// The second round's values are those four joined at the first round's challenge, which the
+/// pass does not have, so it sums the products apart: of the four values each, of their sums
+/// over the first coordinate, of their sums over the second, and of the sum of all four. All
+/// carry the second round's weights. The first round's are those times the weight of the
+/// second coordinate.
+struct RoundPair {
+    sums: [F; 9],
+    /// The point's coordinate that the second round binds.
+    next: F,
+    /// Whether the first round sends its endpoint at one.
+    send_one: bool,
+    /// The unit lanes' part of an endpoint.
+    unit: F,
+}
+
+impl RoundPair {
+    /// The first round's endpoint and leading coefficient.
+    fn first(&self) -> [F; 2] {
+        let join = |sums: &[F]| interpolate(sums[0], sums[1], self.next);
+        let end = 2 * usize::from(self.send_one);
+        [join(&self.sums[end..]) + self.unit, join(&self.sums[4..])]
+    }
+
+    /// The second round's, once the first has bound its coordinate to `at`.
+    fn second(&self, at: F) -> [F; 2] {
+        // The product of two joined values, from the products of their low ends, of their high
+        // ends and of their sums.
+        let join = |low: F, high: F, sum: F| low + at * (low + high + sum + at * sum);
+        let end = usize::from(self.next == F::ZERO);
+        let sums = &self.sums;
+        [
+            join(sums[end], sums[2 + end], sums[4 + end]) + self.unit,
+            join(sums[6], sums[7], sums[8]),
+        ]
+    }
+}
+
 struct RoundWeights {
     low: Vec<F>,
     high: Vec<F>,
@@ -1399,7 +1678,12 @@ mod tests {
 
     #[test]
     fn joined_products_match_the_dense_terminal_evaluation() {
-        for mode in [WitnessProducts::Stream, WitnessProducts::Reuse] {
+        for mode in [
+            WitnessProducts::Stream,
+            WitnessProducts::Reuse,
+            #[cfg(feature = "forest-by-column")]
+            WitnessProducts::Columns,
+        ] {
             joined_products_with_column_prefix(4, mode);
             joined_products_with_column_prefix(3, mode);
         }

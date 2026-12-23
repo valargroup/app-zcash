@@ -60,6 +60,8 @@ sim/build.sh 8 99 10 32 && build/sim-8-99-10-32 data
 sim/check.sh
 ```
 
+`CORE_FEATURES=<features>` before `sim/build.sh`, `sim/trace.sh` or `sim/check.sh` turns on features of the prover core. The one there is: see The BitZ forest from the witness's columns.
+
 ```bash
 app/build.sh nanos2
 ```
@@ -525,6 +527,46 @@ In the simulator, each with Binaryen's size pass after it, and the same proof an
 
 The CPU time is a Mac's and only ranks them. At the Flex's 0.59 µs a paged load (measured), the accesses alone come to 9.0 minutes of a run at `z`, 6.6 at `s` and 4.4 at 3 (worked out). `CORE_OPT=s app/build.sh ...` builds the prover's own code at `s` and its dependencies at 3, which costs 70 KB of flash. With a 256 KB store and the `PROBE` command that is 746,595 bytes, which this Flex has room for. Level 3 does not fit beside a store on it. The fifth device run had the `s` build and took 5 minutes 26 seconds less than the fourth. The store read in place and the shorter word loads were in the same build, so what the level alone gave is not measured.
 
+
+### The BitZ forest from the witness's columns
+
+`CORE_FEATURES=forest-by-column` builds a prover whose BitZ opening keeps almost none of the witness's product forest. It is off unless asked for. With it off none of its code is built: the prover gives the same proof and the same counts in the simulator as before, and the Flex app is the same 404,067 bytes.
+
+The forest has a lane for each active column and fold, 32 here, and a layer of 2, 4, up to 16,384 rows. The prover as it is streams the four largest layers from row masks and stores the rest, about a megabyte. With the feature it stores only the layers of 16 rows and fewer, 15 KB, and makes no row masks. Every other layer is worked out again from the witness bits each time the reduction needs it:
+
+- A round's two coefficients are a sum over the lanes, and a lane's part needs only its own column. So a pass takes four columns at a time (`COLUMN_BATCH`), which is 8 KB of witness bits, and beside them holds one value a lane for each coordinate already bound.
+- One pass serves two rounds. The second round's values are the first's joined at a challenge the pass does not have yet, so the pass sums nine products where one round needs two, and the second round's coefficients follow from them once the challenge is known (`RoundPair`).
+- When 16 rows are left, a last pass makes that table and the rounds go on from it as before.
+
+That is 41 passes over the 16,384 leaf rows in a run. With one round a pass it was 66. A pass works out each row's image once for each batch of columns, which is where the powers go.
+
+In the simulator at level 3, with fixed challenges and the Flex's cache:
+
+| | Stored forest | From the columns |
+|---|---|---|
+| Page round trips | 283,928 | 261,727 |
+| Prover memory | 9,408 KB | 8,384 KB |
+| Bytes to the host | 38.4 MB | 35.5 MB |
+| Field multiplies | 11,078,245 | 26,563,975 |
+| Carry-less multiplies | 4,090,547 | 6,839,603 |
+| Generator powers | 906,240 | 5,526,528 |
+
+The proof is the same byte for byte under fixed challenges, also with the batch set to 2, 3, 8 and 16 columns, and with a kept table of 64 or 256 rows on the one-round version. With real challenges it verifies (`probe verify`). The leak table is `same` in every stage at `z`. `joined_products_match_the_dense_terminal_evaluation` has the new mode in its list, but this tree's unit tests did not build before the change and do not now, so that test has not run. The feature adds 4,588 bytes of WebAssembly at `z`. With it the Flex app is 2,643 bytes over the 400 KB of flash an app gets, so the feature has run in the simulator only.
+
+The batch size sets the cost, because the row images are made again for each batch:
+
+| Columns a pass | Witness bits held | Field multiplies | Generator powers |
+|---|---|---|---|
+| 2 | 4 KB | 37,431,927 | 10,900,480 |
+| 4 | 8 KB | 26,563,975 | 5,526,528 |
+| 8 | 16 KB | 21,129,999 | 2,839,552 |
+| 16 | 32 KB | 18,413,011 | 1,496,064 |
+
+Eight and sixteen columns do not run with the Flex's cache. A pass then touches more pages than the cache has, a stack page goes through more than the 32,385 versions its counters allow, and the cache stops (`PG_FATAL_WRAP`). Their counts are from a simulator with 127 data pages and `-DPG_TURNS=8192`, where sixteen columns took 3,984,313 round trips. On a paged prover the batch stays at four.
+
+At four columns the feature adds 15.5 million field multiplies, 2.7 million carry-less ones and 4.6 million powers. A power is ten multiplies, so that is about 62 million field multiplies, 17 minutes at the Flex's measured 16.6 µs. It takes 22,201 round trips off, under 5 minutes at the rates in A store in the app's flash. Both times are worked out, not run on a device. So on this prototype the feature loses about 12 minutes. It is here as a measurement: a prover that kept every secret in RAM would have to make this forest this way, and these are its counts.
+
+What the feature leaves stored: the auxiliary trees, the BitZ factors, and the witness itself, which a pass reads from paged memory.
 
 ## Ideas tried and dropped
 

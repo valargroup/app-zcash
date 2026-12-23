@@ -23,6 +23,9 @@ dlmalloc = { version = "0.2", default-features = false, features = ["global"] }
 # Halo2's name for the prover a device runs. Its others are never on here.
 default = ["device-prover"]
 device-prover = []
+# The BitZ opening keeps none of the witness's product trees and works each layer out again from
+# the witness's columns. See `WitnessProducts::Columns`.
+forest-by-column = []
 # Test only: challenges that ignore the prover's messages. See `Blake3Transcript::absorb_slice`.
 fixed-challenges = []
 

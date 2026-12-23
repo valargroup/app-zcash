@@ -661,7 +661,7 @@ pub(super) fn reduce(
         gkr::transcript_masks::Affine::public(root),
         &mut masks,
         if lowmem {
-            gkr::WitnessProducts::Stream
+            gkr::WitnessProducts::low_memory()
         } else {
             gkr::WitnessProducts::Reuse
         },
