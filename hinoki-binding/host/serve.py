@@ -37,7 +37,7 @@ KEY_SWITCH = 0x5A
 PAGE, SIZE, READ, STAGE, RESPONSE, DONE, WEIGHTS = range(1, 8)
 FILES = ("binding_key.bin", "binding_steps.bin")
 
-OK, REPEATED, LOCKED = 0x9000, 0x9001, 0x5515
+OK, REPEATED, LOCKED, BUSY = 0x9000, 0x9001, 0x5515, 0x6901
 REFUSALS = {0x6985: "the user said no", 0x6A80: "the request failed the Zcash app's checks"}
 # Milliseconds to wait for an answer, and for one that the user has to give.
 ANSWER_IN, USER_ANSWERS_IN = 60_000, 900_000
@@ -408,6 +408,11 @@ def main():
                     print(breakdown())
                     print("unlock it to carry on", flush=True)
                 was_locked = True
+                time.sleep(1)
+                away += 1
+                continue
+            if repeat and status == BUSY:
+                # The app is still sending an earlier answer, as it can be after a USB reset.
                 time.sleep(1)
                 away += 1
                 continue
