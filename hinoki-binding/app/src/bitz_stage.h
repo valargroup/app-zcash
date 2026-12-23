@@ -67,9 +67,7 @@ typedef struct {
   const gate_claim_t* gates;
   const bit_claim_t* bits;
   bitz_checks_t checks;
-  // The weights of the bit sumcheck's point over a row's bits 0 to 4, 5 to 9 and 10 to 13. A
-  // row's weight is the product of an entry of each.
-  uint64_t rows[32 + 32 + 16][2];
+  uint64_t rows[BITZ_ROW_TABLES][2];
   gf_t lanes[BITZ_LANE_LOG];
   gf_t branch;
   gf_t point[BITZ_ROWS_LOG];

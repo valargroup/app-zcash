@@ -784,7 +784,38 @@ The prover holds every gate's operands and folds two tables of them, a megabyte 
 
 Built for the Flex's processor on its own (measured, not run): 3,603 bytes of flash, a state of 8,240 bytes and a deepest frame of 824. `hash_bits.c` is 2,516 bytes with the gates. It is about 4.6 million field products (counted from the code, not run), which is about 78 seconds at the Flex's measured 16.84 microseconds a product.
 
-The claim it leaves does not have the constants of the gates' forms yet, and the bits' weights are not worked out. Both need the circuit's wires, which the next stage reads (not built).
+The claim it leaves does not have the constants of the gates' forms yet, and the bits' weights are not worked out. Both need the circuit's wires, which the next stage reads.
+
+### The hash circuit's weights from a host that is checked
+
+`app/src/project_stage.c` turns the binary stage's claim into a sum over the witness's bits, as the prover's `project`. It needs a weight for each of the circuit's 163,325 bits, which follows from the circuit's wires: 421,552 bytes of schedule and the weights of 187,031 derived wires. None of that is secret, and none of it fits the device. So the host holds it, and the device trusts none of it.
+
+- **The schedule** is the same for every proof. `steps.c` reads it once, front to back, and hashes it as it goes. The hash must be the one the app holds (`steps_pin.h`).
+- **The weights** are what the host works out from the challenges the device sends it. `weight_check.c` checks all of them with one sum at a secret random point, in that same read of the schedule. Wrong weights pass for about one point in 2^123.
+- **Later reads** of the bits' weights must match two digests the stage keeps, which are sums under a secret number.
+
+The stage stops if any check fails, and tells the host no more than that. It reads no part of the witness. A weight the host chose could pull secrets out through the opening, which is why nothing is used before it is checked.
+
+The host sends the bits' weights in the order of the bits' addresses. `hash_bits.c` gives each bit's address whatever it hashes, so the stage needs no table of them.
+
+### The ring switch's rounds by sweeps
+
+`app/src/ring_stage.c` writes the next 800 bytes of the second stream: the 20 rounds of the sumcheck over the witness's 2^20 bits, as the prover's `batch` and `bit_sumcheck`.
+
+The prover folds tables of weights and of bits, megabytes of them. Here a sweep over the witness leaves a table of 16 by 16 sums, which is what four rounds send. A round's message is a sum of products of one weight and one bit. Take every block of 16 rows: the table's entry for places `b` and `c` is the sum, over the blocks, of the weight at place `b` times the bit at place `c`. The first four rounds follow from that table alone. The next sweep does the same with runs of 16 rows folded at those four challenges, and so on. Four sweeps give the 14 rounds over a row, and the last keeps each column's quarters, which the six rounds over a column finish in memory.
+
+A sweep is seven passes, each over a window of the witness made again: a quarter of the rows across the 16 columns that hold the cells and the word additions, four times, then three runs of the columns after them. The weights come from four places.
+
+- **The rows' weights** of the first reduction are a row's weight times a column's. A row's weight costs two powers of the generator, so a pass works it out once for all 16 columns.
+- **The pads' weights** come from the first reduction's trees. Each leaf over a pad bit is worked out again from its place, as the BitZ stage does.
+- **The hash circuit's weights** come from the host, 2.6 MB a sweep, and must match the projection stage's digests before the sweep sends a round.
+- **The equalities' weights** are a stream under a public seed.
+
+`hinoki-probe stages` checks both stages through these bytes, which are the prover's for two keys, and that a spoiled schedule or weight stops them.
+
+Built for the Flex's processor on their own (measured, not run): the projection stage is 4,470 bytes of flash with its two readers and a state of 13,792 bytes, and the ring switch stage is 7,036 bytes and 17,568. With the five claims it reads the ring switch holds 22.8 KB, which is close to what the app has. The ring switch is about 2.3 minutes of arithmetic on a Flex (estimated from counts of products, not run), and the two stages read 16.4 MB from the host, 6 to 8 minutes at the 35 to 44 KB a second the paged prover saw. The host could fold the weights itself after the first sweep, which would cut 7.8 MB of that. Not built.
+
+What is left of the opening: the claim's last reduction to one about the committed words, and the opening of the commitment (not built).
 
 ## Ideas tried and dropped
 

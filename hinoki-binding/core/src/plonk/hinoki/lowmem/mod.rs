@@ -529,6 +529,45 @@ impl DeviceKey {
             .collect())
     }
 
+    /// The witness address of every slot of the binary circuit, in the slots' order.
+    ///
+    /// Ledger: `hinoki-probe witness` checks the app's hash bits come in this order.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn binary_addresses(&self) -> Vec<u32> {
+        let Some(placement) = self.key.relation.separated_binary.as_ref() else {
+            return Vec::new();
+        };
+        placement
+            .address_runs()
+            .flat_map(|(start, len)| start as u32..(start + len) as u32)
+            .collect()
+    }
+
+    /// The equalities that tie the binary circuit's bits to the rest of the witness, in order:
+    /// each one's first slot with that slot's address, its width, and what it is tied to, the
+    /// address and width of a cell's bits or a constant's bytes.
+    ///
+    /// Ledger: `hinoki-probe bindings` writes the app's table of them from these.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[allow(clippy::type_complexity)]
+    pub fn binary_bindings(&self) -> Vec<(usize, usize, usize, Result<(usize, usize), [u8; 32]>)> {
+        use crate::plonk::hinoki::circuit::relation::BoundBits;
+        let Some(placement) = self.key.relation.separated_binary.as_ref() else {
+            return Vec::new();
+        };
+        placement
+            .bindings
+            .iter()
+            .map(|binding| {
+                let bits = match &binding.bits {
+                    BoundBits::Cell(slot) => Ok((slot.bit, slot.width)),
+                    BoundBits::Constant(value) => Err(*value),
+                };
+                (binding.start, placement.address(binding.start), binding.width, bits)
+            })
+            .collect()
+    }
+
     /// The binary circuit's product gates for `inputs`, in order: each gate's number and its
     /// two operands.
     ///

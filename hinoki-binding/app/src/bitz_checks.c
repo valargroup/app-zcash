@@ -447,31 +447,64 @@ int bitz_checks_run(bitz_checks_t* c, const bitz_pads_t* p, const gate_claim_t* 
   return failed;
 }
 
-gf_t bitz_leaf(const bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* bits,
-               uint32_t tree, uint32_t index) {
-  gf_t image;
-  uint32_t at;
+gf_t bitz_leaf_image(const bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* bits,
+                     uint32_t tree, uint32_t index, uint32_t* at) {
   if (tree >= BITZ_CHECKS) {
     // A bit of a fold's pad: the generator to the bit's weight, or to minus it.
     uint32_t fold = tree - BITZ_CHECKS;
-    at = 128 * fold + index;
-    image = BITZ_POWERS[1 ^ (c->folds[fold][index / 64] >> (index % 64) & 1)][index];
-  } else if (index == 0) {
+    *at = 128 * fold + index;
+    return BITZ_POWERS[1 ^ (c->folds[fold][index / 64] >> (index % 64) & 1)][index];
+  }
+  if (index == 0) {
+    *at = BITZ_PAD_BITS;
     return c->constants[tree];
-  } else if (index - 1 < check_terms(tree)) {
-    image = gf_power(check_term(c, p, bits, tree, index - 1, &at), 0);
-  } else {
-    // A bit of the check's own quotient: the generator to the modulus times the bit's weight,
-    // or to minus that.
-    uint32_t bit = index - 1 - check_terms(tree);
-    uint64_t modulus = tree < BITZ_PRIMES ? c->primes[tree].modulus : FQ_MODULUS;
-    wide_t exponent = {modulus << bit, bit == 0 ? 0 : modulus >> (64 - bit)};
-    image = c->quotients[tree] >> bit & 1 ? gf_power(exponent.lo, exponent.hi)
-                                           : gf_power(~exponent.lo, ~exponent.hi);
-    at = BITZ_PAD_QUOTIENTS + 64 * (1 + tree) + bit;
+  }
+  if (index - 1 < check_terms(tree)) {
+    return gf_power(check_term(c, p, bits, tree, index - 1, at), 0);
+  }
+  // A bit of the check's own quotient: the generator to the modulus times the bit's weight,
+  // or to minus that.
+  uint32_t bit = index - 1 - check_terms(tree);
+  uint64_t modulus = tree < BITZ_PRIMES ? c->primes[tree].modulus : FQ_MODULUS;
+  wide_t exponent = {modulus << bit, bit == 0 ? 0 : modulus >> (64 - bit)};
+  *at = BITZ_PAD_QUOTIENTS + 64 * (1 + tree) + bit;
+  return c->quotients[tree] >> bit & 1 ? gf_power(exponent.lo, exponent.hi)
+                                       : gf_power(~exponent.lo, ~exponent.hi);
+}
+
+gf_t bitz_leaf(const bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* bits,
+               uint32_t tree, uint32_t index) {
+  uint32_t at;
+  gf_t image = bitz_leaf_image(c, p, bits, tree, index, &at);
+  if (at == BITZ_PAD_BITS) {
+    return image;
   }
   // One, or the image where the pad's bit is set.
   uint64_t mask = 0 - bitz_pad_bit(p, at);
   gf_t leaf = {1 ^ ((image.lo ^ 1) & mask), image.hi & mask};
   return leaf;
+}
+
+// Fills `table` with the weights of a point of the 64-bit field, as the prover's `eq_table`.
+static void small_equality(uint64_t (*table)[2], const uint64_t (*point)[2], uint32_t count) {
+  table[0][0] = 1;
+  table[0][1] = 0;
+  for (uint32_t i = 0; i < count; i++) {
+    for (uint32_t j = 0; j < 1u << i; j++) {
+      uint64_t* high = table[j + (1u << i)];
+      fq2_mul(table[j], point[i], high);
+      fq2_sub(table[j], high);
+    }
+  }
+}
+
+void bitz_rows_fill(uint64_t rows[BITZ_ROW_TABLES][2], const bit_claim_t* bits) {
+  small_equality(rows, bits->point, 5);
+  small_equality(rows + 32, bits->point + 5, 5);
+  small_equality(rows + 64, bits->point + 10, 4);
+}
+
+void bitz_row_weight(const uint64_t rows[BITZ_ROW_TABLES][2], uint32_t row, uint64_t weight[2]) {
+  fq2_mul(rows[row & 31], rows[32 + (row >> 5 & 31)], weight);
+  fq2_mul(weight, rows[64 + (row >> 10)], weight);
 }

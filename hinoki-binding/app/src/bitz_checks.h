@@ -95,8 +95,23 @@ static inline uint32_t bitz_leaves(uint32_t tree) {
                               : BITZ_FOLD_BITS;
 }
 
+// What leaf `index` of tree `tree` is where its pad bit is set, and that bit in `at`, counted
+// from the pads' first. Where the bit is clear the leaf is one. A check's first leaf follows
+// no bit: it is what this returns, and `at` is then BITZ_PAD_BITS. Both are public.
+gf_t bitz_leaf_image(const bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* bits,
+                     uint32_t tree, uint32_t index, uint32_t* at);
+
 // Leaf `index` of tree `tree`. No branch or address follows a pad's bit.
 gf_t bitz_leaf(const bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* bits,
                uint32_t tree, uint32_t index);
+
+// The weights of the bit sumcheck's point over a row's bits 0 to 4, 5 to 9 and 10 to 13, as
+// the prover's `eq_table`. A row's weight is the product of an entry of each.
+enum { BITZ_ROW_TABLES = 32 + 32 + 16 };
+void bitz_rows_fill(uint64_t rows[BITZ_ROW_TABLES][2], const bit_claim_t* bits);
+
+// The weight of a row at the bit sumcheck's point. A witness bit in the row counts this much
+// in its column's two folds, and the row's leaves are the generator to its two coordinates.
+void bitz_row_weight(const uint64_t rows[BITZ_ROW_TABLES][2], uint32_t row, uint64_t weight[2]);
 
 #endif

@@ -43,6 +43,11 @@ fn main() {
             "../app/src/bitz_checks.c",
             "../app/src/bitz_stage.c",
             "../app/src/binary_stage.c",
+            "../app/src/host_data.c",
+            "../app/src/steps.c",
+            "../app/src/weight_check.c",
+            "../app/src/project_stage.c",
+            "../app/src/ring_stage.c",
             "../app/src/rt/gf.c",
             // The host's part of the ring switch, for the prover the checks compare against.
             "../host/weights.c",

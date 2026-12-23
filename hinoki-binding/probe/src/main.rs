@@ -200,7 +200,8 @@ fn check_stages(count: u32) -> bool {
     let device = KeySwitchAuthDeviceKey::new().expect("the statement's key");
     let phone = KeySwitchAuthKey::new().expect("the statement's key");
     let core = core_key();
-    let (mut verified, mut gate, mut bit, mut bitz, mut binary) = (0, 0, 0, 0, 0);
+    let (mut verified, mut gate, mut bit, mut bitz, mut binary, mut ring) = (0, 0, 0, 0, 0, 0);
+    let mut spoiled = true;
     for ([key, extra, message], instance, bits, tape) in made_up(&device).take(count as usize) {
         let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
         let first = hinoki::DRAWN.load(Ordering::Relaxed);
@@ -238,7 +239,7 @@ fn check_stages(count: u32) -> bool {
         expected = &expected[bytes.len()..];
         // The opening's first stream, after its length.
         let mut opening = [0; 128];
-        let Some((bytes, _claim)) = sdk::app_bitz_stage(
+        let Some((bytes, bitz_claim)) = sdk::app_bitz_stage(
             key, extra, message, &seeds, &root, &values, &mut handed, &claim, &mut opening,
         ) else {
             continue;
@@ -248,18 +249,59 @@ fn check_stages(count: u32) -> bool {
         bitz += u32::from(expected.starts_with(&made));
         // The opening's second stream, after its length.
         expected = &expected[made.len() + 4..];
-        let Some((bytes, _claim)) = sdk::app_binary_stage(key, extra, message, &seeds, &mut opening)
+        let Some((bytes, binary_claim)) =
+            sdk::app_binary_stage(key, extra, message, &seeds, &mut opening)
         else {
             continue;
         };
         binary += u32::from(expected.starts_with(&bytes));
+        expected = &expected[bytes.len()..];
+        let steps = hinoki::STEPS.get().expect("the step stream");
+        let addresses = core.binary_addresses();
+        let mut host = sdk::Host::new(steps, &addresses);
+        // A spoiled byte of the schedule or of either file of weights stops the projection
+        // stage, which writes nothing: the ring switch's bytes show its claim is right.
+        if verified == 1 {
+            for (spoil, name) in
+                [((0, 200_000), "schedule"), ((1, 1_000_000), "derived weight"), ((2, 1_000_000), "slot weight")]
+            {
+                host.spoil = Some(spoil);
+                let caught =
+                    sdk::app_project_stage(&binary_claim, &mut opening.clone(), &mut host, [7; 32]).is_none();
+                println!("projection stage, a spoiled {name}: {}", if caught { "stopped" } else { "NOT CAUGHT" });
+                spoiled &= caught;
+            }
+            host.spoil = None;
+        }
+        let Some(project_claim) =
+            sdk::app_project_stage(&binary_claim, &mut opening, &mut host, [7; 32])
+        else {
+            continue;
+        };
+        let claims = [&handed.claim[..], &claim, &bitz_claim, &project_claim];
+        // A weight spoiled after the projection stage checked it stops the ring switch.
+        if verified == 1 {
+            host.spoil = Some((2, 2_000_000));
+            let caught =
+                sdk::app_ring_stage(key, extra, message, &seeds, &mut opening.clone(), claims, &mut host).is_none();
+            println!("ring switch stage, a spoiled slot weight: {}", if caught { "stopped" } else { "NOT CAUGHT" });
+            spoiled &= caught;
+            host.spoil = None;
+        }
+        let Some((bytes, _)) =
+            sdk::app_ring_stage(key, extra, message, &seeds, &mut opening, claims, &mut host)
+        else {
+            continue;
+        };
+        ring += u32::from(bytes.len() == 800 && expected.starts_with(&bytes));
     }
     println!("prover core on this machine: {verified} of {count} proofs verify");
     println!("gate stage: {gate} of {count} the same bytes as the prover's proof");
     println!("bit stage: {bit} of {count} the same bytes as the prover's proof");
     println!("BitZ stage: {bitz} of {count} the same bytes as the prover's proof");
     println!("binary stage: {binary} of {count} the same bytes as the prover's proof");
-    verified == count && gate == count && bit == count && bitz == count && binary == count
+    println!("projection and ring switch stages: {ring} of {count} the same bytes as the prover's proof");
+    spoiled && [verified, gate, bit, bitz, binary, ring] == [count; 6]
 }
 
 /// The app's commit_layout.h, from the prover's key.
@@ -655,7 +697,73 @@ fn check_products(count: u32) -> bool {
         })
         .count();
     println!("hash_bits.c: {good} of {count} with the circuit's product gates");
-    good == count as usize
+    // The bits come in the order of the circuit's slots, which the opening's weights follow.
+    let order: Vec<u32> = sdk::app_hash_bits(unsafe { &sdk::HASH_SITES }, &hash_input(SAMPLES))
+        .into_iter()
+        .map(|(address, _)| address as u32)
+        .collect();
+    let slots = order == key.binary_addresses();
+    println!("hash_bits.c: bits {}in the order of the circuit's slots", if slots { "" } else { "NOT " });
+    good == count as usize && slots
+}
+
+/// The app's bindings.h: the equalities that tie the hash circuit's bits to the rest of the
+/// witness, as runs. A run's equalities are the same width, their slots follow each other, and
+/// their cells are a fixed step apart.
+fn bindings() -> String {
+    // A run: its first slot's address, its first cell's address or its constant, the step from
+    // one cell to the next, the width, and how many equalities it has.
+    let mut runs: Vec<(usize, Result<usize, u8>, isize, usize, usize)> = Vec::new();
+    for (_, address, width, bits) in core_key().binary_bindings() {
+        let bound = match bits {
+            Ok((bit, cell)) => {
+                assert_eq!(cell, width, "a cell as wide as its slots");
+                Ok(bit)
+            }
+            Err(value) => {
+                assert!(width <= 8 && value[1..].iter().all(|&byte| byte == 0), "a small constant");
+                Err(value[0])
+            }
+        };
+        if let Some((first, start, step, run_width, count)) = runs.last_mut() {
+            if let (Ok(start), Ok(bit)) = (*start, bound) {
+                let next = bit as isize - start as isize;
+                let fits = if *count == 1 {
+                    next.unsigned_abs() == width
+                } else {
+                    next == *step * *count as isize
+                };
+                if *run_width == width && *first + *count * width == address && fits && *count < 255 {
+                    *step = next / *count as isize;
+                    *count += 1;
+                    continue;
+                }
+            }
+        }
+        runs.push((address, bound, 0, width, 1));
+    }
+    let mut out = String::from(
+        "// The equalities that tie the hash circuit's bits to the rest of the witness, as runs.\n\
+         // `hinoki-probe bindings` writes this from the prover's key.\n\n\
+         #ifndef BINDINGS_H\n#define BINDINGS_H\n\n#include <stdint.h>\n\n\
+         // A run of equalities, each of `width` bits: their slots follow each other from address\n\
+         // `slots`, and their cells are `step` bits apart from address `cells`. A run with no\n\
+         // step and one equality whose `constant` is set ties its slots to the bits of `cells`.\n\
+         typedef struct {\n  uint32_t slots;\n  uint32_t cells;\n  int8_t step;\n  uint8_t width;\n  \
+         uint8_t count;\n  uint8_t constant;\n} binding_run_t;\n\n",
+    );
+    let bits: usize = runs.iter().map(|run| run.3 * run.4).sum();
+    out += &format!("enum {{\n  BINDING_RUNS = {},\n  BINDING_BITS = {bits},\n}};\n\n", runs.len());
+    out += "static const binding_run_t BINDINGS[BINDING_RUNS] = {\n";
+    for (slots, bound, step, width, count) in runs {
+        let (cells, constant) = match bound {
+            Ok(bit) => (bit, 0),
+            Err(value) => (value as usize, 1),
+        };
+        assert!((-128..128).contains(&step) && count < 256);
+        out += &format!("  {{{slots}, {cells}, {step}, {width}, {count}, {constant}}},\n");
+    }
+    out + "};\n\n#endif\n"
 }
 
 /// The transcript domain that a device key's bytes name, after their format version.
@@ -714,6 +822,23 @@ fn main() -> ExitCode {
         }
         Some("steps") => {
             print!("{}", cell_steps());
+            ExitCode::SUCCESS
+        }
+        Some("pin") => {
+            core_key();
+            let hash = sdk::app_steps_hash(hinoki::STEPS.get().expect("the step stream"));
+            let bytes: Vec<String> = hash.iter().map(|byte| format!("0x{byte:02x}")).collect();
+            print!(
+                "// The hash steps.c takes of the hash circuit's schedule. `hinoki-probe pin` writes this.\n\n\
+                 #ifndef STEPS_PIN_H\n#define STEPS_PIN_H\n\n#include <stdint.h>\n\n\
+                 static const uint8_t STEPS_PIN[32] = {{\n    {},\n    {},\n}};\n\n#endif\n",
+                bytes[..16].join(", "),
+                bytes[16..].join(", "),
+            );
+            ExitCode::SUCCESS
+        }
+        Some("bindings") => {
+            print!("{}", bindings());
             ExitCode::SUCCESS
         }
         Some("sites") => {

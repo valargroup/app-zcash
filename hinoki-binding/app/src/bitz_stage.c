@@ -55,57 +55,14 @@ static uint32_t log_of(uint32_t power) {
   return 31 - (uint32_t)__builtin_clz(power);
 }
 
-// Fills `table` with the weights of a point of the 64-bit field, as the prover's `eq_table`.
-static void small_equality(uint64_t (*table)[2], const uint64_t (*point)[2], uint32_t count) {
-  table[0][0] = 1;
-  table[0][1] = 0;
-  for (uint32_t i = 0; i < count; i++) {
-    for (uint32_t j = 0; j < 1u << i; j++) {
-      uint64_t* high = table[j + (1u << i)];
-      fq2_mul(table[j], point[i], high);
-      fq2_sub(table[j], high);
-    }
-  }
-}
-
-// The weight of a row at the bit sumcheck's point. A witness bit in the row counts this much
-// in its column's two folds, and the row's leaves are the generator to its two coordinates.
-static void row_weight(const bitz_stage_t* s, uint32_t row, uint64_t weight[2]) {
-  fq2_mul(s->rows[row & 31], s->rows[32 + (row >> 5 & 31)], weight);
-  fq2_mul(weight, s->rows[64 + (row >> 10)], weight);
-}
-
-// Fills tables with the weights of a point's coordinates, four to a table, and returns how
-// many it filled.
-static uint32_t chunks_fill(gf_t (*tables)[16], const gf_t* point, uint32_t count) {
-  uint32_t filled = 0;
-  for (; count > 0; filled++) {
-    uint32_t take = count < 4 ? count : 4;
-    gf_equality(tables[filled], point, take);
-    point += take;
-    count -= take;
-  }
-  return filled;
-}
-
-// The weight of `index` from such tables.
-static gf_t chunks_weight(const gf_t (*tables)[16], uint32_t count, uint32_t index) {
-  gf_t weight = GF_ONE;
-  for (uint32_t i = 0; i < count; i++) {
-    gf_t part = tables[i][index >> (4 * i) & 15];
-    weight = i == 0 ? part : gf_mul(weight, part);
-  }
-  return weight;
-}
-
 // The weight of a stride's row among those the sweep's rounds leave free.
 static gf_t tail_weight(const bitz_stage_t* s, uint32_t row) {
-  return chunks_weight(s->eq, s->tails, row);
+  return gf_chunks_weight(s->eq, s->tails, row);
 }
 
 // The weight of one setting of the row coordinates that the layer's rounds have bound.
 static gf_t bound_weight(const bitz_stage_t* s, uint32_t other) {
-  return chunks_weight(s->eq + s->tails, s->bounds, other);
+  return gf_chunks_weight(s->eq + s->tails, s->bounds, other);
 }
 
 // A lane's place in the two sides' tables: its column, then its fold, then its block. The
@@ -206,7 +163,7 @@ static void node(const bitz_stage_t* s, uint32_t row, uint32_t step, uint32_t co
     for (uint32_t j = 0; j < rows; j++) {
       uint32_t at = row + (first + j) * step;
       uint64_t weight[2];
-      row_weight(s, at, weight);
+      bitz_row_weight(s->rows, at, weight);
       images[0][j] = gf_power(weight[0], 0);
       images[1][j] = gf_power(weight[1], 0);
       for (uint32_t column = 0; column < BITZ_COLUMNS; column++) {
@@ -546,8 +503,8 @@ static void sweep_start(bitz_stage_t* s) {
   if (s->bound == 0 && s->layer != 0) {
     lane_weights(s, 1);
   }
-  s->tails = chunks_fill(s->eq, s->point, p.kind == TABLE ? 0 : log_of(p.stride));
-  s->bounds = chunks_fill(s->eq + s->tails, s->point + depth - s->bound, s->bound);
+  s->tails = gf_chunks_fill(s->eq, s->point, p.kind == TABLE ? 0 : log_of(p.stride));
+  s->bounds = gf_chunks_fill(s->eq + s->tails, s->point + depth - s->bound, s->bound);
   memset(s->sums, 0, sizeof(s->sums));
   if (p.kind == TABLE) {
     // A node with rows in more than one window is a product over them, and starts as one.
@@ -564,7 +521,7 @@ static void fold_window(bitz_stage_t* s) {
   const witness_rows_t* w = &s->work.window;
   for (uint32_t row = w->residue; row < ROWS; row += WINDOWS) {
     uint64_t weight[2];
-    row_weight(s, row, weight);
+    bitz_row_weight(s->rows, row, weight);
     for (uint32_t column = 0; column < BITZ_COLUMNS; column++) {
       uint64_t mask = 0 - witness_rows_bit(w, column * ROWS + row);
       for (uint32_t i = 0; i < 2; i++) {
@@ -613,9 +570,7 @@ void bitz_stage_start(bitz_stage_t* s, const uint8_t context[32], const uint8_t 
                   BITZ_STAGE_PROOF);
   s->gates = gates;
   s->bits = bits;
-  small_equality(s->rows, bits->point, 5);
-  small_equality(s->rows + 32, bits->point + 5, 5);
-  small_equality(s->rows + 64, bits->point + 10, 4);
+  bitz_rows_fill(s->rows, bits);
 }
 
 bitz_stage_result_t bitz_stage_pass(bitz_stage_t* s, const witness_input_t* input,

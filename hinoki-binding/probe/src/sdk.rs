@@ -544,6 +544,187 @@ pub fn app_binary_stage(
     }
 }
 
+/// The app's `host_data_t`: what the app asks its host for.
+#[repr(C)]
+struct HostData {
+    ask: extern "C" fn(*mut c_void, *const u8, u32) -> i32,
+    read: extern "C" fn(*mut c_void, u32, u32, *mut u8, u32) -> i32,
+    to: *mut c_void,
+}
+
+/// A host: the schedule, each slot's address, the weights it worked out when asked, and a
+/// byte of a stream to spoil, which a check must catch.
+pub struct Host<'a> {
+    pub steps: &'a [u8],
+    addresses: &'a [u32],
+    /// The slots' weights in the order of their addresses, then the derived wires'.
+    weights: Vec<u8>,
+    pub spoil: Option<(u32, usize)>,
+}
+
+impl<'a> Host<'a> {
+    pub fn new(steps: &'a [u8], addresses: &'a [u32]) -> Self {
+        Self { steps, addresses, weights: Vec::new(), spoil: None }
+    }
+}
+
+/// Works out the weights for the app's request, and puts the slots' in the order of their
+/// addresses: the word additions' slots follow each other, and so do the rest.
+extern "C" fn host_ask(to: *mut c_void, request: *const u8, length: u32) -> i32 {
+    // SAFETY: the app passes the host it was given and a request of `length` bytes.
+    let (host, request) =
+        unsafe { (&mut *to.cast::<Host>(), slice::from_raw_parts(request, length as usize)) };
+    let weights = host_weights(host.steps, request);
+    let first = *host.addresses.iter().min().expect("slots");
+    let rest = *host.addresses.iter().filter(|&&address| address >= 1 << 18).min().expect("slots");
+    let words = host.addresses.iter().filter(|&&address| address < rest).count();
+    host.weights = weights.clone();
+    for (slot, &address) in host.addresses.iter().enumerate() {
+        let place = if address < rest { address - first } else { words as u32 + address - rest };
+        host.weights[16 * place as usize..][..16].copy_from_slice(&weights[16 * slot..][..16]);
+    }
+    0
+}
+
+/// Reads from the schedule, the derived wires' weights or the slots'.
+extern "C" fn host_read(to: *mut c_void, stream: u32, offset: u32, out: *mut u8, length: u32) -> i32 {
+    // SAFETY: the app passes the host it was given and room for `length` bytes.
+    let (host, out) =
+        unsafe { (&*to.cast::<Host>(), slice::from_raw_parts_mut(out, length as usize)) };
+    let offset = offset as usize;
+    let (from, start) = match stream {
+        0 => (host.steps, offset),
+        1 => (host.weights.as_slice(), 16 * host.addresses.len() + offset),
+        _ => (host.weights.as_slice(), offset),
+    };
+    let Some(bytes) = from.get(start..start + out.len()) else { return 1 };
+    out.copy_from_slice(bytes);
+    if let Some((spoiled, at)) = host.spoil {
+        if spoiled == stream && (offset..offset + out.len()).contains(&at) {
+            out[at - offset] ^= 1;
+        }
+    }
+    0
+}
+
+extern "C" {
+    fn project_stage_run(
+        stage: *mut c_void,
+        claim: *mut c_void,
+        opening: *mut c_void,
+        binary: *const c_void,
+        host: *const HostData,
+        random: *const u8,
+    ) -> i32;
+    fn steps_start(reader: *mut c_void, host: *const HostData);
+    fn steps_next(reader: *mut c_void, step: *mut *const c_void) -> u32;
+    fn steps_hash(reader: *mut c_void, hash: *mut u8);
+}
+
+/// The hash the app's steps.c takes of the schedule.
+pub fn app_steps_hash(steps: &[u8]) -> [u8; 32] {
+    let mut host = Host::new(steps, &[]);
+    let data = HostData { ask: host_ask, read: host_read, to: (&raw mut host).cast() };
+    // More room than steps.h's `steps_t`.
+    let (mut reader, mut step, mut hash) = (vec![0u64; 512], std::ptr::null(), [0; 32]);
+    // SAFETY: the reader has room, and the host is the one its calls expect.
+    unsafe {
+        steps_start(reader.as_mut_ptr().cast(), &data);
+        while steps_next(reader.as_mut_ptr().cast(), &mut step) != 0 {}
+        steps_hash(reader.as_mut_ptr().cast(), hash.as_mut_ptr());
+    }
+    hash
+}
+
+/// The claim the app's projection stage leaves from its binary stage's, as the app lays it
+/// out, or `None` when the stage stops. It takes the second stream's transcript and leaves
+/// it moved on.
+pub fn app_project_stage(
+    binary: &[u64],
+    opening: &mut [u64; 128],
+    host: &mut Host,
+    random: [u8; 32],
+) -> Option<Vec<u64>> {
+    let data = HostData { ask: host_ask, read: host_read, to: (host as *mut Host).cast() };
+    // More room than project_stage.h's `project_stage_t` and `project_claim_t`.
+    let (mut stage, mut claim) = (vec![0u64; 4096], vec![0u64; 64]);
+    // SAFETY: each state has room, and the host is the one the stage's calls expect.
+    let failed = unsafe {
+        project_stage_run(
+            stage.as_mut_ptr().cast(),
+            claim.as_mut_ptr().cast(),
+            opening.as_mut_ptr().cast(),
+            binary.as_ptr().cast(),
+            &data,
+            random.as_ptr(),
+        )
+    };
+    (failed == 0).then_some(claim)
+}
+
+extern "C" {
+    fn ring_stage_start(
+        stage: *mut c_void,
+        opening: *const c_void,
+        gates: *const c_void,
+        bits: *const c_void,
+        bitz: *const c_void,
+        project: *const c_void,
+    );
+    fn ring_stage_pass(
+        stage: *mut c_void,
+        input: *const Input,
+        seeds: *const [[u8; 32]; 6],
+        host: *const HostData,
+        out: *mut u8,
+        length: *mut u32,
+    ) -> u32;
+    fn ring_stage_end(stage: *mut c_void, claim: *mut c_void, opening: *mut c_void);
+}
+
+/// The bytes of the opening's second stream that the app's ring switch stage writes after its
+/// projection stage, from the claims the stages before it left, and the claim it leaves, as
+/// the app lays it out. `opening` moves on.
+pub fn app_ring_stage(
+    key: [u8; 32],
+    extra: [u8; 32],
+    signed_message: [u8; 32],
+    seeds: &[[u8; 32]; 6],
+    opening: &mut [u64; 128],
+    claims: [&[u64]; 4],
+    host: &mut Host,
+) -> Option<(Vec<u8>, Vec<u64>)> {
+    let input = Input { key, extra, signed_message };
+    let data = HostData { ask: host_ask, read: host_read, to: (host as *mut Host).cast() };
+    // More room than ring_stage.h's `ring_stage_t` and `ring_claim_t`, aligned as they are,
+    // and than a pass's RING_STAGE_OUT bytes.
+    let mut stage = vec![0u64; 4096];
+    let (mut proof, mut claim) = (Vec::new(), vec![0u64; 64]);
+    let (mut out, mut length) = ([0; 512], 0);
+    let [gates, bits, bitz, project] = claims.map(|claim| claim.as_ptr().cast());
+    // SAFETY: each state has room, the claims are the app's, and the host is the one the
+    // stage's calls expect.
+    unsafe {
+        ring_stage_start(stage.as_mut_ptr().cast(), opening.as_ptr().cast(), gates, bits, bitz, project);
+        let result = loop {
+            let result = ring_stage_pass(
+                stage.as_mut_ptr().cast(),
+                &input,
+                seeds,
+                &data,
+                out.as_mut_ptr(),
+                &mut length,
+            );
+            proof.extend(&out[..length as usize]);
+            if result != 0 {
+                break result;
+            }
+        };
+        ring_stage_end(stage.as_mut_ptr().cast(), claim.as_mut_ptr().cast(), opening.as_mut_ptr().cast());
+        (result == 1).then_some((proof, claim))
+    }
+}
+
 #[no_mangle]
 unsafe extern "C" fn cx_math_invprimem_no_throw(
     r: *mut u8,
