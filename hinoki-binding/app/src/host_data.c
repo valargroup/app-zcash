@@ -63,6 +63,8 @@ int host_record_get(const host_data_t* host, const uint8_t key[32], host_stream_
                     uint32_t index, void* data, uint32_t length) {
   record_t r;
   uint8_t tag[HOST_TAG];
+  // A caller that goes on after a failure works with zeros, not with what its memory held.
+  memset(data, 0, length);
   if (length > HOST_BUFFER ||
       host->read(host->to, stream, index * (length + HOST_TAG), r.bytes, length + HOST_TAG) != 0) {
     return 1;

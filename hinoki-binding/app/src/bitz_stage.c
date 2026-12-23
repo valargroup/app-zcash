@@ -470,12 +470,20 @@ static __attribute__((noinline)) void finish(bitz_stage_t* s) {
     target = gf_add(target, gf_mul(batch[1], kept[1]));
     target = gf_add(target, gf_mul(batch[2], kept[2]));
     target = gf_add(target, gf_mul(batch[3], gf_mul(kept[1], kept[2])));
-    s->lost |= host_record_get(s->host, s->key, HOST_LAYERS, layer, note, sizeof(note));
+    // A record that does not come back as it was handed over ends the stage here: nothing
+    // made from it is sent.
+    if (host_record_get(s->host, s->key, HOST_LAYERS, layer, note, sizeof(note))) {
+      s->lost = 1;
+      return;
+    }
     gf_t left = note[0], right = note[1], tau = note[2], next = note[3];
     // What the layer's rounds make of the claim they start from, under the layer's check.
     gf_t scale = gf_mul(note[4], batch[0]);
     for (uint32_t i = s->firsts[layer]; i < s->firsts[layer + 1]; i++) {
-      s->lost |= host_record_get(s->host, s->key, HOST_ROUNDS, i, round, sizeof(round));
+      if (host_record_get(s->host, s->key, HOST_ROUNDS, i, round, sizeof(round))) {
+        s->lost = 1;
+        return;
+      }
       record_add(s, 0, gf_mul(round[0], scale));
       record_add(s, 0, gf_mul(round[1], scale));
     }

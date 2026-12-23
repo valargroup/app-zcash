@@ -68,7 +68,7 @@ int host_record_put(const host_data_t* host, const uint8_t key[32], host_stream_
                     uint32_t index, const void* data, uint32_t length);
 
 // Reads a record back. Returns 0, or 1 when the host fails or the bytes are not the record
-// that was handed over.
+// that was handed over, and `data` is then zeros.
 int host_record_get(const host_data_t* host, const uint8_t key[32], host_stream_t stream,
                     uint32_t index, void* data, uint32_t length);
 
