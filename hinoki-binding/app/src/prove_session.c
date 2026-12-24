@@ -36,6 +36,8 @@ static const uint8_t* answer;
 // power-off, and how far each call puts off the lock.
 #define LOCK_DELAY_EVERY 64
 #define LOCK_DELAY_MS 120000
+// Calls to stay_awake for each that waits for a tick. They are seconds apart.
+#define TICK_EVERY 8
 // The requests this run has made.
 static uint32_t asks;
 
@@ -78,9 +80,33 @@ static uint32_t stack_used(void) {
   return (uint32_t)(&_estack - at);
 }
 
+static bool ticked;
+
+// The SDK calls this for each tick that reaches the app.
+void app_ticker_event_callback(void) {
+  ticked = true;
+}
+
+// Waits for a tick, 100 ms at most, and passes it to the operating system. The system puts the
+// lock off from the time of the last tick it was given. A run gives it few otherwise, because
+// the SDK drops the ticks that come while a request leaves.
+static void take_tick(void) {
+  ticked = false;
+  while (!ticked) {
+    if (io_legacy_apdu_rx(1) > 0) {
+      // A host that lost the link asks for a request that is not made yet. It asks again.
+      io_send_sw(SWO_COMMAND_NOT_ACCEPTED);
+    }
+  }
+}
+
 // Puts off the device's auto-lock and restarts its power-off timer. A run outlasts both, and
 // a locked device refuses the host's answers.
 static void stay_awake(void) {
+  static uint8_t calls;
+  if (calls++ % TICK_EVERY == 0) {
+    take_tick();
+  }
   G_ux_params.ux_id = BOLOS_UX_DELAY_LOCK;
   G_ux_params.u.lock_delay.delay_ms = LOCK_DELAY_MS;
   G_ux_params.len = sizeof(G_ux_params.u.lock_delay);
