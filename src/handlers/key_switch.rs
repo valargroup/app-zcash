@@ -3,7 +3,9 @@ use ledger_device_sdk::io::{Command, CommandResponse};
 use ledger_zcash_crypto::bonsai::BONSAI_PUBLIC_KEY_SIZE;
 
 use crate::AppSW;
-use crate::app_ui::key_switch::{ui_confirm_pairing, ui_review_key_switch, ui_show_checking};
+use crate::app_ui::key_switch::{
+    ui_confirm_check, ui_confirm_pairing, ui_review_key_switch, ui_show_checking,
+};
 use crate::key_switch::{
     Keys, MAX_REQUEST_SIZE, PAIR_RESPONSE_SIZE, Request, VouchedKeySwitch, check,
     is_proof_app_installed,
@@ -15,7 +17,8 @@ use crate::tx::TxContext;
 pub struct KeySwitchState {
     /// The request so far.
     request: Vec<u8>,
-    /// Whether the user agreed to share the account with the wallet, in this run of the app.
+    /// Whether the user agreed to share the account with the wallet, or to check a key switch for it,
+    /// in this run of the app.
     is_paired: bool,
     /// The account's Bonsai public key, once worked out.
     public_key: Option<[u8; BONSAI_PUBLIC_KEY_SIZE]>,
@@ -94,11 +97,12 @@ fn answer(
     if matches!(parsed, Request::KeySwitch { .. }) && !is_proof_app_installed() {
         return Err(AppSW::ProofAppNotInstalled);
     }
-    if !state.is_paired || matches!(parsed, Request::Pair) {
-        state.is_paired = ui_confirm_pairing(comm);
-        if !state.is_paired {
-            return Err(AppSW::Deny);
-        }
+    state.is_paired = match parsed {
+        Request::Pair => ui_confirm_pairing(comm),
+        Request::KeySwitch { .. } => state.is_paired || ui_confirm_check(comm),
+    };
+    if !state.is_paired {
+        return Err(AppSW::Deny);
     }
 
     ui_show_checking();

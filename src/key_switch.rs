@@ -1,4 +1,5 @@
-//! The key switch: moving an account's spending to a Bonsai (post-quantum) key.
+//! The key switch: registering a Bonsai (post-quantum) key that can spend an account's funds. The
+//! spending key can still spend them, and both come from the seed.
 //!
 //! The wallet sends the unsigned transaction and the notes of its JoinSplits, in the encoding of
 //! Vizor's key switch demo (`HWKS`, version 5). This checks that the transaction is the one those

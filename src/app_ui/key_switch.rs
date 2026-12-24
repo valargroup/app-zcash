@@ -12,14 +12,29 @@ use crate::consts::ZCASH_NETWORK;
 use crate::key_switch::{Payee, Review};
 use crate::utils::{HexSlice, ensure_heap_headroom};
 
-/// Asks whether to share the account's viewing key with the wallet.
+/// Asks whether to share the account's viewing key with the wallet. The key switch is there for the
+/// rest of the answer, which shows the wallet the account's key commitment.
 #[inline(never)]
 pub fn ui_confirm_pairing(comm: &mut Comm) -> bool {
     NbglChoice::new().glyph(load_glyph()).show(
         comm,
-        "Pair with this wallet?",
-        "It will see your balance and payments. It can't spend.",
-        "Pair",
+        "Share viewing key?",
+        "This wallet will see all past and future shielded payments of your 1st Account, and its key \
+         switch. It can't spend. You can't undo this.",
+        "Share",
+        "Reject",
+    )
+}
+
+/// Asks whether to check a key switch from a wallet that didn't pair in this run of the app. The
+/// answer to one tells it if the notes in it are the account's.
+#[inline(never)]
+pub fn ui_confirm_check(comm: &mut Comm) -> bool {
+    NbglChoice::new().glyph(load_glyph()).show(
+        comm,
+        "Check a key switch?",
+        "This wallet will learn if the notes in it belong to your 1st Account.",
+        "Check",
         "Reject",
     )
 }
@@ -79,7 +94,7 @@ pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, Ap
         },
     ));
     rows.push((
-        try_format(format_args!("Move spending to Bonsai key"))?,
+        try_format(format_args!("Bonsai key"))?,
         try_format(format_args!("{}", HexSlice(&review.to_prove.public_key)))?,
     ));
 
@@ -93,7 +108,7 @@ pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, Ap
     Ok(NbglReview::new()
         .titles(
             "Review key switch",
-            "Payments will need this device's Bonsai key",
+            "This adds a Bonsai key. Your recovery phrase still controls your funds.",
             "Sign key switch?",
         )
         .glyph(load_glyph())
