@@ -4,10 +4,10 @@ use ledger_zcash_crypto::bonsai::BONSAI_PUBLIC_KEY_SIZE;
 
 use crate::AppSW;
 use crate::app_ui::key_switch::{
-    ui_confirm_check, ui_confirm_pairing, ui_review_key_switch, ui_show_checking,
+    ui_confirm_check, ui_confirm_prepare, ui_review_key_switch, ui_show_checking,
 };
 use crate::key_switch::{
-    Keys, MAX_REQUEST_SIZE, PAIR_RESPONSE_SIZE, Request, VouchedKeySwitch, check,
+    Keys, MAX_REQUEST_SIZE, PREPARE_RESPONSE_SIZE, Request, VouchedKeySwitch, check,
     is_proof_app_installed,
 };
 use crate::tx::TxContext;
@@ -17,9 +17,9 @@ use crate::tx::TxContext;
 pub struct KeySwitchState {
     /// The request so far.
     request: Vec<u8>,
-    /// Whether the user agreed to share the account with the wallet, or to check a key switch for it,
-    /// in this run of the app.
-    is_paired: bool,
+    /// Whether the user agreed to prepare a key switch with the wallet, or to check one for it, in
+    /// this run of the app.
+    is_allowed: bool,
     /// The account's Bonsai public key, once worked out.
     public_key: Option<[u8; BONSAI_PUBLIC_KEY_SIZE]>,
     /// What the user approved, for the main loop to hand to the app that proves it.
@@ -49,10 +49,10 @@ pub fn handler_key_switch<'a>(
         let request = core::mem::take(&mut state.request);
         result?;
         let comm = command.into_comm();
-        let pair_response = answer(comm, state, request)?;
+        let prepare_response = answer(comm, state, request)?;
         let mut response = comm.begin_response();
-        if let Some(pair_response) = pair_response {
-            response.append(&pair_response)?;
+        if let Some(prepare_response) = prepare_response {
+            response.append(&prepare_response)?;
         }
         return Ok(response);
     }
@@ -82,26 +82,26 @@ fn receive(
     Ok(last)
 }
 
-/// Answers a whole request, with data only for a pairing.
+/// Answers a whole request, with data only for [`Request::Prepare`].
 ///
-/// Nothing is derived before the user agrees to share the account: whether a key switch passes its
-/// checks already tells the wallet if the notes in it are the account's.
+/// Nothing is derived before the user agrees: whether a key switch passes its checks already tells
+/// the wallet if the notes in it are the account's.
 #[inline(never)]
 fn answer(
     comm: &mut ledger_device_sdk::io::Comm,
     state: &mut KeySwitchState,
     request: Vec<u8>,
-) -> Result<Option<[u8; PAIR_RESPONSE_SIZE]>, AppSW> {
+) -> Result<Option<[u8; PREPARE_RESPONSE_SIZE]>, AppSW> {
     let parsed = Request::parse(&request)?;
     // Before the user is asked anything, since there would be no proof.
     if matches!(parsed, Request::KeySwitch { .. }) && !is_proof_app_installed() {
         return Err(AppSW::ProofAppNotInstalled);
     }
-    state.is_paired = match parsed {
-        Request::Pair => ui_confirm_pairing(comm),
-        Request::KeySwitch { .. } => state.is_paired || ui_confirm_check(comm),
+    state.is_allowed = match parsed {
+        Request::Prepare => ui_confirm_prepare(comm),
+        Request::KeySwitch { .. } => state.is_allowed || ui_confirm_check(comm),
     };
-    if !state.is_paired {
+    if !state.is_allowed {
         return Err(AppSW::Deny);
     }
 
@@ -113,7 +113,7 @@ fn answer(
     };
     let keys = Keys::derive(&mut state.public_key, &mut stay_responsive)?;
     match parsed {
-        Request::Pair => Ok(Some(keys.pair_response())),
+        Request::Prepare => Ok(Some(keys.prepare_response())),
         Request::KeySwitch { transaction, notes } => {
             let review = check(&keys, transaction, notes, &mut stay_responsive)?;
             // The review needs the request's memory.
