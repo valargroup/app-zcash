@@ -529,6 +529,8 @@ This is a test, not a proof, and it covers these five runs.
 
 `hinoki-probe same <count> <processes>` compares `prove.c` with the prover byte for byte, each key with its own nine seeds, where `stages` runs two keys. It adds twelve keys and inputs of one repeated byte. The proof has to be the prover's own and the verifier has to accept it.
 
+`hinoki-probe upstream <count> <processes>` is `same` against halo2's own device prover, as orchard ships it at the revision in `probe/Cargo.toml`, with none of this repository's changes to the prover (see Changes to the prover). That prover synthesizes its witness from the circuit, where the app works its own out. It also hashes each seed it draws under a key made from that witness. The check makes the same seeds from the app's witness and gives them to `prove.c`. The two proofs are then the same bytes only if the app's witness is the circuit's, cell for cell, and `prove.c` uses each seed for what halo2 uses it for.
+
 `hinoki-probe hostile <processes>` runs `prove.c` on a host that answers wrongly. For each of the seven streams it takes ten of the run's reads, from the first to the last, and answers each in ten ways: one flipped bit in three places, zeros, a refusal, a short answer, another read's answer, the answer before again, two answers in the other order, and the answer of a run with other seeds. It also refuses the request for the weights, the proof's bytes, a pass, and a write of each kind of record. Every run has to stop, and what it sent before it stopped has to be the start of what the honest run sends: the proof's bytes, the records and the request. A run may read on before it stops in the four places where a reader looks at its failures at the end of a pass (the projection stage's three reads and the opening's read of the masks' weights). The check also fails if the honest run hands a record over twice, since the host would then hold two answers that pass, or if `prove.c` leaves anything in its memory when it returns.
 
 `sim/hostile.sh` runs the same with the app's C built with the address and undefined behavior sanitizers. `sim/fuzz.sh <seconds>` fuzzes the code that reads a host's bytes before any check of them has passed: the projection stage, with its reader of the schedule and of the weights, and the read of a record (`probe/fuzz/host_data.c`, with libFuzzer and the same sanitizers).
@@ -542,11 +544,13 @@ The first run of `hostile`, on 23 December, found three places where the device 
 | Check | Result (measured on the Mac, 23 December) |
 | --- | --- |
 | `hinoki-probe same 320` | 332 of 332 proofs are the prover's own bytes, and accepted |
+| `hinoki-probe upstream 320` | 332 of 332 proofs are the bytes of halo2's own device prover, and accepted. 7 minutes 31 seconds on seven processes |
 | `hinoki-probe hostile` | 707 runs: 585 stopped having made only the honest run's calls, 122 read on and sent nothing else, none went on to its end |
 | `sim/hostile.sh` | The same 707 outcomes and no fault, in 11 minutes 35 seconds on seven processes |
 | `sim/fuzz.sh 420` with four processes | 8,800 inputs, no fault. On the reader before its fix it finds the read outside the table within a minute |
 | `hostile` on the code before the three fixes, a third of its runs | 81 of 236 fail |
 | `same` with one mask used for two values of the ring switch | 0 of 16 proofs are the prover's bytes |
+| `upstream` with that mask used twice | 0 of 14 proofs are halo2's bytes |
 | `hostile` with a record's tag left unchecked, a sixth of its runs | 42 of 118 fail |
 
 These are tests on this machine's build of the C, with the same limits as `view` above. `hostile` twists one call at a time, at ten places a stream, so a fault that needs two wrong answers, or one at a place between those, would not show.

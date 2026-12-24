@@ -14,6 +14,9 @@
 //!   hinoki-probe program
 //!   hinoki-probe stages [count]
 //!   hinoki-probe view [directory]
+//!   hinoki-probe same [count] [processes]
+//!   hinoki-probe upstream [count] [processes]
+//!   hinoki-probe hostile [processes]
 //!   hinoki-probe bonsai <count>
 //!
 //! `witness` checks the app's witness.c, built both ways, against the statement for that many
@@ -24,8 +27,10 @@
 //! hash_sites.h, and `steps` its cell_steps.h. `gates` writes the app's gate_steps.h and `program`
 //! its gate_program.h. `stages` runs the prover core on this machine for that many made-up keys
 //! and checks the bytes the app's stages after the commitment write against its proofs. `view`
-//! checks that what the app's prove.c shows its host does not follow its secrets. `bonsai` checks
-//! the Bonsai public key the app's bonsai.c works out against the Zcash app's code for that many
+//! checks that what the app's prove.c shows its host does not follow its secrets. `same` checks
+//! prove.c's proofs against the core's for that many keys, and `upstream` against the proofs of
+//! halo2's own device prover. `hostile` runs prove.c on a host that lies. `bonsai` checks the
+//! Bonsai public key the app's bonsai.c works out against the Zcash app's code for that many
 //! spending keys.
 //!
 //! The statement is orchard's key switch authorization. The spending key is the key byte
@@ -43,7 +48,7 @@ use ff::PrimeField;
 use orchard::circuit::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
-use orchard::hardware_wallet::device::{FRAMES, KEY};
+use orchard::hardware_wallet::device::{Device, KeySwitchDeviceKey, FRAMES, KEY};
 use orchard::keys::{FullViewingKey, SpendingKey};
 use pasta_curves::pallas::Base;
 use plonk::hinoki::DeviceKey;
@@ -473,15 +478,77 @@ fn fan_out(jobs: usize, arguments: impl Fn(usize) -> Vec<String>) -> Vec<String>
     children.into_iter().map(output).collect()
 }
 
-/// Whether prove.c writes the prover's proof, byte for byte, for the made-up keys `first` to
-/// `first + count`, each from the seeds the prover drew, which differ for every key. With
-/// `edges`, for keys, public keys and messages of all zeros and all ones as well. Prints a
-/// line for each proof that differs, then the count of those that are the same.
-fn check_same(first: u32, count: u32, edges: bool) -> bool {
+/// Lends halo2's device prover frame `index` of the schedule: orchard's `FRAMES` are their
+/// count, each one's length and then the frames, the lengths in four bytes.
+fn schedule_frame(index: usize, visit: &mut dyn FnMut(&[u8])) {
+    let word = |at: usize| u32::from_le_bytes(FRAMES[4 * at..][..4].try_into().expect("four bytes")) as usize;
+    let start = 4 * (1 + word(0)) + (1..=index).map(word).sum::<usize>();
+    visit(&FRAMES[start..][..word(1 + index)]);
+}
+
+/// The proof that halo2's own device prover writes for a key, as orchard ships it and with
+/// none of the core's changes, and the seeds it made of the seven it drew, in prove.h's order.
+///
+/// That prover hashes each draw with its number under a key it makes from the key's digest,
+/// the public columns, the advice it reads and the hashes' input bits (`seed_key` and
+/// `device_seed` in halo2's hinoki/lowmem/mod.rs). This makes the same seeds from the app's
+/// own witness, whose `tape` is in the order of `cells`, for prove.c to prove from. Its proof
+/// is then the same bytes only if the app's witness is the one halo2 synthesizes.
+fn upstream_proof(
+    digest: [u8; 32],
+    cells: &[(usize, usize)],
+    (key, extra, message): ([u8; 32], [u8; EXTRA], [u8; 32]),
+    (instance, bits, tape): (&[Vec<Base>], &[bool], &[Base]),
+) -> (Vec<u8>, [[u8; 32]; 7]) {
+    let device = Device { fill_random: hinoki::fill_random, image_cache_buffers: |_| Vec::new(), schedule_frame };
+    let upstream = KeySwitchDeviceKey::decode(KEY).expect("orchard's device key");
+    let sk = SpendingKey::from_bytes(key).expect("a valid spending key");
+    let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&sk);
+    let drawn = hinoki::DRAWN.load(Ordering::Relaxed);
+    let witness = upstream
+        .synthesize(&sk, &KeyCommitmentExtra::from_bytes(extra), &trapdoor, &message)
+        .expect("a witness");
+    let proof = witness.prove(&upstream, device).expect("a proof");
+    // commit_message.h's six and one for the second tree's salts.
+    assert_eq!(hinoki::DRAWN.load(Ordering::Relaxed), drawn + 7, "one chance in 2^52");
+
+    // halo2 keeps its advice in the cells' order, a column after the other.
+    let mut order: Vec<usize> = (0..cells.len()).collect();
+    order.sort_by_key(|&i| cells[i]);
+    let advice: Vec<Base> = order.into_iter().map(|i| tape[i]).collect();
+    let mut hasher = blake3::Hasher::new_derive_key("zcash/halo2-hinoki/device-seed/v1");
+    hasher.update(&digest);
+    for column in instance.iter().map(Vec::as_slice).chain([advice.as_slice()]) {
+        hasher.update(&(column.len() as u64).to_le_bytes());
+        for value in column {
+            hasher.update(value.to_repr().as_ref());
+        }
+    }
+    for &bit in bits {
+        hasher.update(&[u8::from(bit)]);
+    }
+    let seed_key = *hasher.finalize().as_bytes();
+    let seeds = core::array::from_fn(|i| {
+        let seed = blake3::Hasher::new_keyed(&seed_key)
+            .update(&(i as u64).to_le_bytes())
+            .update(&hinoki::seed(drawn + i as u64))
+            .finalize();
+        *seed.as_bytes()
+    });
+    (proof, seeds)
+}
+
+/// Whether prove.c writes a prover's proof, byte for byte, for the made-up keys `first` to
+/// `first + count`, each from the seeds that prover drew, which differ for every key. With
+/// `edges`, for keys, public keys and messages of all zeros and all ones as well. The prover
+/// is the core's, or with `upstream` halo2's own device prover. Prints a line for each proof
+/// that differs, then the count of those that are the same.
+fn check_same(first: u32, count: u32, edges: bool, upstream: bool) -> bool {
     let phone = KeySwitchAuthKey::new().expect("the statement's key");
     let core = core_key();
     let steps = hinoki::STEPS.get().expect("the step stream");
     let addresses = core.binary_addresses();
+    let (digest, cells) = (core.key_digest(), core.advice_cells());
     let named = |i: u32| (format!("key {i}"), made_up().nth(i as usize).expect("a key"));
     let mut inputs: Vec<_> = (first..first + count).map(named).collect();
     if edges {
@@ -501,17 +568,25 @@ fn check_same(first: u32, count: u32, edges: bool) -> bool {
         let drawn = (u64::from(first) + place as u64) << 8 | u64::from(edges) << 40;
         hinoki::DRAWN.store(drawn, Ordering::Relaxed);
         let (instance, bits, tape) = tape(&sdk::app_witness(key, extra, message, false));
-        let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
-        let proof = core.prove_with_tape(&instance, &bits, tape).expect("a proof").to_bytes();
-        // The prover's eight: commit_message.h's six, one for its check of the host's weights
-        // and one for the second tree's salts.
-        assert_eq!(hinoki::DRAWN.load(Ordering::Relaxed), drawn + 8, "one chance in 2^52");
+        // prove.h's nine. The point of the app's own check and the key of its tags are not
+        // a prover's, and neither shows in the proof.
+        let own = |i: usize| hinoki::seed(drawn + [16, 17][i - 7]);
+        let (proof, seeds): (_, [[u8; 32]; 9]) = if upstream {
+            let (proof, seeds) =
+                upstream_proof(digest, &cells, (key, extra, message), (&instance, &bits, &tape));
+            (proof, core::array::from_fn(|i| if i < 7 { seeds[i] } else { own(i) }))
+        } else {
+            let instance: Vec<&[_]> = instance.iter().map(Vec::as_slice).collect();
+            let proof = core.prove_with_tape(&instance, &bits, tape).expect("a proof").to_bytes();
+            // The core's eight: commit_message.h's six, one for its check of the host's
+            // weights and one for the second tree's salts.
+            assert_eq!(hinoki::DRAWN.load(Ordering::Relaxed), drawn + 8, "one chance in 2^52");
+            let seeds =
+                core::array::from_fn(|i| if i < 7 { hinoki::seed(drawn + [0, 1, 2, 3, 4, 5, 7][i]) } else { own(i) });
+            (proof, seeds)
+        };
         let accepted =
             phone.verify(&commitment(key, extra), &message, &KeySwitchAuthProof::from_bytes(proof.clone()));
-        // prove.h's nine. The point of the app's own check and the key of its tags are not
-        // the prover's, and neither shows in the proof.
-        let seeds: [[u8; 32]; 9] =
-            core::array::from_fn(|i| hinoki::seed(drawn + [0, 1, 2, 3, 4, 5, 7, 16, 17][i]));
         let mut host = sdk::Host::new(steps, &addresses);
         let made = sdk::app_prove(key, extra, message, &seeds, &mut host).map(|(made, _)| made);
         if accepted && made.as_ref() == Some(&proof) {
@@ -526,12 +601,13 @@ fn check_same(first: u32, count: u32, edges: bool) -> bool {
 }
 
 /// `check_same` for `count` keys in `jobs` processes, the edges in the first.
-fn check_same_all(count: u32, jobs: usize) -> bool {
+fn check_same_all(count: u32, jobs: usize, upstream: bool) -> bool {
     let share = count.div_ceil(jobs as u32);
+    let part = if upstream { "upstream-part" } else { "same-part" };
     let outputs = fan_out(jobs, |job| {
         let first = (job as u32 * share).min(count);
         let edges = if job == 0 { "edges" } else { "" };
-        ["same-part".into(), first.to_string(), share.min(count - first).to_string(), edges.into()].into()
+        [part.into(), first.to_string(), share.min(count - first).to_string(), edges.into()].into()
     });
     let (mut same, mut total, mut failed) = (0, 0, false);
     for line in outputs.iter().flat_map(|output| output.lines()) {
@@ -546,7 +622,8 @@ fn check_same_all(count: u32, jobs: usize) -> bool {
             }
         }
     }
-    println!("prove.c against the prover, each key with its own seeds: {same} of {total} proofs the same bytes, and accepted");
+    let prover = if upstream { "halo2's own device prover" } else { "the prover" };
+    println!("prove.c against {prover}, each key with its own seeds: {same} of {total} proofs the same bytes, and accepted");
     !failed && same == total && total >= count
 }
 
@@ -1641,14 +1718,15 @@ fn main() -> ExitCode {
             let count = args.get(2).map_or(1, |count| count.parse().expect("a count"));
             if check_stages(count) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
         }
-        Some("same") => {
+        Some(check @ ("same" | "upstream")) => {
             let count = args.get(2).map_or(1, |count| count.parse().expect("a count"));
             let jobs = args.get(3).map_or(1, |jobs| jobs.parse().expect("a count of processes"));
-            ExitCode::from(u8::from(!check_same_all(count, jobs)))
+            ExitCode::from(u8::from(!check_same_all(count, jobs, check == "upstream")))
         }
-        Some("same-part") => {
+        Some(part @ ("same-part" | "upstream-part")) => {
             let number = |i: usize| args[i].parse().expect("a number");
-            ExitCode::from(u8::from(!check_same(number(2), number(3), args.get(4).is_some_and(|edges| edges == "edges"))))
+            let edges = args.get(4).is_some_and(|edges| edges == "edges");
+            ExitCode::from(u8::from(!check_same(number(2), number(3), edges, part == "upstream-part")))
         }
         Some("hostile") => {
             let jobs = args.get(2).map_or(1, |jobs| jobs.parse().expect("a count of processes"));
@@ -1688,6 +1766,7 @@ fn main() -> ExitCode {
             eprintln!("       hinoki-probe stages [count]");
             eprintln!("       hinoki-probe view [directory]");
             eprintln!("       hinoki-probe same [count] [processes]");
+            eprintln!("       hinoki-probe upstream [count] [processes]");
             eprintln!("       hinoki-probe hostile [processes]");
             eprintln!("       hinoki-probe bonsai <count>");
             ExitCode::from(2)
