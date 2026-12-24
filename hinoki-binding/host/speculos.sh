@@ -8,8 +8,8 @@
 # The emulated device has Speculos's published test seed. host/approve.py approves on its screen,
 # which a touch model needs to have. With WEBUSB=1 the run goes over the SDK's WebUSB interface and
 # not HID. TAMPER=<key or steps> spoils a byte of that public file, which the app must notice, and
-# REJECT=<pair, review or proof> says no to the pairing, to the key switch in the Zcash app's review,
-# or in the proof app. STAGES=1 is for a proof app built with STAGES=1, which host/stages.py serves
+# REJECT=<pair or review> says no to the pairing, or to the key switch in the Zcash app's review.
+# STAGES=1 is for a proof app built with STAGES=1, which host/stages.py serves
 # and which reads no key file.
 set -euo pipefail
 cd "$(dirname "$0")/.."

@@ -14,7 +14,7 @@ After approval the Zcash app answers the host and calls the proof app with `os_l
 
 The rest of the call follows Ledger's apps too. Before it asks the user anything about a key switch, the Zcash app makes a call that only checks that the proof app is there, as the Ethereum app does for a plugin, and answers `6a82` if it isn't. The proof app names "Zcash" as its dependency, as a plugin names "Ethereum", so a device takes it only with the Zcash app installed. One thing differs: a plugin that the user opens starts the Ethereum app, and the proof app only says to open the Zcash app.
 
-A proof is as good as a signature on the SigHash, and the proof app can't tell what a SigHash is of or which app called it. So the tag takes the account's spending key to make, and the proof app refuses a call without it before it asks the user anything. An app that can make the tag is allowed to derive that key, and could sign for the account without this call. The user is asked once more before the proof starts. Then the build with `STAGES=1` works out the Bonsai public key from the seed (`app/src/bonsai.c`) and refuses a call with another one. The paged build only checks the tag, with 1,957 bytes of flash left.
+A proof is as good as a signature on the SigHash, and the proof app can't tell what a SigHash is of or which app called it. So the tag takes the account's spending key to make, and the proof app refuses a call without it. An app that can make the tag is allowed to derive that key, and could sign for the account without this call. So the proof starts without another question, as a coin app signs for Ledger's Exchange app without one, and the user can stop it from the progress screen. The build with `STAGES=1` first works out the Bonsai public key from the seed (`app/src/bonsai.c`) and refuses a call with another one. The paged build only checks the tag, with 1,957 bytes of flash left.
 
 The spending key is ZIP 32 account 0 of the device's seed, as on a Keystone. Each app derives it for itself, so both are allowed the path 32'/133'. The prover needs it for its witness, which holds the key's bits in paged memory. That memory leaves the device only sealed.
 
@@ -96,7 +96,7 @@ cargo ledger build flex
 host/speculos.sh flex
 ```
 
-This pairs the Zcash app with the demo wallet, sends it key switches that it must refuse, and then makes the real one with both apps. It takes about 6 minutes, and leaves its log, the messages and pictures of the screens in `build/run-flex/`. `TAMPER=key`, `TAMPER=steps`, `REJECT=pair`, `REJECT=review` and `REJECT=proof` each check one way for it to stop. It plays the user by touch, so it doesn't run a Nano.
+This pairs the Zcash app with the demo wallet, sends it key switches that it must refuse, and then makes the real one with both apps. It takes about 6 minutes, and leaves its log, the messages and pictures of the screens in `build/run-flex/`. `TAMPER=key`, `TAMPER=steps`, `REJECT=pair` and `REJECT=review` each check one way for it to stop. It plays the user by touch, so it doesn't run a Nano.
 
 ```bash
 caller/check.sh
@@ -171,15 +171,15 @@ Working out the Bonsai public key is 1,024 one-time keys, or about 296,000 BLAKE
 
 Measured in the emulator on 23 December, with the build with `STAGES=1` and a test app in the Zcash app's place (`caller/check.sh`).
 
-| Call | Status | The user is asked |
-|---|---|---|
-| From an app that isn't allowed the path 32'/133', with a good tag | 6f06, the proof app can't derive the key either | No |
-| With a wrong tag | 6f08 | No |
-| With a good tag on another Bonsai public key | 6f09, after the key is worked out | Yes |
+| Call | Status |
+|---|---|
+| From an app that isn't allowed the path 32'/133', with a good tag | 6f06, the proof app can't derive the key either |
+| With a wrong tag | 6f08 |
+| With a good tag on another Bonsai public key | 6f09, after the key is worked out |
 
 The first is the emulator's rule: in a call it applies the path permission of the app that the user opened, and not the proof app's. Ledger doesn't document which applies on a device, and none has been tried. The tag is what refuses such a caller under the other rule.
 
-After each the caller finds 289 bytes that the proof app did not clear. They are the frame of the function that clears the rest, with the call's own key switch and tag and some addresses in it. No four bytes in a row are from the spending key, or from the secrets the Bonsai key is made of.
+After each the caller finds 268 bytes that the proof app did not clear. They are the frame of the function that clears the rest, with the call's own key switch and tag and some addresses in it. No four bytes in a row are from the spending key, or from the secrets the Bonsai key is made of.
 
 The Zcash app's own first call only checks that the proof app is there. With no proof app installed the Zcash app answered `6a82` to a key switch twice in a row, with no question on the screen, and went on working (measured in the emulator on 23 December). The emulator exits there, where a device's operating system throws `5114`, so the test threw it with the emulator's debugger.
 
@@ -200,7 +200,6 @@ Measured on 22 and 23 December, over HID with Ledger's SDK as it is, and with th
 - The device asks for its PIN again as one app hands over to the other: within about 2 seconds of the user signing in the Zcash app, in every try, and within about 5 seconds of "Hold to stop", in all three. Its own auto-lock is 2 minutes, and two of the stops came just after that one too. After the PIN the proof app carried on, except as below.
 - After that PIN the USB link can go quiet: the device answers nothing, and the proof app still says "Waiting for your wallet". It did so in at least three of seven tries, each time as the PIN went in, before the run had started. A reset of the USB link from the host brought it back each time and kept the run, except once when the server gave up on the app's first answer after the reset, a 0x6901. The server now tries again on that answer, which no device has tested. The cause of the quiet link is not known. A user would be stuck there, so it has to be fixed.
 - The cause is not known. Three changes did not stop it: leaving USB up around the call, putting the lock off by 2 minutes at each handover, and waiting for the user's finger to leave the screen. Only the first is kept, because Ledger's Exchange app calls coin apps that way and it is less code. Two small test apps that made the same kind of call did not lock in the 8 seconds they waited.
-- While the proof app waits for an answer to its question it does not put the lock off, so the auto-lock can come there too.
 
 **What Ledger's apps do differently** (read in their source on 23 December). Exchange and the coin apps leave USB to the operating system. An app with a stack of its own always restarts USB as it starts (`os_io_init`), and every app seen to go quiet had one: the paged build, the first build with `STAGES=1`, and a test app that was only locked and unlocked. Exchange has Bluetooth on, and so does the Ethereum app, where the proof app had it off and the Zcash app on. The two test apps that never asked for the PIN had it off. And Ledger's wallet waits three seconds before it talks to the called app. The build with `STAGES=1` and the host now do all three. No Flex has run that yet.
 
@@ -1103,7 +1102,7 @@ In the emulator (`STAGES=1 host/speculos.sh flex`) a Flex with the Zcash app and
 
 That is 73,247 requests, with 17.1 MB to the device and 0.8 MB from it. The paged prover's Flex build made about 326,000 requests there, with 77 MB to the device and 45 MB from it.
 
-Two more runs there went as they should, one each. With `REJECT=proof` the user says no at the proof app's question, and the host reports that and gets no proof. With `TAMPER=steps` the host serves a schedule with one byte spoiled, and the app stops in the weights stage, where it reads the schedule and checks its hash.
+Another run there went as it should. With `TAMPER=steps` the host serves a schedule with one byte spoiled, and the app stops in the weights stage, where it reads the schedule and checks its hash.
 
 The app was 377,443 bytes of flash, of which 198 KB are the gate stage's tables and the witness's curve table. Its data take 29,464 of the Flex's 36,864 bytes of RAM, which leaves a stack of 7,400. The run used 6,624 of it, with the Zcash app's share (measured in the emulator). What `witness_start` keeps has since taken 64 bytes of the stack, which leaves 7,336.
 

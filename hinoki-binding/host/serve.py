@@ -114,9 +114,9 @@ class Commands:
         return data, status
 
     def start(self):
-        """Start a run, which the user has to agree to, and count from there. Returns the proof
+        """Start a run, and count from there. Returns the proof
         app's first request and a status."""
-        answer = self.command(bytes([CLA, START, 0, 0, 0]), patience=USER_ANSWERS_IN)
+        answer = self.command(bytes([CLA, START, 0, 0, 0]))
         self.reset()
         return answer
 
@@ -323,7 +323,7 @@ def hand_off(link, request, response):
         open(response, "wb").write(data)
         print(f"paired, response {len(data)} bytes")
         sys.exit(0)
-    print("the user approved the key switch in the Zcash app, and has to tap Start in the proof app", flush=True)
+    print("the user approved the key switch in the Zcash app, and the proof app takes over", flush=True)
     # A command sent before the proof app is up is lost. Ledger's wallet waits three seconds before
     # it talks to an app that another one called. `reconnect` waits the last of them.
     time.sleep(2)

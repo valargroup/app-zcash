@@ -1,7 +1,6 @@
 """Run by check.sh in Ledger's image: make calls the proof app must refuse, one emulator each, all
 at once."""
 import hashlib
-import json
 import struct
 import subprocess
 import sys
@@ -9,14 +8,12 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 
 sys.path.insert(0, "../host")
-import approve
 from serve import CONTINUE, OK, START, Tcp
 
 CLA = 0xD8
 # app/src/session.h's statuses and app/src/call.h's domain.
 FAILED_KEY, REFUSED_CALLER, REFUSED_KEY = 0x6F06, 0x6F08, 0x6F09
 CALL_TAG_DOMAIN = 0xF2
-QUESTION = "Prove your key switch?"
 # Speculos's published test phrase, as host/speculos.sh has it.
 PHRASE = (
     "glory promote mansion idle axis finger extra february uncover one trip resource lawn turtle"
@@ -40,9 +37,7 @@ def spending_key(phrase):
 
 def refused(port, proof_app, caller, call):
     """Make `call` from the app `caller`, in an emulator on `port` and the one after. Returns the
-    status the proof app ends it with, the texts it showed, how many times it asked for more, and
-    what it left in RAM."""
-    approve.API = f"http://127.0.0.1:{port + 1}"
+    status the proof app ends it with, how many times it asked for more, and what it left in RAM."""
     emulator = subprocess.Popen(
         ["speculos", "--model", "flex", "--display", "headless", "--apdu-port", str(port)]
         + ["--api-port", str(port + 1), "--seed", PHRASE]
@@ -62,29 +57,17 @@ def refused(port, proof_app, caller, call):
         assert link.command(bytes([CLA, 0, 0, 0, len(call)]) + call) == (b"", OK)
         assert link.reconnect()
         link.write_message(bytes([CLA, START, 0, 0, 0]))
-        texts, asks = set(), 0
-        link.sock.settimeout(0.5)
-        while True:
-            try:
-                data, status = link.read_message(None)
-            except TimeoutError:
-                events = json.loads(approve.call("/events?currentscreenonly=true"))["events"]
-                texts |= {event["text"] for event in events}
-                for event in events:
-                    if event["text"] == "Start":
-                        approve.touch(event["x"] + event["w"] // 2, event["y"] + event["h"] // 2)
-                continue
-            if status != OK:
-                break
+        link.sock.settimeout(60)
+        asks = 0
+        while (status := link.read_message(None)[1]) == OK:
             asks += 1
-            link.sock.settimeout(60)
             link.write_message(bytes([CLA, CONTINUE, 0, 0, 0]))
         assert link.reconnect()
         answers = [link.command(bytes([CLA, 0, part, 0, 0]))[0] for part in range(4)]
         result, count = struct.unpack_from("<II", answers[0])
         left = b"".join(answer[8:] for answer in answers)
         assert result == 0 and count <= len(left)
-        return status, texts, asks, left[:count]
+        return status, asks, left[:count]
     finally:
         emulator.kill()
         emulator.wait()
@@ -97,9 +80,9 @@ def main():
     key_switch = bytes(range(36 + 32))
     tag = prf_expand(key, bytes([CALL_TAG_DOMAIN]) + key_switch)[:32]
     cases = [
-        ("no leave to derive the keys", "other", tag, FAILED_KEY, False),
-        ("a wrong tag", "account", bytes([tag[0] ^ 1]) + tag[1:], REFUSED_CALLER, False),
-        ("another Bonsai public key", "account", tag, REFUSED_KEY, True),
+        ("no leave to derive the keys", "other", tag, FAILED_KEY),
+        ("a wrong tag", "account", bytes([tag[0] ^ 1]) + tag[1:], REFUSED_CALLER),
+        ("another Bonsai public key", "account", tag, REFUSED_KEY),
     ]
     good = True
     with ProcessPoolExecutor() as pool:
@@ -107,18 +90,18 @@ def main():
             pool.submit(refused, 9000 + 2 * i, proof_app, f"{callers}/{case[1]}.elf", key_switch + case[2])
             for i, case in enumerate(cases)
         ]
-    for (name, _, _, expected, asked), run in zip(cases, runs):
-        status, texts, asks, left = run.result()
+    for (name, _, _, expected), run in zip(cases, runs):
+        status, asks, left = run.result()
         leaked = any(secret[at : at + 4] in left for secret in secrets for at in range(len(secret) - 3))
-        ok = status == expected and (QUESTION in texts) == asked and not leaked
+        ok = status == expected and not leaked
         good &= ok
         print(
-            f"{name}: {status:04x} after {asks} requests, {'' if QUESTION in texts else 'not '}asked"
-            f" the user, {len(left)} bytes not cleared{', with secrets' if leaked else ''}:"
+            f"{name}: {status:04x} after {asks} requests,"
+            f" {len(left)} bytes not cleared{', with secrets' if leaked else ''}:"
             f" {'refused' if ok else 'WRONG'}"
         )
         if not ok:
-            print(sorted(texts), left.hex())
+            print(left.hex())
     sys.exit(not good)
 
 

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Loads the proof app and the Zcash app onto a Ledger on this machine's USB, pairs it with the demo
 # wallet (phone/) and makes a key switch, with the page server here. Someone at the device unlocks
-# it, approves both installs, opens the Zcash app, and then approves the pairing, the key switch and
-# the proof.
+# it, approves both installs, opens the Zcash app, and then approves the pairing and the key switch.
 #
 #   host/device.sh <proof app> <Zcash app> <name for the outputs in build/>
 #

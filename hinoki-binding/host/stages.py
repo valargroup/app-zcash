@@ -18,7 +18,7 @@ import subprocess
 import sys
 import time
 
-from serve import BUSY, LOCKED, OK, REFUSALS, REPEATED, USER_ANSWERS_IN, Hid, Tcp, WebUsb, hand_off
+from serve import BUSY, LOCKED, OK, REFUSALS, REPEATED, Hid, Tcp, WebUsb, hand_off
 
 NAME = b"Zcash"
 CLA, START, CONTINUE, REPEAT = 0xD8, 0x10, 0x11, 0x12
@@ -123,16 +123,15 @@ def main():
         """Send `command`, which answers the app's request `last` or starts a run when there
         is none, and return the app's next request. Sends it again while the device is locked.
         After the link dropped, has the app repeat the request it waits on, to learn whether
-        the command arrived. A run starts when the user says so, which can take a while."""
+        the command arrived."""
         nonlocal away
-        patience = {} if last is not None else {"patience": USER_ANSWERS_IN}
         repeat = locked = False
         while True:
             try:
                 data, status = (
                     link.command(bytes([CLA, REPEAT, 0, 0, 0]), late=OK)
                     if repeat
-                    else link.command(command, **patience)
+                    else link.command(command)
                 )
             except OSError as error:
                 print(f"[{time.strftime('%H:%M:%S')}] lost the device ({error})", flush=True)

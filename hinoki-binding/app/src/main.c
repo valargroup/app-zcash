@@ -20,7 +20,7 @@
 // What a call that the user stops ends with.
 #define STOPPED 0x6985
 
-// How long a run takes on a Flex or a Stax, for the question before one.
+// How long a run takes on a Flex or a Stax, for the progress screen.
 #ifdef STAGES
 #define RUN_TAKES "an hour"
 #else
@@ -43,21 +43,18 @@ static const char* home_text(void) {
   return called ? "Waiting for your wallet" : "Open the Zcash app to use this one";
 }
 
-// The user's answer to the question on the screen, once there is one.
-static enum { ASKED, APPROVED, REJECTED } user_choice;
-
 // The progress screen's changing line, which the screen keeps a pointer to.
 static char progress_line[32];
 
 #ifdef HAVE_SE_TOUCH
-enum { TOKEN_QUIT, TOKEN_CHOICE };
+enum { TOKEN_QUIT };
 
 // Takes the touch of a button.
 static void on_touch(int token, uint8_t index) {
+  UNUSED(index);
   if (token == TOKEN_QUIT) {
     quit();
   }
-  user_choice = index == 0 ? APPROVED : REJECTED;
 }
 
 // Starts an empty screen.
@@ -82,27 +79,15 @@ void show_home(void) {
 }
 
 void show_progress(uint32_t percent) {
-  snprintf(progress_line, sizeof(progress_line), "%d%%. Keep this app open.", percent);
+  snprintf(progress_line, sizeof(progress_line), "Proving your key: %d%%", percent);
   nbgl_layout_t* layout = new_screen();
-  nbgl_layoutAddProgressBar(layout, "Proving your key", progress_line, percent);
+  nbgl_layoutAddProgressBar(layout, progress_line,
+                            "Takes about " RUN_TAKES ".\nStay plugged in and keep\nthis app open.", percent);
   nbgl_layoutAddLongPressButton(layout, "Hold to stop", TOKEN_QUIT, TUNE_TAP_CASUAL);
   nbgl_layoutDraw(layout);
   nbgl_refreshSpecial(FULL_COLOR_PARTIAL_REFRESH);
 }
 
-// Asks whether to start the proof.
-static void show_question(void) {
-  nbgl_layout_t* layout = new_screen();
-  nbgl_layoutAddText(layout, "Prove your key switch?", "Takes about " RUN_TAKES ". Stay plugged in.");
-  nbgl_layoutChoiceButtons_t buttons = {.topText = "Start",
-                                        .bottomText = "Reject",
-                                        .token = TOKEN_CHOICE,
-                                        .style = ROUNDED_AND_FOOTER_STYLE,
-                                        .tuneId = TUNE_TAP_CASUAL};
-  nbgl_layoutAddChoiceButtons(layout, &buttons);
-  nbgl_layoutDraw(layout);
-  nbgl_refresh();
-}
 #else
 static const char* const info_types[] = {"Version"};
 static const char* const info_contents[] = {APPVERSION};
@@ -137,16 +122,6 @@ void show_progress(uint32_t percent) {
   nbgl_refresh();
 }
 
-// Takes the user's answer.
-static void on_choice(bool approve) {
-  user_choice = approve ? APPROVED : REJECTED;
-}
-
-// Asks whether to start the proof.
-static void show_question(void) {
-  nbgl_useCaseChoice(NULL, "Prove your key switch?", "Takes about 2 hours. Stay plugged in.",
-                     "Start", "Reject", on_choice);
-}
 #endif
 
 #ifdef USE_OS_IO_STACK
@@ -193,19 +168,6 @@ int io_recv_command(void) {
     status = handle_event();
   }
   return status;
-}
-
-// Asks whether to start the proof and waits for the answer. The host has nothing to say meanwhile,
-// so a command from it rejects.
-static bool approved(void) {
-  user_choice = ASKED;
-  show_question();
-  while (user_choice == ASKED) {
-    if (handle_event() > 0) {
-      return false;
-    }
-  }
-  return user_choice == APPROVED;
 }
 
 #ifdef PROBE
@@ -389,9 +351,6 @@ static NORETURN void answer_call(const call_t* call) {
       uint16_t refused = call_refused(&passed.key_switch, passed.tag);
       if (refused != 0) {
         THROW(refused);
-      }
-      if (!approved()) {
-        THROW(STOPPED);
       }
       proved = session_run(&passed.key_switch);
     }

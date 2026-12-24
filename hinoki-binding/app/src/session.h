@@ -21,8 +21,9 @@
 //                  nothing, and after the last piece serves the weights as files 2 and 3.
 //
 // Numbers are little-endian. A failed run answers with status 0x6f00 plus the reason, and one the
-// user rejected or stopped with 0x6985. The start command is answered with REFUSED_CALLER before
-// the user is asked anything when the call's tag is wrong (call.h).
+// user stopped with 0x6985. The start command is answered with REFUSED_CALLER when the call's tag
+// is wrong (call.h). With the right one the run starts at once: the user approved the key switch
+// in the Zcash app, and the tag shows that.
 //
 // A host that lost the link sends SESSION_INS_REPEAT in place of its answer. The device sends the
 // request it is waiting on again, byte for byte, with status SESSION_SW_REPEATED, which tells it
