@@ -18,6 +18,7 @@
 //!   hinoki-probe upstream [count] [processes]
 //!   hinoki-probe hostile [processes]
 //!   hinoki-probe glitch
+//!   hinoki-probe binary <app build directory> [passes]
 //!   hinoki-probe bonsai <count>
 //!
 //! `witness` checks the app's witness.c, built both ways, against the statement for that many
@@ -63,6 +64,7 @@ mod memory;
 mod multicore;
 #[path = "../../core/src/plonk/mod.rs"]
 mod plonk;
+mod arm;
 mod gates;
 mod reference;
 mod sdk;
@@ -910,8 +912,8 @@ const STAGES: [&str; 9] = [
     "Opening of the commitment",
 ];
 
-/// The key and the set of seeds of each run that `view` compares: the first, two with other
-/// seeds, two with other keys.
+/// The key and the set of seeds of each run that `view` and `binary` compare: the first, two
+/// with other seeds, two with other keys.
 const VIEW_RUNS: [(usize, u8); 5] = [(0, 0), (0, 1), (0, 2), (1, 0), (2, 0)];
 
 /// A set of their seeds: commit_message.h's, with the mixer's fourth, then prove.h's three.
@@ -1117,6 +1119,104 @@ fn check_view(calls: Option<&Path>) -> bool {
         views[0].proof.len()
     );
     same && others == 0 && bad_tags == 0 && different.len() == views.len()
+}
+
+/// Checks the app's compiled prover, from the directory app/build.sh leaves it in, as
+/// `check_view` checks the C: whether what its timing could follow is the same under other
+/// secret seeds and other spending keys. Here that is every branch, condition, address and
+/// division of the ARM code, in order. The challenges are the same in these runs and what the
+/// proof announces is not, so an instruction that differs may follow either that or a secret.
+///
+/// Another run takes the real transcript, so its proof has to be the one the C gives on this
+/// machine, and follows the secrets through the registers and the memory. It lists each
+/// instruction whose branch, condition, address or division took a value that comes from a
+/// secret, whether or not the runs showed it. One that differs above and is not listed follows
+/// what the proof announces.
+fn check_binary(directory: &Path, passes: u32) -> bool {
+    let core = core_key();
+    let steps = hinoki::STEPS.get().expect("the step stream");
+    let addresses = core.binary_addresses();
+    let app = arm::App::load(directory);
+    let keys: Vec<_> = made_up().map(|(key, _, _)| key).take(3).collect();
+    let (_, extra, message) = inputs(0);
+    let run = |key: usize, set: u8| {
+        let options = arm::Options { deaf: true, passes };
+        arm::run::<false>(&app, keys[key], extra, message, &view_seeds(set), steps, &addresses, &options)
+    };
+    let (runs, real) = std::thread::scope(|scope| {
+        let runs = VIEW_RUNS.map(|(key, set)| scope.spawn(move || run(key, set)));
+        let options = arm::Options { deaf: false, passes };
+        let real = arm::run::<true>(&app, keys[0], extra, message, &view_seeds(0), steps, &addresses, &options);
+        (runs.map(|run| run.join().expect("the run ends")), real)
+    });
+    let mut same = true;
+    let follows = |at: &usize| real.tainted.condition[*at] | real.tainted.address[*at] | real.tainted.division[*at] != 0;
+    // The instructions that differ and only compute, under a condition: the choices the
+    // compiler made of the C's masks. Listed by function, apart from what timing would show.
+    let mut choices = BTreeMap::<String, BTreeSet<u32>>::new();
+    println!("{:<28} {:>16} {:>19} {:>19}", "stage", "instructions", "other secret seeds", "other spending keys");
+    for (stage, first) in runs[0].stages.iter().enumerate() {
+        let mut differ = |others: &[arm::Run]| -> BTreeSet<usize> {
+            let differs = |at: &usize| others.iter().any(|other| other.stages.get(stage).is_none_or(|other| other.seen[*at] != first.seen[*at]));
+            let (computing, rest): (BTreeSet<usize>, _) = (0..first.seen.len()).filter(differs).partition(|at| app.computes(*at));
+            for at in computing {
+                let (function, offset, _) = app.place(at);
+                choices.entry(function).or_default().insert(offset);
+            }
+            rest
+        };
+        let (seeds, keys) = (differ(&runs[1..3]), differ(&runs[3..5]));
+        let word = |places: &BTreeSet<usize>| match (places.is_empty(), places.iter().any(&follows)) {
+            (true, _) => "same",
+            (_, false) => "as announced",
+            _ => "DIFFER",
+        };
+        println!("{:<28} {:>16} {:>19} {:>19}", STAGES[stage], first.count, word(&seeds), word(&keys));
+        for at in seeds.union(&keys) {
+            let (function, offset, text) = app.place(*at);
+            println!("    {function}+{offset:#x}: {text}");
+        }
+        same &= !seeds.union(&keys).any(&follows);
+    }
+    println!("conditional instructions that only compute, and that some runs skipped and others did not:");
+    for (function, places) in &choices {
+        println!("    {function}: {}", places.len());
+    }
+    let stopped: Vec<u32> = runs.iter().map(|run| run.stopped).collect();
+    println!("prove_run returned {stopped:?}, and {} with the real transcript", real.stopped);
+    let mut host = sdk::Host::new(steps, &addresses);
+    let proof = sdk::app_prove(keys[0], extra, message, &view_seeds(0), &mut host).map(|(proof, _)| proof);
+    let proved = proof.as_deref() == Some(&real.proof);
+    println!(
+        "the real transcript's proof: {} bytes, {} the C's on this machine",
+        real.proof.len(),
+        if proved { "the same as" } else { "NOT" }
+    );
+    println!("stack: {} bytes", real.stack);
+    println!("calls of {}, by stage:", arm::HOOKS.map(|(name, _)| name).join(", "));
+    for (name, calls) in STAGES.iter().zip(&real.calls) {
+        println!("    {name:<28} {calls:?}");
+    }
+    for (name, list) in [
+        ("branches and conditional accesses", &real.tainted.condition),
+        ("addresses", &real.tainted.address),
+        ("divisions", &real.tainted.division),
+    ] {
+        let places: Vec<_> = (0..list.len()).filter(|at| list[*at] != 0).collect();
+        let (computing, places): (Vec<_>, Vec<_>) =
+            places.into_iter().partition(|at| std::ptr::eq(list, &real.tainted.condition) && app.computes(*at));
+        if !computing.is_empty() {
+            println!("conditional instructions that only compute and follow a secret: {}", computing.len());
+        }
+        println!("{name} that take a value from a secret: {}", places.len());
+        for at in places {
+            let (function, offset, text) = app.place(at);
+            println!("    {function}+{offset:#x}: {text} (stages {:#b})", list[at]);
+        }
+    }
+    let products = real.tainted.product.iter().filter(|stages| **stages != 0).count();
+    println!("multiplications that take one: {products}");
+    same && proved
 }
 
 /// Whether 16 bytes of a record follow 16 bytes of the proof in a straight line: whether
@@ -1801,6 +1901,10 @@ fn main() -> ExitCode {
         }
         Some("view") => ExitCode::from(u8::from(!check_view(args.get(2).map(Path::new)))),
         Some("glitch") => ExitCode::from(u8::from(!check_glitches())),
+        Some("binary") if args.len() > 2 => {
+            let passes = args.get(3).map_or(u32::MAX, |passes| passes.parse().expect("a number of passes"));
+            ExitCode::from(u8::from(!check_binary(Path::new(&args[2]), passes)))
+        }
         Some("stages") => {
             let count = args.get(2).map_or(1, |count| count.parse().expect("a count"));
             if check_stages(count) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
@@ -1858,6 +1962,7 @@ fn main() -> ExitCode {
             eprintln!("       hinoki-probe upstream [count] [processes]");
             eprintln!("       hinoki-probe hostile [processes]");
             eprintln!("       hinoki-probe glitch");
+            eprintln!("       hinoki-probe binary <app build directory> [passes]");
             eprintln!("       hinoki-probe bonsai <count>");
             ExitCode::from(2)
         }

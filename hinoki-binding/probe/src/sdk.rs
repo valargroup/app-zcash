@@ -286,7 +286,7 @@ pub fn app_bonsai_public_key(key: [u8; 32]) -> [u8; 36] {
 const PERSONAL: &[u8] = b"Zcash_ExpandSeed";
 
 /// The hash witness.c takes of `input`.
-fn prf_hash(input: &[u8]) -> [u8; 64] {
+pub fn prf_hash(input: &[u8]) -> [u8; 64] {
     let hash = blake2b_simd::Params::new().hash_length(64).personal(PERSONAL).hash(input);
     *hash.as_array()
 }
@@ -306,7 +306,7 @@ unsafe fn write(bytes: *mut u8, value: Base) {
 }
 
 #[no_mangle]
-unsafe extern "C" fn cx_ecfp_scalar_mult_no_throw(
+pub unsafe extern "C" fn cx_ecfp_scalar_mult_no_throw(
     _curve: i32,
     point: *mut u8,
     scalar: *const u8,
@@ -323,7 +323,7 @@ unsafe extern "C" fn cx_ecfp_scalar_mult_no_throw(
 
 /// Bytes that differ from call to call. What the stages make of them cancels out.
 #[no_mangle]
-unsafe extern "C" fn cx_trng_get_random_data(buffer: *mut u8, len: usize) {
+pub unsafe extern "C" fn cx_trng_get_random_data(buffer: *mut u8, len: usize) {
     static CALLS: AtomicU64 = AtomicU64::new(0);
     let bytes = prf_hash(&CALLS.fetch_add(1, Ordering::Relaxed).to_le_bytes());
     slice::from_raw_parts_mut(buffer, len).copy_from_slice(&bytes[..len]);
@@ -674,7 +674,7 @@ impl<'a> Host<'a> {
 
 /// Works out the weights for the app's request, and puts the slots' in the order of their
 /// addresses: the word additions' slots follow each other, and so do the rest.
-extern "C" fn host_ask(to: *mut c_void, request: *const u8, length: u32) -> i32 {
+pub extern "C" fn host_ask(to: *mut c_void, request: *const u8, length: u32) -> i32 {
     // SAFETY: the app passes the host it was given and a request of `length` bytes.
     let (host, request) =
         unsafe { (&mut *to.cast::<Host>(), slice::from_raw_parts(request, length as usize)) };
@@ -691,7 +691,7 @@ extern "C" fn host_ask(to: *mut c_void, request: *const u8, length: u32) -> i32 
 }
 
 /// Reads from the schedule, the derived wires' weights or the slots'.
-extern "C" fn host_read(to: *mut c_void, stream: u32, offset: u32, out: *mut u8, length: u32) -> i32 {
+pub extern "C" fn host_read(to: *mut c_void, stream: u32, offset: u32, out: *mut u8, length: u32) -> i32 {
     // SAFETY: the app passes the host it was given and room for `length` bytes.
     let (host, out) =
         unsafe { (&*to.cast::<Host>(), slice::from_raw_parts_mut(out, length as usize)) };
@@ -713,7 +713,7 @@ extern "C" fn host_read(to: *mut c_void, stream: u32, offset: u32, out: *mut u8,
 }
 
 /// Keeps bytes the app hands over.
-extern "C" fn host_write(to: *mut c_void, stream: u32, offset: u32, data: *const u8, length: u32) -> i32 {
+pub extern "C" fn host_write(to: *mut c_void, stream: u32, offset: u32, data: *const u8, length: u32) -> i32 {
     // SAFETY: the app passes the host it was given and `length` bytes.
     let (host, data) =
         unsafe { (&mut *to.cast::<Host>(), slice::from_raw_parts(data, length as usize)) };
@@ -1449,7 +1449,7 @@ pub fn view_function(branch: usize) -> Option<(String, usize, usize)> {
 }
 
 #[no_mangle]
-unsafe extern "C" fn cx_math_invprimem_no_throw(
+pub unsafe extern "C" fn cx_math_invprimem_no_throw(
     r: *mut u8,
     a: *const u8,
     _m: *const u8,

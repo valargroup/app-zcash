@@ -55,7 +55,7 @@ A build can also keep pages in the app's own flash, between RAM and the host (`P
 - `caller/` is a test app that makes calls the proof app must refuse, and `caller/check.sh` runs it in the emulator.
 - `host/serve.py` is the host side, and `host/stages.py` is the host side of a build with `STAGES=1`. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs both apps in the emulator, with a copy of the Zcash app that `host/relocated.py` makes, `host/lies.py` lies to the `STAGES=1` build there (see A host that lies to the device's binary), and `host/device.sh` loads them on a Ledger and runs them there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_webusb.py` has the emulator serve WebUSB's endpoints, and `host/approve.py` plays the user there.
 - `sim/` runs the same paged prover on the Mac with counters and a miss profile. `sim/trace.sh` checks whether page requests follow secrets, and `sim/diverge.py` finds the first access that does. `sim/check.sh` runs that and the proof check after a rebuild. `sim/profile.sh` prints where a stage's page misses come from. `sim/model.c` replays a page trace under other cache sizes and policies. `sim/public.py` compares the pages moved by runs under different secrets, to find the ones whose contents are public.
-- `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream, the slots' addresses for `host/stages.py` and, for the simulator, a witness. `sites` writes `app/src/hash_sites.h` and `steps` writes `app/src/cell_steps.h` (see The hashes' bits without the schedule and The cells' bits without the key's program). `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard. `stages` checks the app's stages after the commitment against the prover's own proof (see The two sumchecks from a key and the seeds), and `bonsai` checks `bonsai.c` against the Zcash app's code.
+- `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream, the slots' addresses for `host/stages.py` and, for the simulator, a witness. `sites` writes `app/src/hash_sites.h` and `steps` writes `app/src/cell_steps.h` (see The hashes' bits without the schedule and The cells' bits without the key's program). `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard. `stages` checks the app's stages after the commitment against the prover's own proof (see The two sumchecks from a key and the seeds), `bonsai` checks `bonsai.c` against the Zcash app's code, and `binary` runs a built app's own ARM code (see The same check on the device's binary).
 - `data/` is written by `sim/data.sh` with the probe: those files for a made-up spending key, and for two more.
 
 ## Build and run
@@ -517,10 +517,39 @@ Its first run found the work of two stages differing, BitZ and the ring switch. 
 
 This is a test, not a proof, and it covers these five runs.
 
-- **It runs the C, not the device's binary.** The view build has no optimization, which keeps every branch the source has. What a compiler makes of a choice between two values differs by level, and the device's products in the binary field are in assembly.
+- **It runs the C, not the device's binary, and counts branches, not addresses.** The next section does both for the binary.
 - **The operating system's calls are stand-ins here**: BLAKE2b, the multiplications on the curve and the inverses modulo a prime. On a device they take secrets, and how long they take is the operating system's.
 - **The session's last report is not in it**: the result, the stack's depth and the number of requests, which `app/src/prove_session.c` sends on a device. All three follow the branches taken.
 - **With the real transcript the challenges follow the proof**, and so do the calls and the work: which rows the opening reads, and how long a proof of work takes.
+
+### The same check on the device's binary
+
+`hinoki-probe binary app/build/flex` runs the ARM code of a `STAGES=1` build on this machine, one instruction at a time (`probe/src/arm.rs`), and compares the same five runs. It compares every branch, every condition, every address read or written and the operands of every division, in order, for each instruction and stage. A sixth run takes the real transcript. Its proof has to be the C's byte for byte, which shows that the instructions are run right. It also follows the key and the secret seeds through the registers and the memory, and lists each instruction that branches on, divides by or addresses memory with a value made from them. What the device has sent stops counting as secret there.
+
+The app runs at another address than it is linked at, as on a device. The emulator runs it where it is linked, so a table's address that did not go through the SDK's `PIC` works there and points nowhere on a device. Here such a read stops the run, and so does an access that is not aligned. With `PIC` taken out of `hash_bits.c` it stops in the first pass.
+
+It takes 10 to 13 minutes, so `sim/check.sh` does not run it. A number after the directory stops it after that many passes: 5 take half a minute.
+
+| Stage | Instructions | Other secret seeds, other spending keys |
+| --- | ---: | --- |
+| Commitment | 10,801 million | The same |
+| Pallas gates | 236 million | The same |
+| Bit sumcheck | 3,750 million | The same |
+| BitZ | 50,930 million | Addresses differ with what the proof announces |
+| Hash circuit | 3,668 million | The same |
+| Its weights | 1,851 million | The same |
+| Ring switch | 5,969 million | Addresses differ with what the proof announces |
+| Trace packing | 253 million | The same |
+| Opening of the commitment | 12,820 million | The same |
+
+- **No table index, no division and, but for the next point, no branch follows a secret** (measured on the Flex build, 23 December). The addresses that differ in BitZ and the ring switch are in `bridge_term`, `bitz_leaf_image` and `gf_power`. They pick a power or a sign by the masked columns, folds and quotients, which are in the proof. In `bridge_term` the C has a mask there, and the compiler made a choice between two addresses of it. On a secret that would have been a leak that the C does not show.
+- **Twelve branches take a value made from a secret, and all are the outcome of a check.** Eleven stop the run when something failed, or draw other seeds, about once in 2^52 runs. The twelfth is in `memcmp`, which compares BitZ's quotient with what it has to give and the opening's second root with the one that was sent. In a run that goes on both are equal, so it always reads to the end. The one address the check lists is there too. `memcmp` keeps its place and its result in one register, so the place counts as secret after the first byte, though it only moves on by one while the bytes are equal. A record's tag from the host is compared in constant time.
+- **The compiler made instructions under a condition of the C's masks**, 222 that follow a secret. They only compute in registers, and each keeps its place in the code. Whether one that is skipped takes exactly the time of one that runs is not in what Arm publishes on this core, as far as we found.
+- **The check can fail.** With a branch on a secret put back into `field.c` and a table read by a digit of ask into `witness.c`, both show in the comparison and in the list.
+
+The Flex's chip is an ST33K1M5 by Ledger's shop page, and the SDK builds for a Cortex-M35P. Division on that family stops early for small numbers, so its operands are compared. A long multiplication timed no slower than a short one on the Flex (see Ideas tried and dropped), but nothing we found says that its time never depends on the operands, and 86 of them take a secret. On a Nano X's Cortex-M3 it does depend on them.
+
+What it leaves out: the operating system's calls, which are stand-ins here too, `app/src/prove_session.c` with its screens and USB, the key's derivation, the time an instruction really takes, and the power it draws.
 
 ### A host that lies
 
@@ -1165,7 +1194,7 @@ A second review with the same two models went on 20 December, while the timed ru
 - **The handover between the two apps is not reliable.** A Flex has finished a proof with them, but it asks for the PIN again as one app hands over to the other, and the USB link can go quiet after that until the host resets it (see The two apps on a Flex). The call's present form does the same. A missing proof app has been tried only in the emulator (see Calls that are refused). No other device has run the two, nor has the emulator run any but the Flex's.
 - **The build with `STAGES=1` has run with the Zcash app on one Flex, twice, and once as it is here** (see The stages as an app). It has 824 bytes of stack to spare there, with the Zcash app's share on it.
 - **A run with `STAGES=1` makes the witness from the spending key 833 times**, where the paged prover does it once. The same steps on the same key let an attacker who measures the device average the noise away. Only the operating system's multiplication by ask is made once. The app's own arithmetic in the rest has no protection against that.
-- **`prove.c`'s guards against a skipped instruction do not cover the mask of a single value.** They stop the skips found that bared a whole message: the 25 column sums of the bit sumcheck, half the folds' bits in BitZ, and the opening's first fold without its pads. A skip where one value takes its mask still gets through. Three were tried on the ARM code, in an interpreter (23 December). A skipped `commit_mask` call sent one 16-byte value of a BitZ round bare, another put one mask on two values, and a skipped XOR sent the mask in place of half a column sum. That was not a search, so there can be others. Two glitches in one run are not covered either, and nor is a stuck bit.
+- **`prove.c`'s guards against a skipped instruction do not cover the mask of a single value.** They stop the skips found that bared a whole message: the 25 column sums of the bit sumcheck, half the folds' bits in BitZ, and the opening's first fold without its pads. A skip where one value takes its mask still gets through. Three were tried on the ARM code, with the interpreter of `hinoki-probe binary` (23 December). A skipped `commit_mask` call sent one 16-byte value of a BitZ round bare, another put one mask on two values, and a skipped XOR sent the mask in place of half a column sum. That was not a search, so there can be others. Two glitches in one run are not covered either, and nor is a stuck bit.
 - **Nothing shows the caller that the proof app is this one.** It calls whatever app has the name "Hinoki binding", which gets the Zcash app's RAM and maybe its path permission. The SDK has no way to name an app's hash or its signer, so this rests on Ledger's review of what it signs, and on the user for an app that Ledger didn't sign.
 - **The paged build doesn't work out the Bonsai public key.** It checks the call's tag, and has 1,957 bytes of flash left.
 - **The proof app has 260 bytes of stack to spare** on the Flex, with the Zcash app's share on it (measured in the emulator). The call's present form takes 96 of what was spare.

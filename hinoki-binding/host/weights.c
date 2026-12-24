@@ -43,7 +43,8 @@ static gf_t* eq_table(const gf_t* point, uint32_t coordinates) {
   return table;
 }
 
-static const uint8_t* at;
+// Where varint reads. `hinoki-probe binary` works out the weights in several threads at once.
+static _Thread_local const uint8_t* at;
 
 static uint64_t varint(void) {
   uint64_t value = 0;
