@@ -19,7 +19,6 @@ table schedule.h $probe schedule
 table steps_pin.h $probe pin
 table bindings.h $probe bindings
 table opening_layout.h $probe opening
-table bitz_powers.h app/bitz_table.py
 $probe cells | table order.h app/order.py
 # The witness and the Bonsai key, for other keys and inputs.
 $probe witness 300
