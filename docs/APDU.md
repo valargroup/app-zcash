@@ -451,9 +451,10 @@ decrypting under the internal viewing key is change just as an Orchard one is.
 
 ## INS_KEY_SWITCH
 
-A prototype. Pairs with a wallet, or checks and shows the transaction that moves account 0's
-spending to a Bonsai (post-quantum) key. The transaction format is that of Vizor's key switch demo,
-not of Zcash.
+A prototype. Pairs with a wallet, or checks and shows the transaction that registers a Bonsai
+(post-quantum) key for account 0's payments. The account's spending key can still spend its funds,
+and both keys come from the seed. The transaction format is that of Vizor's key switch demo, not of
+Zcash.
 
 - INS: `0x5A`
 - P1:
@@ -470,13 +471,15 @@ not of Zcash.
     commitment `[u8; 32]` and the Bonsai public key `[u8; 36]`.
   - For a key switch: empty. `0x9000` says that the user approved it.
 
-The app asks whether to pair before it derives anything, for each pairing and
-for the first key switch of a run. The first derivation of a run also works out
+The app asks before it derives anything: for each pairing whether to share the
+viewing key, and for a key switch whether to check it, unless the user agreed
+to either earlier in the run. The first derivation of a run also works out
 the Bonsai public key, under a screen that says "Checking the request". A
 rejection there or in the review returns `Deny`. A key switch on a device
 without the "Hinoki binding" app returns `ProofAppNotInstalled` before any
-question. One that is not the one its notes make, or that registers another key,
-returns `IncorrectData`. Every request draws on the same per-run derivation cap
+question. One that is not the one its notes make, that registers another key,
+that pays anyone but the account, or whose fee is over 0.001 ZEC returns
+`IncorrectData`. Every request draws on the same per-run derivation cap
 as `INS_GET_SHIELD_ADDR`. A next piece with no first one returns `BadState`.
 Under swap, in the testnet app, and always on a Nano X, whose RAM is too small
 for the proof, the command returns `InsNotSupported`. The transaction's tree

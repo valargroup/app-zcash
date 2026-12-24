@@ -56,7 +56,7 @@ def answer_pairing(scenario_navigator: NavigateWithScenario, approve: bool) -> N
     navigator.navigate_until_text_and_compare(
         navigate_instruction=NavInsID.RIGHT_CLICK,
         validation_instructions=[NavInsID.BOTH_CLICK],
-        text="^Pair$" if approve else "^Reject$",
+        text="^Share$" if approve else "^Reject$",
         path=scenario_navigator.screenshot_path,
         test_case_name=snapshots,
         screen_change_after_last_instruction=False,
