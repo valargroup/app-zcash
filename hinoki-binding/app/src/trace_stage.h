@@ -22,7 +22,6 @@ enum {
   // The masks the stages before this one left weights for: the BitZ stage's, the binary
   // stage's and the ring switch's rounds'.
   TRACE_MASKS = BITZ_MASKS + BINARY_MASKS + 2 * RING_ROUNDS,
-  TRACE_WORDS = COMMIT_MASKS,  // The words that hold the witness's bits and the bridge's pads.
   // 128 values, a nonce, one value and a nonce.
   TRACE_STAGE_PROOF = (TRACE_LANES + 1) * 16 + 2 * COMMIT_WORK_BYTES,
 };
