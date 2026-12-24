@@ -34,7 +34,7 @@ The circuit's schedule is public. The host expands it once into a stream of step
 
 The ring switch needs a weight for every wire of the circuit. The weights are public: they follow from the schedule and three of the verifier's challenges. Working them out means walking the schedule backwards with a table of 350,000 running sums, which is what paged worst. So the host does the walk and streams the weights, and the device checks them. See The host's weights.
 
-A sealed 256-byte page does not fit the 255 bytes of a short APDU, or the 272-byte buffer of the operating system's USB stack. So the app brings the SDK's own USB stack (`DISABLE_OS_IO_STACK_USE`) with a 320-byte buffer, and the host sends long answers as extended APDUs.
+A sealed 256-byte page does not fit the 255 bytes of a short APDU, or the 272-byte buffer of the operating system's USB stack. So the paged build brings the SDK's own USB stack (`DISABLE_OS_IO_STACK_USE`) with a 320-byte buffer, and the host sends long answers as extended APDUs. Nothing the build with `STAGES=1` sends or gets is over 264 bytes, so it uses the operating system's stack, with Bluetooth on, as the Zcash app and Ledger's own apps do.
 
 A run's commands come over HID or over the SDK's WebUSB interface, whichever the host uses. WebUSB carries the same APDUs in the same 64-byte reports, through the same lock check. On the Flex the two are equally fast. See USB transport.
 
@@ -104,7 +104,7 @@ caller/check.sh
 
 This has a hostile app call the build with `STAGES=1` in the emulator, in under a minute (see Calls that are refused).
 
-To run on a Ledger, copy `host/`, `rt/gf.c`, `rt/gf.h`, `build/gf_powers.h`, `data/`, `phone/target/release/hinoki-phone` and a directory for each app to the machine it is plugged into. Each directory holds the app's `app.apdu` and `app.elf`. The Zcash app's are `zcash.apdu` and `zcash` in `target/flex/release/`, renamed. That machine needs a `venv/` with `hidapi` and `ledgerblue`. Then someone at the device unlocks it, approves the removal of an older proof app and both installs, and opens "Zcash". The Zcash app replaces the one that is installed, and goes on before the proof app, which depends on it. That order has not been tried on a device yet.
+To run on a Ledger, copy `host/`, `rt/gf.c`, `rt/gf.h`, `build/gf_powers.h`, `data/`, `phone/target/release/hinoki-phone` and a directory for each app to the machine it is plugged into. Each directory holds the app's `app.apdu` and `app.elf`. The Zcash app's are `zcash.apdu` and `zcash` in `target/flex/release/`, renamed. That machine needs a `venv/` with `hidapi` and `ledgerblue`. Then someone at the device unlocks it, approves the removal of an older proof app and both installs, and opens "Zcash". The Zcash app replaces the one that is installed, and goes on before the proof app, which depends on it. That order worked on a Flex on 23 December.
 
 ```bash
 WEBUSB=1 host/device.sh build/flex build/zcash-flex flex
@@ -201,6 +201,8 @@ Measured on 22 and 23 December, over HID with Ledger's SDK as it is, and with th
 - After that PIN the USB link can go quiet: the device answers nothing, and the proof app still says "Waiting for your wallet". It did so in at least three of seven tries, each time as the PIN went in, before the run had started. A reset of the USB link from the host brought it back each time and kept the run, except once when the server gave up on the app's first answer after the reset, a 0x6901. The server now tries again on that answer, which no device has tested. The cause of the quiet link is not known. A user would be stuck there, so it has to be fixed.
 - The cause is not known. Three changes did not stop it: leaving USB up around the call, putting the lock off by 2 minutes at each handover, and waiting for the user's finger to leave the screen. Only the first is kept, because Ledger's Exchange app calls coin apps that way and it is less code. Two small test apps that made the same kind of call did not lock in the 8 seconds they waited.
 - While the proof app waits for an answer to its question it does not put the lock off, so the auto-lock can come there too.
+
+**What Ledger's apps do differently** (read in their source on 23 December). Exchange and the coin apps leave USB to the operating system. An app with a stack of its own always restarts USB as it starts (`os_io_init`), and every app seen to go quiet had one: the paged build, the first build with `STAGES=1`, and a test app that was only locked and unlocked. Exchange has Bluetooth on, and so does the Ethereum app, where the proof app had it off and the Zcash app on. The two test apps that never asked for the PIN had it off. And Ledger's wallet waits three seconds before it talks to the called app. The build with `STAGES=1` and the host now do all three. No Flex has run that yet.
 
 ### Flash
 

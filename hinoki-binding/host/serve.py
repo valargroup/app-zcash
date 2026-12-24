@@ -324,7 +324,9 @@ def hand_off(link, request, response):
         print(f"paired, response {len(data)} bytes")
         sys.exit(0)
     print("the user approved the key switch in the Zcash app, and has to tap Start in the proof app", flush=True)
-    # The proof app sets USB up again, and a command sent before that is lost.
+    # A command sent before the proof app is up is lost. Ledger's wallet waits three seconds before
+    # it talks to an app that another one called. `reconnect` waits the last of them.
+    time.sleep(2)
     if not link.reconnect():
         sys.exit("the device did not come back")
 

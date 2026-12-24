@@ -149,6 +149,12 @@ static void show_question(void) {
 }
 #endif
 
+#ifdef USE_OS_IO_STACK
+// Waits for an event. Returns the length of the command that it completes, if it does.
+static int handle_event(void) {
+  return io_legacy_apdu_rx(1);
+}
+#else
 // The SDK's one-event cache (io/src/os_io.c), which no header declares.
 extern unsigned char G_io_seph_buffer[OS_IO_SEPH_BUFFER_SIZE + 1];
 extern size_t G_io_seph_buffer_size;
@@ -170,6 +176,7 @@ static int handle_event(void) {
   }
   return io_legacy_apdu_rx(1);
 }
+#endif
 
 // Waits for a command.
 int io_recv_command(void) {

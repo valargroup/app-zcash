@@ -90,15 +90,11 @@ static void stay_awake(void) {
   os_ux(&G_ux_params);
 }
 
-// Starts to send `length` bytes of `request` and a status, as session.c's send_request.
+// Sends `length` bytes of `request` and a status.
 static void send_request(uint32_t length, uint16_t status) {
-  bool webusb = G_io_app.apdu_media == IO_APDU_MEDIA_USB_WEBUSB;
   memcpy(G_io_tx_buffer, request, length);
   U2BE_ENCODE(G_io_tx_buffer, length, status);
-  USBD_LEDGER_send(webusb ? USBD_LEDGER_CLASS_WEBUSB : USBD_LEDGER_CLASS_HID,
-                   webusb ? OS_IO_PACKET_TYPE_USB_WEBUSB_APDU : OS_IO_PACKET_TYPE_USB_HID_APDU,
-                   G_io_tx_buffer, length + 2, 0);
-  os_io_set_reply_pending(false);
+  io_legacy_apdu_tx(G_io_tx_buffer, length + 2);
 }
 
 // Sends `length` bytes of `request`, again for each REPEAT command, and waits for the host's

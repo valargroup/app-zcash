@@ -61,10 +61,16 @@ endif
 # The prover's memory tops out at 8.9 MB, and this allows 12 MB of 256-byte pages. Each 64 KB
 # of it costs two bytes of RAM, for the version counter of the counter page that covers it.
 DEFINES += PG_MAX_PAGES=49152
+ifeq ($(STAGES),1)
+# The operating system's USB stack, and Bluetooth, as in the Zcash app and Ledger's own. So neither
+# has to restart when the Zcash app calls this one.
+ENABLE_BLUETOOTH = 1
+else
 # A sealed page and its header are 281 bytes going out and 279 coming in. The operating
 # system's USB stack stops at 272, so the app brings its own, with room for them.
 DISABLE_OS_IO_STACK_USE = 1
 DEFINES += CUSTOM_IO_APDU_BUFFER_SIZE=320
+endif
 # The generated prover: no asserts, and no call depth counter (the stack is measured instead).
 DEFINES += NDEBUG WASM_RT_NONCONFORMING_UNCHECKED_STACK_EXHAUSTION=1
 
