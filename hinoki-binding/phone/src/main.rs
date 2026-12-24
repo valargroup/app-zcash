@@ -17,7 +17,9 @@ use std::{
 };
 
 use hw_demo::{
+    chain::Chain,
     device::Device,
+    phone::{build, total, Phone, Prepared},
     tx::{Kind, Transaction},
     wire::{Draft, Request},
     Demo, Signer,
@@ -108,6 +110,34 @@ fn altered(request: &[u8], change: impl FnOnce(&mut Transaction, &mut [Draft])) 
     Request::KeySwitch { transaction: transaction.encode(), joinsplits }
 }
 
+/// A key switch of the notes that `request` spends which pays `stranger` zatoshis to another wallet
+/// and `fee` to the chain, and keeps the rest. Its parts agree, as in one that a wallet made.
+/// `response` is the device's to the pairing.
+fn paying(request: &[u8], response: &[u8], stranger: u64, fee: u64) -> Request {
+    let Request::KeySwitch { transaction, joinsplits } =
+        Request::decode(request).expect("the phone's request")
+    else {
+        panic!("not a key switch");
+    };
+    let (mut chain, mut phone, mut other) = (Chain::default(), Phone::default(), Phone::default());
+    phone.accept_export(response).expect("the device's keys");
+    let device = Device::from_seed(&[7; 32]).expect("another device");
+    other.accept_export(&device.profile().encode()).expect("its keys");
+    chain.mint("The request's notes", &joinsplits[0].inputs);
+    phone.scan(&chain);
+    let inputs: Vec<_> = phone.notes.unspent().cloned().collect();
+    let outputs = [
+        (joinsplits[0].outputs[0].0, total(&inputs) - stranger - fee),
+        (other.old_address().expect("its address"), stranger),
+    ];
+    let fvk = phone.fvk().expect("the viewing key");
+    let built = build(&fvk, &chain, &inputs, &outputs).expect("a JoinSplit");
+    let kind = Transaction::decode_unsigned(&transaction).expect("its transaction").kind;
+    let mut prepared = Prepared::new(&chain, built, inputs, kind, None);
+    prepared.tx.fee = fee;
+    Request::decode(&prepared.request()).expect("a request")
+}
+
 fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
     let seed = (args.first().map(String::as_str) == Some("--seed"))
@@ -126,7 +156,7 @@ fn main() {
         assert_eq!(response, keystone.profile().encode(), "the app's keys are not a Keystone's");
         println!("   the app has the keys a Keystone has for its seed");
     }
-    scan(&mut demo, response);
+    scan(&mut demo, response.clone());
 
     run(&mut demo, "key_switch");
     let request = shown(&demo);
@@ -155,6 +185,9 @@ fn main() {
         notes[0].inputs[1] = notes[0].inputs[0].clone();
     });
     link.refuses("a-note-twice", &twice);
+    // The user came to add a key, not to pay.
+    link.refuses("a-payment", &paying(&request, &response, 1, 10_000));
+    link.refuses("a-large-fee", &paying(&request, &response, 0, 100_001));
 
     let response = link.ask("key-switch", &request).expect("the device proved the key switch");
     scan(&mut demo, response);

@@ -65,7 +65,7 @@ def main():
         with open(f"{folder}/screen-{pictures:02}.png", "wb") as picture:
             picture.write(call("/screenshot"))
         pictures += 1
-        yes = next(((x, y) for text, x, y in screen if text == "Pair"), None)
+        yes = next(((x, y) for text, x, y in screen if text == "Share"), None)
         stage = "pair" if yes else "review"
         if sure or reject == f"--reject={stage}":
             touch(*(sure or no))

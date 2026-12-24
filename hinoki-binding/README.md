@@ -1,6 +1,6 @@
 # Key switch proof on a Ledger
 
-"Hinoki binding" is a Ledger app that makes one proof, orchard's key switch authorization. A wallet needs it once, to move its funds to a Bonsai key. The Zcash app, in the root of this repository, checks the wallet's request and shows it to the user. Once the user approves, it calls the app here, which works out the proof from the device's own spending key.
+"Hinoki binding" is a Ledger app that makes one proof, orchard's key switch authorization. A wallet needs it once, to register a Bonsai key that can spend its funds beside the spending key. The Zcash app, in the root of this repository, checks the wallet's request and shows it to the user. Once the user approves, it calls the app here, which works out the proof from the device's own spending key.
 
 No secret leaves the device, encrypted or not. The proof takes about an hour on a Flex and fits the 400 KB an app may have. From the same key and the same hashed seeds, it is byte for byte the proof that halo2's own prover makes.
 
@@ -69,7 +69,7 @@ The checks and the demo wallet need Rust 1.97.1. This one also writes `data/`, w
 probe/build.sh
 ```
 
-For a whole key switch in the emulator, first build the Zcash app in the repository's root, with `cargo ledger build flex` in the same Docker image. Then this pairs the demo wallet, sends seven altered key switches that the Zcash app has to refuse, and makes the real one. It takes about ten minutes.
+For a whole key switch in the emulator, first build the Zcash app in the repository's root, with `cargo ledger build flex` in the same Docker image. Then this pairs the demo wallet, sends nine key switches that the Zcash app has to refuse, and makes the real one. It takes about ten minutes.
 
 ```bash
 host/speculos.sh flex
