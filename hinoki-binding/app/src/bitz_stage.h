@@ -11,8 +11,6 @@
 // the leaves again, the witness a window at a time and the trees' from the pads' seed, and
 // leaves what a round or two of a layer's sumcheck send. Once a layer's rounds have bound all
 // but its last rows, a sweep leaves a table of eight rows, and the rest runs in memory.
-//
-// `hinoki-probe stages` checks the bytes this writes against the prover's proof.
 
 #ifndef BITZ_STAGE_H
 #define BITZ_STAGE_H

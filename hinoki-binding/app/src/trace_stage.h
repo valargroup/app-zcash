@@ -6,8 +6,6 @@
 // one pass over the witness does that, and the rest is arithmetic on 128 sums. The masks'
 // weights are public: the BitZ stage's come from the host under tags, the rest from the
 // claims.
-//
-// `hinoki-probe stages` checks the bytes against the prover's proof.
 
 #ifndef TRACE_STAGE_H
 #define TRACE_STAGE_H
