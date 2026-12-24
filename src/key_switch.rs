@@ -9,9 +9,12 @@
 //! below are the demo chain's.
 
 use arrayvec::ArrayVec;
+use ledger_device_sdk::ecc::Secret;
 use ledger_device_sdk::hash::{HashInit as _, blake2::Blake2b_256};
 use ledger_device_sdk::log::error;
-use ledger_device_sdk::sys::os_lib_call;
+use ledger_device_sdk::sys::{
+    nbgl_screenReset, os_lib_call, setjmp, try_context_s, try_context_set,
+};
 use ledger_zcash_crypto::bonsai::{BONSAI_PUBLIC_KEY_SIZE, bonsai_public_key};
 use ledger_zcash_crypto::orchard::{
     ORCHARD_ENC_CIPHERTEXT_SIZE, ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE, ORCHARD_NOTE_PLAINTEXT_SIZE,
@@ -58,6 +61,8 @@ const KEY_SWITCH_FLAGS: u8 = 3;
 const TRAPDOOR_DOMAIN: u8 = 0xfd;
 const BONSAI_SECRET_DOMAIN: u8 = 0xf0;
 const BONSAI_SEED_DOMAIN: u8 = 0xf1;
+/// The domain of the tag on a call to the second app, over the key switch to prove.
+const CALL_TAG_DOMAIN: u8 = 0xf2;
 /// The domain of the key commitment, `PRF^expand` under the trapdoor.
 const KEY_COMMITMENT_DOMAIN: u8 = 0xfe;
 
@@ -176,13 +181,7 @@ impl Keys {
         public_key: &mut Option<[u8; BONSAI_PUBLIC_KEY_SIZE]>,
         stay_responsive: &mut dyn FnMut(),
     ) -> Result<Self, AppSW> {
-        const HARDENED: u32 = !UNHARDENED_MASK;
-        let path = [
-            HARDENED | ZIP32_PURPOSE,
-            HARDENED | ZCASH_BIP44_COIN_TYPE,
-            HARDENED,
-        ];
-        let sk = derive_orchard_sk_bytes(&Bip32Path::try_from(&path[..])?)?;
+        let sk = spending_key()?;
         let viewing_key = RetainedOrchardFvk::new(derive_orchard_fvk_from_sk(&sk)?);
         let key: &[u8; 32] = sk
             .as_ref()
@@ -243,6 +242,17 @@ impl Keys {
         ivk.copy_from_slice(&key[32..]);
         Ok(ivk)
     }
+}
+
+/// The spending key of account 0.
+fn spending_key() -> Result<Secret<32>, AppSW> {
+    const HARDENED: u32 = !UNHARDENED_MASK;
+    let path = [
+        HARDENED | ZIP32_PURPOSE,
+        HARDENED | ZCASH_BIP44_COIN_TYPE,
+        HARDENED,
+    ];
+    derive_orchard_sk_bytes(&Bip32Path::try_from(&path[..])?)
 }
 
 /// The first `N` bytes of `PRF^expand_sk([domain])`.
@@ -637,24 +647,117 @@ pub struct KeySwitch {
     pub sighash: [u8; 32],
 }
 
-/// Has the second app prove `key_switch`, which the user approved, and leaves this app after.
+impl KeySwitch {
+    /// Vouches for this key switch to the second app, which can't tell what the SigHash is of or
+    /// which app calls it. Only for one that was checked and that the user approved.
+    #[inline(never)]
+    pub fn vouch(self) -> Result<VouchedKeySwitch, AppSW> {
+        let sk = spending_key()?;
+        let key = sk
+            .as_ref()
+            .try_into()
+            .map_err(|_| AppSW::TechnicalProblem)?;
+        let expanded = prf_expand(key, CALL_TAG_DOMAIN, &[&self.public_key, &self.sighash])
+            .map_err(map_ledger_crypto_error)?;
+        let mut tag = [0; CALL_TAG_SIZE];
+        tag.copy_from_slice(&expanded[..CALL_TAG_SIZE]);
+        Ok(VouchedKeySwitch {
+            key_switch: self,
+            tag,
+            result: 0,
+        })
+    }
+}
+
+/// Bytes of a call's tag.
+const CALL_TAG_SIZE: usize = 32;
+
+/// A key switch that the user approved, with the tag that shows the second app so:
+/// `call_parameters_t` in that app's `call.h`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VouchedKeySwitch {
+    key_switch: KeySwitch,
+    tag: [u8; CALL_TAG_SIZE],
+    /// The second app sets this to 1 once it has made the proof.
+    result: u32,
+}
+
+/// The second app's name, which is how the operating system finds it.
+const PROOF_APP: [u8; 15] = *b"Hinoki binding\0";
+/// What Ledger's own apps give as a library call's identifier.
+const CALL_ID: u32 = 0x100;
+/// The command that only returns.
+const CALL_CHECK_PRESENCE: u32 = 0x4b53_0000;
+/// The command that proves a key switch, with a [`VouchedKeySwitch`].
+const CALL_PROVE_KEY_SWITCH: u32 = 0x4b53_0003;
+
+/// `os_lib_call`, returning the exception it ended with, or 0. This is C's `TRY`, which Rust has no
+/// form of: an exception that nothing catches closes the app.
+///
+/// # Safety
+/// As for `os_lib_call`: `call` has the called app's name and then what that app takes.
+#[unsafe(naked)]
+unsafe extern "C" fn try_lib_call(call: *mut u32) -> u32 {
+    core::arch::naked_asm!(
+        "push {{r4, lr}}",
+        "sub sp, #{size}",
+        "mov r4, r0",
+        "mov r0, sp",
+        "bl {setjmp}",
+        "cmp r0, #0",
+        "bne 1f",
+        "mov r0, sp",
+        "bl {try_context_set}",
+        "str r0, [sp, #{previous}]",
+        "mov r0, r4",
+        "bl {os_lib_call}",
+        "movs r0, #0",
+        // Here again with the exception, if there is one.
+        "1:",
+        "mov r4, r0",
+        "ldr r0, [sp, #{previous}]",
+        "bl {try_context_set}",
+        "mov r0, r4",
+        "add sp, #{size}",
+        "pop {{r4, pc}}",
+        size = const size_of::<try_context_s>(),
+        previous = const core::mem::offset_of!(try_context_s, previous),
+        setjmp = sym setjmp,
+        try_context_set = sym try_context_set,
+        os_lib_call = sym os_lib_call,
+    )
+}
+
+/// Whether the second app is installed. It returns at once from this call and changes nothing.
+pub fn is_proof_app_installed() -> bool {
+    let name = PROOF_APP;
+    let mut call = [name.as_ptr() as u32, CALL_ID, CALL_CHECK_PRESENCE, 0, 0];
+    // SAFETY: the call's one pointer is to this frame, which outlives it.
+    unsafe { try_lib_call(call.as_mut_ptr()) == 0 }
+}
+
+/// Has the second app prove `vouched`, and leaves this app after.
 ///
 /// The second app takes over the RAM, the screen and the link to the host until the proof is done,
 /// so nothing of this app is left to go back to.
 #[inline(never)]
-pub fn prove(key_switch: &KeySwitch) -> ! {
-    const CALL_ID: u32 = 0x100;
-    const CALL_PROVE_KEY_SWITCH: u32 = 0x4b53_0001;
+pub fn prove(vouched: &VouchedKeySwitch) -> ! {
     // The callee clears the memory of this app's statics, so what it reads is on the stack.
-    let name = *b"Hinoki binding\0";
-    let key_switch = *key_switch;
+    let name = PROOF_APP;
+    let mut parameters = *vouched;
     let mut call = [
         name.as_ptr() as u32,
         CALL_ID,
         CALL_PROVE_KEY_SWITCH,
-        &raw const key_switch as u32,
+        0,
+        &raw mut parameters as u32,
     ];
     // SAFETY: the call's pointers are to this frame, which outlives it. No static is read after it.
-    unsafe { os_lib_call(call.as_mut_ptr()) };
+    // The screen's callbacks are this app's, so it is reset first, as the Exchange app does.
+    unsafe {
+        nbgl_screenReset();
+        os_lib_call(call.as_mut_ptr());
+    }
     ledger_device_sdk::sys::exit_app(0)
 }

@@ -27,6 +27,7 @@ fn main() {
         .compile("witness_table");
     // The stages' files.
     let stages = [
+        "../app/src/prf.c",
         "../app/src/witness.c",
         "../app/src/hash_bits.c",
         "../app/src/cell_bits.c",

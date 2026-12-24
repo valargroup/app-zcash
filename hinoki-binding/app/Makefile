@@ -34,8 +34,10 @@ PATH_APP_LOAD_PARAMS  = "32'/133'"
 VARIANT_PARAM  = COIN
 VARIANT_VALUES = hinoki_binding
 
-# The Zcash app calls this one (src/call.h).
+# The Zcash app calls this one (src/call.h), which is of no use without it. So a device takes this
+# app only with that one installed, as with the Ethereum app's plugins.
 HAVE_APPLICATION_FLAG_LIBRARY = 1
+DEP_APP_LOAD_PARAMS = Zcash
 
 ENABLE_NBGL_FOR_NANO_DEVICES = 1
 DISABLE_STANDARD_U2F    = 1

@@ -27,6 +27,8 @@ import hashlib, sys
 print(hashlib.pbkdf2_hmac('sha512', sys.argv[1].encode(), b'mnemonic', 2048).hex())" "$phrase")
 
 phone=$(phone/build.sh)
+# For the weights helper, which the container builds.
+python3 rt/gf_tables.py build/gf_powers.h
 out=build/run-$run
 mkdir -p "$out/data"
 cp data/binding_key.bin data/binding_steps.bin "$out/data/"
@@ -43,9 +45,10 @@ name=hinoki-speculos-$run-$$
 trap 'docker kill "$name" > /dev/null 2>&1 || true' EXIT
 docker run -d --rm --name "$name" -v "$(dirname "$PWD")":/work -w "/work/$(basename "$PWD")" "$image" sh -c "
     cc -O2 -I rt -I build -DWEIGHTS_MAIN host/weights.c rt/gf.c -o build/weights-linux
+    python3 host/relocated.py ../target/$model/release/zcash $out/zcash.elf
     exec $emulator --model $model --display headless --apdu-port 9999 --api-port 5000 \
         --seed '$phrase' --log-level apdu:WARNING \
-        -l 'Hinoki binding:$elf' ../target/$model/release/zcash > $out/speculos.out 2>&1" > /dev/null
+        -l 'Hinoki binding:$elf' $out/zcash.elf > $out/speculos.out 2>&1" > /dev/null
 sleep 5
 docker exec -d "$name" sh -c "python3 host/approve.py $out ${REJECT:+--reject=$REJECT} > $out/screens.log 2>&1"
 "$phone" --seed "$seed" "$out" docker exec "$name" python3 -u host/serve.py "$out/data" \

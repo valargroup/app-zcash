@@ -130,6 +130,8 @@ pub enum AppSW {
     // both conditions with the same word.
     SecurityStatusNotSatisfied = StatusWords::NothingReceived as u16,
     IncorrectData = 0x6A80,
+    /// The app that proves a key switch is not installed.
+    ProofAppNotInstalled = 0x6A82,
     NotEnoughMemorySpace = 0x6A84,
     ReferencedDataNotFound = 0x6A88,
     FileAlreadyExists = 0x6A89,

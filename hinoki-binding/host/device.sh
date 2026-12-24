@@ -28,7 +28,12 @@ wait_for() {
 {
     cc -O2 -I rt -I build -DWEIGHTS_MAIN host/weights.c rt/gf.c -o build/weights || exit 1
     if [ "${LOAD:-1}" = 1 ] && [ "${RESUME:-0}" = 0 ]; then
-        for app in "$proof" "$zcash"; do
+        # The device keeps the proof app only with the Zcash app, so the old proof app goes first:
+        # deleting it is the first command of its own load script.
+        mkdir -p build/remove-proof
+        head -1 "$proof/app.apdu" > build/remove-proof/app.apdu
+        cp "$proof/app.elf" build/remove-proof/
+        for app in build/remove-proof "$zcash" "$proof"; do
             echo "[$(date +%H:%M:%S)] waiting for the unlocked dashboard"
             wait_for BOLOS || exit 1
             echo "[$(date +%H:%M:%S)] installing $app: approve it on the device"

@@ -352,34 +352,46 @@ static void wait_for_start(void) {
 
 // Answers a call from another app (call.h) and returns to it.
 static NORETURN void answer_call(const call_t* call) {
-  // This app's RAM is the caller's, so take what it passed before using any of it.
-  key_switch_t key_switch;
-  memcpy(&key_switch, call->key_switch, sizeof(key_switch));
-  bool known = call->id == CALL_ID && call->command == CALL_PROVE_KEY_SWITCH;
-  os_explicit_zero_BSS_segment();
-  if (known) {
-    BEGIN_TRY {
-      TRY {
-        called = true;
-        common_app_init();
-        show_home();
-        wait_for_start();
-        if (!approved()) {
-          THROW(STOPPED);
-        }
-        session_run(&key_switch);
-      }
-      CATCH_OTHER(e) {
-        session_failed(e);
-      }
-      FINALLY {
-      }
-    }
-    END_TRY;
+  if (call->id != CALL_ID) {
+    app_exit();
   }
+  if (call->command != CALL_PROVE_KEY_SWITCH) {
+    // CALL_CHECK_PRESENCE, or not a command of this app, which has written nothing yet.
+    os_lib_end();
+  }
+  // This app's RAM is the caller's, so take what it passed before using any of it. The result's
+  // place is the caller's to choose, on its stack or in the data that this app clears.
+  call_parameters_t passed;
+  uint32_t* result = &call->parameters->result;
+  memcpy(&passed, call->parameters, sizeof(passed));
+  volatile bool proved = false;
+  os_explicit_zero_BSS_segment();
+  BEGIN_TRY {
+    TRY {
+      called = true;
+      common_app_init();
+      show_home();
+      wait_for_start();
+      uint16_t refused = call_refused(&passed.key_switch, passed.tag);
+      if (refused != 0) {
+        THROW(refused);
+      }
+      if (!approved()) {
+        THROW(STOPPED);
+      }
+      proved = session_run(&passed.key_switch);
+    }
+    CATCH_OTHER(e) {
+      session_failed(e);
+    }
+    FINALLY {
+    }
+  }
+  END_TRY;
   // The caller gets all of this app's RAM back, and the run left secrets in it.
   stack_paint();
   os_explicit_zero_BSS_segment();
+  *result = proved;
   os_lib_end();
 }
 

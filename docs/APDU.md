@@ -30,6 +30,7 @@ stated again with the command that returns it.
 | `0x6986` | `ConditionsOfUseNotSatisfied` | The request contradicts what the user approved — chiefly a change output whose account is not the one being spent. |
 | `0xB007` | `BadState` | The command has no meaning in the current phase: a continuation opened before the review, or any round resuming a finished transaction. |
 | `0x6A80` | `IncorrectData` | Malformed payload, or a derivation path outside the shape the command accepts — including a malformed output extension block or user address receivers, a shielded output declared for an account it does not decrypt under or for the account being spent, and user address receivers on a declared output that pays an internal address of its account. |
+| `0x6A82` | `ProofAppNotInstalled` | The "Hinoki binding" app, which proves a key switch, is not on the device. |
 | `0x6A84` | `NotEnoughMemorySpace` | An allocation the device refused: retained memo text past its per-transaction budget, a shielded action's ciphertext buffer the heap cannot hold, an Orchard derivation past the per-run cap, outputs declared for more than four other accounts, or a transaction whose remaining parse the heap cannot hold. Where the outcome depends on which shielded outputs belong to the account (the output budgets, a review the heap cannot draw), the transaction is refused with `Deny` instead. |
 | `0x6B00` | `WrongP1P2` | The P1/P2 combination has no meaning for this command. |
 | `0x6F03` | `RngFailure` | The hardware random number generator reported a failure. No signature is produced. |
@@ -471,7 +472,8 @@ not of Zcash.
 
 The app asks whether to pair before it derives anything, for each pairing and for the first key
 switch of a run. The first derivation of a run also works out the Bonsai public key, with a screen
-that says so. A rejection there or in the review returns `Deny`. A key switch that is not the one
+that says so. A rejection there or in the review returns `Deny`. A key switch on a device without the
+"Hinoki binding" app returns `ProofAppNotInstalled` before any question. One that is not the one
 its notes make, or that registers another key, returns `IncorrectData`. Every request draws on the
 same per-run derivation cap as `INS_GET_SHIELD_ADDR`. A next piece with no first one returns
 `BadState`. Under swap the command returns `InsNotSupported`.

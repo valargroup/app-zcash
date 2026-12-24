@@ -10,13 +10,13 @@
 #include "gf.h"
 #include "io.h"
 #include "os.h"
-#include "os_hdkey.h"
 #include "os_io_legacy.h"
 #include "os_utils.h"
 #include "pg_cache.h"
 #include "prover.h"
 #include "screen.h"
 #include "seal.h"
+#include "spending_key.h"
 #include "usbd_ledger.h"
 #include "ux.h"
 #include "witness.h"
@@ -398,16 +398,6 @@ static void witness_put(witness_part_t part, const uint8_t* bytes, uint32_t leng
   witness_at[part] += length;
 }
 
-#define HARDENED 0x80000000u
-
-// Derives Orchard's spending key of account 0 from the device's seed, as a Keystone does (ZIP 32,
-// m/32'/133'/0'). Returns 0, or 1 when the operating system refuses.
-static int spending_key(uint8_t key[32]) {
-  const uint32_t path[] = {HARDENED | 32, HARDENED | 133, HARDENED | 0};
-  return sys_hdkey_derive(HDKEY_DERIVE_MODE_ZIP32_ORCHARD, CX_CURVE_PALLAS, path, 3, key, 32, NULL,
-                          0, NULL, 0) != 0;
-}
-
 // The witness for the device's own key and the key switch being proved.
 void w2c_env_host_witness(struct w2c_env* env, u32 public, u32 bits, u32 cells) {
   (void)env;
@@ -520,7 +510,7 @@ static void new_memory(void) {
   memset(&pg_stats, 0, sizeof(pg_stats));
 }
 
-void session_run(const key_switch_t* key_switch) {
+bool session_run(const key_switch_t* key_switch) {
   stack_paint();
   proving = key_switch;
   asks = percent_shown = 0;
@@ -545,6 +535,7 @@ void session_run(const key_switch_t* key_switch) {
   memcpy(request + 1, report, sizeof(report));
   explicit_bzero(page_key, sizeof(page_key));
   io_send_response_pointer(request, 1 + sizeof(report), 0x9000);
+  return result == 1;
 }
 
 void session_failed(uint16_t status) {

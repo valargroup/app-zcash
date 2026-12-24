@@ -5,6 +5,7 @@
 #include "cx.h"
 #include "order.h"
 #include "os_utils.h"
+#include "prf.h"
 #include "words.h"
 
 #ifdef WITNESS_TABLE
@@ -65,17 +66,6 @@ typedef struct {
   uint8_t point[65];
   int failed;
 } witness_t;
-
-// PRF^expand: BLAKE2b-512 of `key`, `domain` and `rest`.
-static void prf(witness_t* w, const uint8_t key[32], uint8_t domain, const uint8_t* rest,
-                uint32_t length, uint8_t out[64]) {
-  cx_blake2b_t hash;
-  w->failed |= cx_blake2b_init2_no_throw(&hash, 512, NULL, 0, (uint8_t*)"Zcash_ExpandSeed", 16) |
-               cx_blake2b_update(&hash, key, 32) | cx_blake2b_update(&hash, &domain, 1) |
-               cx_blake2b_update(&hash, rest, length);
-  cx_blake2b_final(&hash, out);
-  explicit_bzero(&hash, sizeof(hash));
-}
 
 // Adds a * b to the three words of `sum`.
 static void add_product(uint64_t sum[3], uint64_t a, uint64_t b) {
@@ -365,10 +355,10 @@ int witness_write(const witness_input_t* input,
   w.put = put;
   memcpy(w.bytes[0], input->key, 32);
   memcpy(w.bytes[2], input->extra, WITNESS_EXTRA);
-  prf(&w, input->key, 0xfd, NULL, 0, hash);
+  w.failed |= prf_expand(input->key, 0xfd, NULL, 0, hash);
   memcpy(w.bytes[1], hash, 32);
   for (uint32_t i = 0; i < 3; i++) {
-    prf(&w, input->key, 6 + i, NULL, 0, (uint8_t*)(w.word + i * STEP + HASH));
+    w.failed |= prf_expand(input->key, 6 + i, NULL, 0, (uint8_t*)(w.word + i * STEP + HASH));
     reduce(w.word + i * STEP, w.top + i * STEP, i == 1 ? BASE_MODULUS : SCALAR_MODULUS);
     memcpy(committed + 32 * i, w.word + i * STEP + REMAINDER, 32);
   }
@@ -380,7 +370,7 @@ int witness_write(const witness_input_t* input,
   w.failed |= cx_math_invprimem_no_throw(w.bytes[3], w.point + 33, modulus, 32);
   memcpy(committed, w.word + AK, 32);
   memcpy(committed + 96, input->extra, WITNESS_EXTRA);
-  prf(&w, w.bytes[1], 0xfe, committed, sizeof(committed), hash);
+  w.failed |= prf_expand(w.bytes[1], 0xfe, committed, sizeof(committed), hash);
 
   // The public columns: the commitment's words, then the message's two halves.
   for (uint32_t i = 0; i < 8; i++) {

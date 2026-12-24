@@ -21,7 +21,8 @@
 //                  nothing, and after the last piece serves the weights as files 2 and 3.
 //
 // Numbers are little-endian. A failed run answers with status 0x6f00 plus the reason, and one the
-// user rejected or stopped with 0x6985.
+// user rejected or stopped with 0x6985. The start command is answered with REFUSED_CALLER before
+// the user is asked anything when the call's tag is wrong (call.h).
 //
 // A host that lost the link sends SESSION_INS_REPEAT in place of its answer. The device sends the
 // request it is waiting on again, byte for byte, with status SESSION_SW_REPEATED, which tells it
@@ -51,6 +52,7 @@
 #ifndef SESSION_H
 #define SESSION_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "call.h"
@@ -65,6 +67,12 @@
 #define SESSION_INS_REPEAT 0x12
 #define SESSION_SW_REPEATED 0x9001
 
+// The account's keys could not be worked out: the operating system refused, a cryptographic call
+// failed, or the host answered out of turn.
+#define FAILED_KEY 0x6f06
+// The caller's tag is not the one the account's key makes.
+#define REFUSED_CALLER 0x6f08
+
 enum {
   REQUEST_PAGE = 1,
   REQUEST_SIZE = 2,
@@ -78,8 +86,8 @@ enum {
 };
 
 // Proves `key_switch` for the device's own key, replying to the START command and every command
-// after it.
-void session_run(const key_switch_t* key_switch);
+// after it. Returns whether there is a proof.
+bool session_run(const key_switch_t* key_switch);
 
 // Overwrites the stack below the caller's.
 void stack_paint(void);

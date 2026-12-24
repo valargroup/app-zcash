@@ -10,7 +10,11 @@ A real Flex made the proof, witness and all, in 87 minutes 38 seconds on 22 Dece
 
 The wallet sends the bytes it would show a Keystone as QR codes: a request to pair, or a key switch. The host passes them to the Zcash app (`INS_KEY_SWITCH` in `docs/APDU.md`), which checks them in native code and pages nothing. It first asks whether to pair, and derives no key before the user agrees. For a key switch it then rebuilds the JoinSplits from their notes, checks that the transaction registers this device's key commitment, and computes the SigHash itself (`src/key_switch.rs`). The user then sees the new Bonsai key, what is spent, each output and the fee.
 
-After approval the Zcash app answers the host and calls the proof app with `os_lib_call`, as Ledger's Exchange app calls a coin app. It passes the Bonsai public key and the SigHash, and nothing secret (`app/src/call.h`). From then on the host talks to the proof app. The proof app can't tell which app called it, so it asks the user once more before it starts. When it is done it wipes its RAM, which it shares with the caller, and the Zcash app closes.
+After approval the Zcash app answers the host and calls the proof app with `os_lib_call`, as Ledger's Exchange app calls a coin app. It passes the Bonsai public key, the SigHash and a tag over both, and nothing secret (`app/src/call.h`). From then on the host talks to the proof app. When it is done it wipes its RAM, which it shares with the caller, and tells the Zcash app whether there is a proof. The Zcash app then closes.
+
+The rest of the call follows Ledger's apps too. Before it asks the user anything about a key switch, the Zcash app makes a call that only checks that the proof app is there, as the Ethereum app does for a plugin, and answers `6a82` if it isn't. The proof app names "Zcash" as its dependency, as a plugin names "Ethereum", so a device takes it only with the Zcash app installed. One thing differs: a plugin that the user opens starts the Ethereum app, and the proof app only says to open the Zcash app.
+
+A proof is as good as a signature on the SigHash, and the proof app can't tell what a SigHash is of or which app called it. So the tag takes the account's spending key to make, and the proof app refuses a call without it before it asks the user anything. An app that can make the tag is allowed to derive that key, and could sign for the account without this call. The user is asked once more before the proof starts.
 
 The spending key is ZIP 32 account 0 of the device's seed, as on a Keystone. Each app derives it for itself, so both are allowed the path 32'/133'. The prover needs it for its witness, which holds the key's bits in paged memory. That memory leaves the device only sealed.
 
@@ -48,7 +52,8 @@ A build can also keep pages in the app's own flash, between RAM and the host (`P
 - `core/` is the prover as a `wasm32` library. `core/src/plonk/hinoki` is halo2's prover, at the path its own visibility rules expect. The changes made for the Ledger are marked `Ledger:`.
 - `rt/` is the paged memory (`pg_cache.c`), the hooks that point `wasm2c`'s loads and stores at it, and the native field arithmetic (`gf.c`). `rt/prover_wasm.sh` builds the prover's WebAssembly as a device gets it, for the app, the simulator and the leak check alike.
 - `app/` is the proof app. `app/src/call.h` is how the Zcash app calls it, and `app/src/session.h` describes its protocol with the host. `app/src/witness.c` makes the witness, in the order `app/order.py` writes to `order.h`. `app/digests.py` writes the digests of the public files. `app/src/prove.c` is another prover, which keeps every secret on the device, and `STAGES=1` builds the app around it (see The stages as an app).
-- `host/serve.py` is the host side, and `host/stages.py` is the host side of a build with `STAGES=1`. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs both apps in the emulator, and `host/device.sh` loads them on a Ledger and runs them there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_webusb.py` has the emulator serve WebUSB's endpoints, and `host/approve.py` plays the user there.
+- `caller/` is a test app that makes calls the proof app must refuse, and `caller/check.sh` runs it in the emulator.
+- `host/serve.py` is the host side, and `host/stages.py` is the host side of a build with `STAGES=1`. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs both apps in the emulator, with a copy of the Zcash app that `host/relocated.py` makes, and `host/device.sh` loads them on a Ledger and runs them there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_webusb.py` has the emulator serve WebUSB's endpoints, and `host/approve.py` plays the user there.
 - `sim/` runs the same paged prover on the Mac with counters and a miss profile. `sim/trace.sh` checks whether page requests follow secrets, and `sim/diverge.py` finds the first access that does. `sim/check.sh` runs that and the proof check after a rebuild. `sim/profile.sh` prints where a stage's page misses come from. `sim/model.c` replays a page trace under other cache sizes and policies. `sim/public.py` compares the pages moved by runs under different secrets, to find the ones whose contents are public.
 - `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream, the slots' addresses for `host/stages.py` and, for the simulator, a witness. `sites` writes `app/src/hash_sites.h` and `steps` writes `app/src/cell_steps.h` (see The hashes' bits without the schedule and The cells' bits without the key's program). `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard. `stages` checks the app's stages after the commitment against the prover's own proof (see The two sumchecks from a key and the seeds).
 - `data/` is written by `sim/data.sh` with the probe: those files for a made-up spending key, and for two more.
@@ -87,7 +92,13 @@ host/speculos.sh flex
 
 This pairs the Zcash app with the demo wallet, sends it key switches that it must refuse, and then makes the real one with both apps. It takes about 6 minutes, and leaves its log, the messages and pictures of the screens in `build/run-flex/`. `TAMPER=key`, `TAMPER=steps`, `REJECT=pair`, `REJECT=review` and `REJECT=proof` each check one way for it to stop. It plays the user by touch, so it doesn't run a Nano.
 
-To run on a Ledger, copy `host/`, `rt/gf.c`, `rt/gf.h`, `build/gf_powers.h`, `data/`, `phone/target/release/hinoki-phone` and a directory for each app to the machine it is plugged into. Each directory holds the app's `app.apdu` and `app.elf`. The Zcash app's are `zcash.apdu` and `zcash` in `target/flex/release/`, renamed. That machine needs a `venv/` with `hidapi` and `ledgerblue`. Then someone at the device unlocks it, approves both installs and opens "Zcash". The Zcash app replaces the one that is installed.
+```bash
+caller/check.sh
+```
+
+This has a hostile app call the proof app in the emulator, in under a minute (see Calls that are refused).
+
+To run on a Ledger, copy `host/`, `rt/gf.c`, `rt/gf.h`, `build/gf_powers.h`, `data/`, `phone/target/release/hinoki-phone` and a directory for each app to the machine it is plugged into. Each directory holds the app's `app.apdu` and `app.elf`. The Zcash app's are `zcash.apdu` and `zcash` in `target/flex/release/`, renamed. That machine needs a `venv/` with `hidapi` and `ledgerblue`. Then someone at the device unlocks it, approves the removal of an older proof app and both installs, and opens "Zcash". The Zcash app replaces the one that is installed, and goes on before the proof app, which depends on it. That order has not been tried on a device yet.
 
 ```bash
 WEBUSB=1 host/device.sh build/flex build/zcash-flex flex
@@ -144,10 +155,26 @@ Measured with the Flex builds of the commands above, over HID.
 | Pairing | None | 2 s |
 | A key switch refused for another commitment, for none or for another fee | None | About 1 s |
 | The proof, in three runs | 326,056, 325,915 and 325,798 | 282 s, 267 s and 271 s |
+| The proof, once with the call in its present form | 326,125 | 393 s, with other work on the Mac |
 
 The Zcash app and the demo's own check agree on 476 altered requests: 463 that both refuse, and 13 that both accept, such as another expiry height or anchor. Five other kinds of key switch reach the proof app with the right Bonsai key and SigHash: to someone else's address, with two JoinSplits, with one JoinSplit of five notes, with no fee, and with everything sent.
 
 Working out the Bonsai public key is 1,024 one-time keys, or about 296,000 BLAKE2s blocks (worked out), and the Zcash app does it once each time it is opened.
+
+### Calls that are refused
+
+Measured in the emulator on 23 December, with a test app in the Zcash app's place (`caller/check.sh`).
+
+| Call | Status | The user is asked |
+|---|---|---|
+| From an app that isn't allowed the path 32'/133', with a good tag | 6f06, the proof app can't derive the key either | No |
+| With a wrong tag | 6f08 | No |
+
+The first is the emulator's rule: in a call it applies the path permission of the app that the user opened, and not the proof app's. Ledger doesn't document which applies on a device, and none has been tried. The tag is what refuses such a caller under the other rule.
+
+After each the caller finds 289 bytes that the proof app did not clear. They are the frame of the function that clears the rest, with the call's own key switch and tag and some addresses in it. No four bytes in a row are from the spending key, or from the secrets the Bonsai key is made of.
+
+The Zcash app's own first call only checks that the proof app is there. With no proof app installed the Zcash app answered `6a82` to a key switch twice in a row, with no question on the screen, and went on working (measured in the emulator on 23 December). The emulator exits there, where a device's operating system throws `5114`, so the test threw it with the emulator's debugger.
 
 ### The two apps on a Flex
 
@@ -171,8 +198,8 @@ Measured on 22 and 23 December, over HID with Ledger's SDK as it is, and with th
 
 | Flex | Bytes | Free of 409,600 | Stack used |
 |---|---|---|---|
-| The Zcash app, 15,904 of it for the key switch | 294,758 | 114,842 | 13,180 of 21,360 bytes, up to the review |
-| The proof app | 407,635 | 1,965 | 6,768 of 7,124 bytes, with the Zcash app's share |
+| The Zcash app, 16,784 of it for the key switch | 295,638 | 113,962 | 13,180 of 21,332 bytes, up to the review, before it checked for the proof app |
+| The proof app | 407,643 | 1,957 | 6,864 of 7,124 bytes, with the Zcash app's share |
 
 A first version was one app that also checked the key switch, with the Keystone firmware's own crate compiled and paged like the prover. That took 675,427 bytes: the prover is 358,050 as generated C, the crate was 248,284, and the review screens took about 20 KB of Ledger's SDK. The Zcash app already has most of what the checks need, so there they cost 16 KB. The prover alone leaves no room in the proof app for more than it has.
 
@@ -1046,9 +1073,10 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **The handover between the two apps is not reliable.** A Flex has finished a proof with them, but it asks for the PIN again as one app hands over to the other, and the USB link can go quiet after that until the host resets it (see The two apps on a Flex). A missing proof app has not been tried. No other device has run the two, nor has the emulator run any but the Flex's.
-- **The proof app trusts its caller.** Any app on the device can call it with a Bonsai key and a SigHash of its own, and it asks the user only whether to start. With the viewing key, a proof the user agreed to there could move the account's spending to someone else's key. Ledger's Exchange app and the coin apps rely on Ledger's review of each app in the same way, and an app allowed the path 32'/133' could derive the spending key itself. The proof app could derive the Bonsai key and refuse any other, but has 1,965 bytes left.
-- **The proof app has 356 bytes of stack to spare** on the Flex, with the Zcash app's share on it.
+- **The handover between the two apps is not reliable.** A Flex has finished a proof with them, but it asks for the PIN again as one app hands over to the other, and the USB link can go quiet after that until the host resets it (see The two apps on a Flex). That was before the proof app checked its caller and the call took its present form. A missing proof app has been tried only in the emulator (see Calls that are refused). No other device has run the two, nor has the emulator run any but the Flex's.
+- **Nothing shows the caller that the proof app is this one.** It calls whatever app has the name "Hinoki binding", which gets the Zcash app's RAM and maybe its path permission. The SDK has no way to name an app's hash or its signer, so this rests on Ledger's review of what it signs, and on the user for an app that Ledger didn't sign.
+- **The proof app doesn't work out the Bonsai public key.** It checks the call's tag, and has 1,957 bytes of flash left.
+- **The proof app has 260 bytes of stack to spare** on the Flex, with the Zcash app's share on it (measured in the emulator). The call's present form takes 96 of what was spare.
 - **The demo's chain is not Zcash.** It checks the proofs and the key switch as Vizor's demo does. Signing a payment with the new key is not here.
 - **One finished device run of the proof, on one Flex.** It was with a patched SDK, which is not in this change. The twelve other finished runs are of the version before it. One run of that version, without the wake-up call, stopped halfway. The power-off timer is the likely cause, not a proven one (see Locking, as seen on the device). `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.
 - **The page seal puts Ledger's ChaCha20 and keyed BLAKE3 together as encrypt then MAC**, and that composition needs review. The tag covers the nonce and the encrypted page, and is checked before the page is decrypted. Neither has the protection against power analysis that the hardware AES has. Nor does the prover's own arithmetic on the witness.
@@ -1056,6 +1084,6 @@ A second review with the same two models went on 20 December, while the timed ru
 - **The Flex's screens are plain.** The home screen is two lines and a Quit button. The SDK's home screen and its settings pages took 20 KB of flash, and with them the build had 564 bytes left.
 - **Ledger's build image cannot build this.** It has no `wasm-opt`, `wasm2c` or Rust target for WebAssembly, and the generated C is not in the repository.
 - **The app holds off the auto-lock and the power-off** for as long as a run lasts. A product needs a decision on leaving a device unlocked for that long.
-- **Stack overflow** is caught only by the SDK's canary. In the emulator the Nano S Plus build used 6,064 bytes of a 6,548-byte stack region before there were two apps, and the Flex build here uses 6,768 of 7,124. A redraw of the progress takes 542 bytes on a Flex, and is put off while less than 800 are free. BLAKE3 keeps about 500 bytes of state on the stack while it tags a page.
+- **Stack overflow** is caught only by the SDK's canary. In the emulator the Nano S Plus build used 6,064 bytes of a 6,548-byte stack region before there were two apps, and the Flex build here uses 6,864 of 7,124. A redraw of the progress takes 542 bytes on a Flex, and is put off while less than 800 are free. BLAKE3 keeps about 500 bytes of state on the stack while it tags a page.
 - **The store in flash has three device runs**, keeps pages unsealed, and wears flash whose endurance is not known. See A store in the app's flash.
 - **A version counter that runs out stops the run.** A data page can be written out 32,512 times, and 128 pages can pass 127 times. In the simulator a run's busiest page is written out 501 times with the Flex's cache, and 71 pages pass 127.
