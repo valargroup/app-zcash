@@ -36,13 +36,22 @@ typedef enum {
   PROVE_STAGES,
 } prove_stage_t;
 
-// What a run draws at random, all of it secret.
+// A run's seeds, all of them secret but `commit.mixer`.
 typedef struct {
   commit_seeds_t commit;
   uint8_t salts[32];  // The seed of the salts of the opening's second tree.
   uint8_t check[32];  // The point of the check of the host's weights.
   uint8_t tags[32];   // The key of the tags on what the host keeps.
 } prove_seeds_t;
+
+// Makes a run's seeds, in place, from what the device's generator drew for them. Each secret
+// seed becomes the hash of its number and its draw under a key made from `input`, as halo2's
+// device prover hashes its own under a key made from the witness, which follows from `input`.
+// The proof carries the mixer's seed, so a generator that repeats itself would otherwise
+// publish the seeds of the masks with it. Hashed, they differ from that seed, from each
+// other, and from the seeds of a run with another input. The mixer's seed stays as drawn, so
+// that nothing made from the key leaves with it.
+void prove_seeds(const witness_input_t* input, prove_seeds_t* seeds);
 
 // The run's way out. Each call returns 0, or 1 to stop the run.
 typedef struct {

@@ -295,6 +295,7 @@ bool session_run(const key_switch_t* key_switch) {
   }
   memcpy(input.signed_message, key_switch->sighash, sizeof(input.signed_message));
   cx_trng_get_random_data((uint8_t*)&seeds, sizeof(seeds));
+  prove_seeds(&input, &seeds);
   int stopped = prove_run(&memory, &input, &seeds, &link);
   session_wipe();
 

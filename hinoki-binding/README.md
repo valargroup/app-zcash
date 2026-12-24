@@ -555,6 +555,21 @@ The first run of `hostile`, on 23 December, found three places where the device 
 
 These are tests on this machine's build of the C, with the same limits as `view` above. `hostile` twists one call at a time, at ten places a stream, so a fault that needs two wrong answers, or one at a place between those, would not show.
 
+### The run's seeds
+
+A run draws nine seeds of 32 bytes from the device's generator, in one call. `prove_seeds` then replaces each of the eight secret ones with the BLAKE3 hash of its number and its draw, under a key derived from the run's input: the spending key, the Bonsai public key and the SigHash.
+
+The reason is the mixer's seed, which the proof carries. A generator that gave the same bytes for every seed would publish the seeds of the masks with it, and the masks hide the witness. Hashed, the secret seeds differ from the mixer's and from each other, and a run with another key, public key or message gets others. With a generator that works they are as random as before.
+
+halo2's device prover hashes its seeds the same way (`device_seed` in its `hinoki/lowmem/mod.rs`). Two things differ here.
+
+- **The key of the hash.** halo2 makes it from the 6,994 cells of the witness, a column after the other. The app makes the cells in the order the prover reads them and has no room to sort them, so it hashes what they follow from.
+- **The mixer's seed stays as drawn.** halo2 hashes it too. Here nothing made from the spending key leaves the device outside the proof's masked values, and a seed that is public gains nothing from the hash.
+
+A generator that repeats itself now makes a run repeat: the same input gives the same seeds and the same proof. That is safe as long as a run with the same seeds can only send the start of the same transcript, whatever its host answers, which is what `hostile` checks. The hash protects nothing if the spending key can be guessed.
+
+`hinoki-probe upstream` checks `prove_seeds` against the same hash made with the `blake3` crate, on a generator that gives the same 32 bytes for all nine: the secret seeds are those hashes and the mixer's is as drawn. With one seed left unhashed the check fails. On a Flex the function is 208 bytes of flash and 11 BLAKE3 compressions, about a millisecond at the 84 microseconds measured for one (estimated). A build with it links for the Flex and has not run in the emulator or on a device.
+
 ## The witness
 
 The prover reads 6,994 values: bits, nibbles, words and curve coordinates that all follow from the spending key. halo2 makes them by running the circuit, which as WebAssembly takes twice the flash an app may have, and whose table lookups by secret digits would show in the page requests. `app/src/witness.c` works them out directly instead:
@@ -1017,7 +1032,7 @@ The stages' states take turns in one block of memory, 24,520 bytes on the Flex's
 
 `app/build.sh flex STAGES=1` builds the proof app around this prover, with `app/src/prove_session.c` where the paged prover's session is. It has no paged memory and none of the generated prover. The Zcash app calls either build the same way and by the same name, so a device holds one of them. The default build is 407,643 bytes.
 
-- **The device** derives the spending key as the paged build does (`app/src/spending_key.c`) and takes the Bonsai public key and the SigHash from the call. It checks the call's tag, and works out the Bonsai public key to check that too. It draws the run's seeds from its random generator, runs `prove_run`, and clears the block when the run ends or stops.
+- **The device** derives the spending key as the paged build does (`app/src/spending_key.c`) and takes the Bonsai public key and the SigHash from the call. It checks the call's tag, and works out the Bonsai public key to check that too. It draws the run's seeds from its random generator and hashes the secret ones (`prove_seeds`, see The run's seeds), runs `prove_run`, and clears the block when the run ends or stops.
 - **The host** (`host/stages.py`) passes the wallet's request to the Zcash app as `host/serve.py` does. For the proof it serves the schedule and works out the hash circuit's weights with the helper the paged prover uses. It keeps the records the device hands it, puts the proof together and writes the wallet's response around it. It holds nothing sealed, because nothing secret reaches it.
 - **Each pass tells the host** it has started, so the device listens to its screen and to USB every few seconds at most.
 

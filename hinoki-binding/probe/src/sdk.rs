@@ -972,6 +972,22 @@ extern "C" fn run_pass(to: *mut c_void, stage: u32) -> i32 {
 extern "C" {
     /// Returns 0, or one more than the stage that stopped.
     fn prove_run(memory: *mut c_void, input: *const Input, seeds: *const [[u8; 32]; 9], link: *const Link) -> i32;
+    /// Makes a run's seeds of what was drawn for them, in place.
+    fn prove_seeds(input: *const Input, seeds: *mut [[u8; 32]; 9]);
+}
+
+/// The seeds that prove.c's `prove_seeds` makes of `drawn` for a key: prove.h's nine.
+pub fn app_seeds(
+    key: [u8; 32],
+    extra: [u8; 36],
+    signed_message: [u8; 32],
+    drawn: &[[u8; 32]; 9],
+) -> [[u8; 32]; 9] {
+    let input = Input { key, extra, signed_message };
+    let mut seeds = *drawn;
+    // SAFETY: the input and the seeds are laid out as the app's.
+    unsafe { prove_seeds(&input, &mut seeds) };
+    seeds
 }
 
 /// The proof the app's prove.c writes for a key, and the passes each of its stages took, or

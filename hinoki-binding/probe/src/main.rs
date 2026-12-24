@@ -29,9 +29,9 @@
 //! and checks the bytes the app's stages after the commitment write against its proofs. `view`
 //! checks that what the app's prove.c shows its host does not follow its secrets. `same` checks
 //! prove.c's proofs against the core's for that many keys, and `upstream` against the proofs of
-//! halo2's own device prover. `hostile` runs prove.c on a host that lies. `bonsai` checks the
-//! Bonsai public key the app's bonsai.c works out against the Zcash app's code for that many
-//! spending keys.
+//! halo2's own device prover and prove.c's hashing of its seeds. `hostile` runs prove.c on a host
+//! that lies. `bonsai` checks the Bonsai public key the app's bonsai.c works out against the Zcash
+//! app's code for that many spending keys.
 //!
 //! The statement is orchard's key switch authorization. The spending key is the key byte
 //! repeated, 0x17 unless given.
@@ -598,6 +598,31 @@ fn check_same(first: u32, count: u32, edges: bool, upstream: bool) -> bool {
     }
     println!("same {same} {total}");
     same == total
+}
+
+/// Whether prove.c's `prove_seeds` hashes as prove.h says, on a generator that gives the same
+/// 32 bytes every time: the mixer's seed is as drawn, and each other seed is the hash of its
+/// number and its draw under a key derived from the input. All nine then differ, and the
+/// secret ones differ again for another key.
+fn check_seeds() -> bool {
+    let drawn = [hinoki::seed(0); 9];
+    let seeds = |byte: u8| {
+        let (key, extra, message) = inputs(byte);
+        let input = [&key[..], &extra, &message].concat();
+        let hash_key = blake3::derive_key("zcash/ledger-hinoki/device-seed/v1", &input);
+        let hashed = |number: u64| {
+            *blake3::Hasher::new_keyed(&hash_key).update(&number.to_le_bytes()).update(&drawn[0]).finalize().as_bytes()
+        };
+        let expected =
+            [hashed(0), hashed(1), hashed(2), drawn[3], hashed(3), hashed(4), hashed(5), hashed(6), hashed(7)];
+        (sdk::app_seeds(key, extra, message, &drawn), expected)
+    };
+    let ((one, expected), (other, _)) = (seeds(0x17), seeds(0x18));
+    let distinct: BTreeSet<_> = one.iter().chain(&other).collect();
+    // The two keys share the mixer's seed alone.
+    let good = one == expected && distinct.len() == 17;
+    println!("prove_seeds on a generator that repeats itself: {}", if good { "each secret seed its own hash, the mixer's as drawn" } else { "FAILED" });
+    good
 }
 
 /// `check_same` for `count` keys in `jobs` processes, the edges in the first.
@@ -1721,7 +1746,9 @@ fn main() -> ExitCode {
         Some(check @ ("same" | "upstream")) => {
             let count = args.get(2).map_or(1, |count| count.parse().expect("a count"));
             let jobs = args.get(3).map_or(1, |jobs| jobs.parse().expect("a count of processes"));
-            ExitCode::from(u8::from(!check_same_all(count, jobs, check == "upstream")))
+            let upstream = check == "upstream";
+            let seeds = !upstream || check_seeds();
+            ExitCode::from(u8::from(!(check_same_all(count, jobs, upstream) && seeds)))
         }
         Some(part @ ("same-part" | "upstream-part")) => {
             let number = |i: usize| args[i].parse().expect("a number");
