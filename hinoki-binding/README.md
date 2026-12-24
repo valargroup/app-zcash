@@ -208,7 +208,7 @@ Measured on 22 and 23 December, over HID with Ledger's SDK as it is, and with th
 |---|---|---|---|
 | The Zcash app, 16,784 of it for the key switch | 295,638 | 113,962 | 13,180 of 21,332 bytes, up to the review, before it checked for the proof app |
 | The proof app | 407,643 | 1,957 | 6,864 of 7,124 bytes, with the Zcash app's share |
-| The proof app built with `STAGES=1` | 380,507 | 29,093 | 6,496 of 7,400 bytes, with the Zcash app's share |
+| The proof app built with `STAGES=1` | 382,043 | 27,557 | 6,472 of 7,336 bytes, with the Zcash app's share. 6,512 on a Flex |
 
 A first version was one app that also checked the key switch, with the Keystone firmware's own crate compiled and paged like the prover. That took 675,427 bytes: the prover is 358,050 as generated C, the crate was 248,284, and the review screens took about 20 KB of Ledger's SDK. The Zcash app already has most of what the checks need, so there they cost 16 KB. The prover alone leaves no room in the proof app for more than it has.
 
@@ -530,7 +530,7 @@ This is a test, not a proof, and it covers these five runs.
 
 `hinoki-probe upstream <count> <processes>` is `same` against halo2's own device prover, as orchard ships it at the revision in `probe/Cargo.toml`, with none of this repository's changes to the prover (see Changes to the prover). That prover synthesizes its witness from the circuit, where the app works its own out. It also hashes each seed it draws under a key made from that witness. The check makes the same seeds from the app's witness and gives them to `prove.c`. The two proofs are then the same bytes only if the app's witness is the circuit's, cell for cell, and `prove.c` uses each seed for what halo2 uses it for.
 
-`hinoki-probe hostile <processes>` runs `prove.c` on a host that answers wrongly. For each of the seven streams it takes ten of the run's reads, from the first to the last, and answers each in ten ways: one flipped bit in three places, zeros, a refusal, a short answer, another read's answer, the answer before again, two answers in the other order, and the answer of a run with other seeds. It also refuses the request for the weights, the proof's bytes, a pass, and a write of each kind of record. Every run has to stop, and what it sent before it stopped has to be the start of what the honest run sends: the proof's bytes, the records and the request. A run may read on before it stops in the four places where a reader looks at its failures at the end of a pass (the projection stage's three reads and the opening's read of the masks' weights). The check also fails if the honest run hands a record over twice, since the host would then hold two answers that pass, or if `prove.c` leaves anything in its memory when it returns.
+`hinoki-probe hostile <processes>` runs `prove.c` on a host that answers wrongly. For each of the seven streams it takes ten of the run's reads, from the first to the last, and answers each in ten ways: one flipped bit in three places, zeros, a refusal, a short answer, another read's answer, the answer before again, two answers in the other order, and the answer of a run with other seeds. It also refuses the request for the weights, the proof's bytes, a pass, and a write of each kind of record. Every run has to stop, and what it sent before it stopped has to be the start of what the honest run sends: the proof's bytes, the records and the request. The proof's bytes count where they were sent, so a pass that failed must have sent none of what it wrote. A run may read on before it stops in the four places where a reader looks at its failures at the end of a pass (the projection stage's three reads and the opening's read of the masks' weights). The check also fails if the honest run hands a record over twice, since the host would then hold two answers that pass, or if `prove.c` leaves anything in its memory when it returns.
 
 `sim/hostile.sh` runs the same with the app's C built with the address and undefined behavior sanitizers. `sim/fuzz.sh <seconds>` fuzzes the code that reads a host's bytes before any check of them has passed: the projection stage, with its reader of the schedule and of the weights, and the read of a record (`probe/fuzz/host_data.c`, with libFuzzer and the same sanitizers).
 
@@ -544,7 +544,8 @@ The first run of `hostile`, on 23 December, found three places where the device 
 | --- | --- |
 | `hinoki-probe same 320` | 332 of 332 proofs are the prover's own bytes, and accepted |
 | `hinoki-probe upstream 320` | 332 of 332 proofs are the bytes of halo2's own device prover, and accepted. 7 minutes 31 seconds on seven processes |
-| `hinoki-probe hostile` | 707 runs: 585 stopped having made only the honest run's calls, 122 read on and sent nothing else, none went on to its end |
+| `hinoki-probe hostile` | 707 runs: 585 stopped having made only the honest run's calls, 122 read on and sent nothing else, none went on to its end, and none sent a failed pass's proof bytes |
+| `hostile` on the code that sent a failed pass's proof bytes | 276 of 707 fail |
 | `sim/hostile.sh` | The same 707 outcomes and no fault, in 11 minutes 35 seconds on seven processes |
 | `sim/fuzz.sh 420` with four processes | 8,800 inputs, no fault. On the reader before its fix it finds the read outside the table within a minute |
 | `hostile` on the code before the three fixes, a third of its runs | 81 of 236 fail |
@@ -560,12 +561,13 @@ These are tests on this machine's build of the C, with the same limits as `view`
 
 Each case answers one request wrongly. For each of the seven streams it takes the first, the middle and the last read, and gives a flipped bit, the last other answer to a read of that stream and length where there is one, and at the middle read zeros. It answers a read a byte short, a byte long and with nothing. It answers with a byte where the app wants none: for the proof's bytes, a pass, the request for the weights and a write of each kind of record. And it sends the right answer in a command that is not an answer: a start, another instruction, another class, no length and a wrong length. One more case asks three times for a request again, which has to come back byte for byte and leave the run as it was.
 
-Every other case has to stop the run, and what the app sent before it stopped has to be the start of what the honest run sends, as for `hostile`. The emulator shows one thing `hostile` does not, because it sees the order of the requests. `prove.c` hands over what a pass wrote before it looks at the pass's result (its `PASSES` macro). So a run that fails in the middle of a pass sends the proof bytes that pass had written, and then stops. A wrong round or layer record in the BitZ stage's last pass gets 528 proof bytes that way, and a wrong sibling record in the opening gets 64 or 224 bytes of the second stream. They are the honest run's next bytes, which it sends at the end of that pass.
+Every other case has to stop the run, and what the app sent before it stopped has to be the start of what the honest run sends, as for `hostile`. No proof bytes may follow the run's last pass request, unless the lie was the answer to proof bytes.
+
+The first run of this check, on the build before the guards against a skipped instruction, showed a failed pass's proof bytes leaving. `prove.c` handed over what a pass wrote before it looked at the pass's result, so 23 of the 74 lies got up to 528 bytes that way. They were the honest run's next bytes in every case. `prove.c` now looks first, and the same lies get none.
 
 | Check | Result (in the emulator on the Mac, 23 December) |
 | --- | --- |
-| `STAGES=1 host/speculos.sh flex`, on the build with the three fixes and the hashed seeds, twice | Paired, proved and accepted by the demo's chain both times, in 303 s and 261 s of proof. 378,467 bytes of flash, 1,024 more than before, on the same 6,624 bytes of stack |
-| `host/lies.py build/run-flex --jobs 9` | Two honest runs are the same 73,235 requests. 74 lies, and none got anything but the start of the honest run: 44 stopped the run having made only the honest run's requests, 20 stopped it after the failed pass's proof bytes, 9 read on and stopped, and the repeats left the run as it was. 27 minutes on nine emulators |
+| `host/lies.py build/run-flex --jobs 14` | Two honest runs are the same 73,275 requests. 74 lies, and none got anything but the start of the honest run: 64 stopped the run having made only the honest run's requests, six of them while it worked out the Bonsai key, 9 read on and stopped, and the repeats left the run as it was. 6,472 bytes of stack at most. 17 minutes on 14 emulators |
 | `lies.py`'s runs on a build with a record's tag left unchecked: an honest host, and a flipped bit in a round record and in a layer record | The honest run is the real build's. Both lies run on to the end as another proof, and the check fails them |
 
 The emulator runs the app's own machine code, so this covers the device's compiler and stack. It has the emulator's operating system, random numbers and transport, not the device's. It is one key, one wallet request and one set of seeds, with one wrong answer a run.
@@ -1082,22 +1084,24 @@ The call has since taken the form of Ledger's own (see How it works), for 380,50
 
 The fixes for a host that lies and the hashing of the seeds came after that (see A host that lies and The run's seeds). That build is 378,467 bytes of flash and has run in the emulator only, twice with the demo wallet, on the same 6,624 bytes of stack (see A host that lies to the device's binary).
 
-A Flex has run this prover twice over HID, both on 23 December and both before that change (measured, one run each). The first was the build before the join: an app of its own with a made-up key, on the statement before the one that commits to the Bonsai public key, which has 32 fewer bits of witness. It wrote a proof of 59,286 bytes in 58 minutes 23 seconds, and the verifier accepted it. The second was the build of the emulator's first run, with the Zcash app (`host/device.sh` with `STAGES=1`) and the device's own key. The Zcash app paired, refused the three altered key switches and had the real one signed, and it wrote a proof of 59,830 bytes in 58 minutes 11 seconds from the tap on Start. The demo's chain accepted the transaction. The paged prover took 105 minutes 51 seconds alone and 107 minutes 56 seconds with the Zcash app, on the same Flex over the same link.
+A Flex has run this prover three times over HID, all on 23 December (measured, one run each). The first two were before that change. The first was the build before the join: an app of its own with a made-up key, on the statement before the one that commits to the Bonsai public key, which has 32 fewer bits of witness. It wrote a proof of 59,286 bytes in 58 minutes 23 seconds, and the verifier accepted it. The second was the build of the emulator's first run, with the Zcash app (`host/device.sh` with `STAGES=1`) and the device's own key. The Zcash app paired, refused the three altered key switches and had the real one signed, and it wrote a proof of 59,830 bytes in 58 minutes 11 seconds from the tap on Start. The demo's chain accepted the transaction. The paged prover took 105 minutes 51 seconds alone and 107 minutes 56 seconds with the Zcash app, on the same Flex over the same link.
 
-| Stage | Passes | Requests | Alone | With the Zcash app |
-| --- | ---: | ---: | ---: | ---: |
-| Commitment | 272 | 275 | 6 min 57 s | 6 min 50 s |
-| Pallas gates | 9 | 15 | 10 s | 11 s |
-| Bit sumcheck | 61 | 83 | 1 min 50 s | 1 min 48 s |
-| BitZ | 514 | 1,128 | 21 min 22 s | 21 min 28 s |
-| Hash circuit | 18 | 36 | 1 min 23 s | 1 min 24 s |
-| Its weights | 1 | 25,119 | 6 min 12 s | 6 min 11 s |
-| Ring switch | 28 | 43,653 | 12 min 11 s | 12 min 10 s |
-| Trace packing | 1 | 64 | 6 s | 6 s |
-| Opening of the commitment | 432 | 2,826 | 8 min 11 s | 8 min 4 s |
+| Stage | Passes | Requests | Alone | With the Zcash app | This build |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Bonsai key | 64 | 64 | | | 19 s |
+| Commitment | 272 | 275 | 6 min 57 s | 6 min 50 s | 6 min 7 s |
+| Pallas gates | 9 | 15 | 10 s | 11 s | 9 s |
+| Bit sumcheck | 61 | 83 | 1 min 50 s | 1 min 48 s | 1 min 39 s |
+| BitZ | 514 | 1,128 | 21 min 22 s | 21 min 28 s | 20 min 58 s |
+| Hash circuit | 18 | 36 | 1 min 23 s | 1 min 24 s | 1 min 24 s |
+| Its weights | 1 | 25,119 | 6 min 12 s | 6 min 11 s | 6 min 15 s |
+| Ring switch | 28 | 43,653 | 12 min 11 s | 12 min 10 s | 12 min 11 s |
+| Trace packing | 1 | 64 | 6 s | 6 s | 6 s |
+| Opening of the commitment | 432 | 2,826 | 8 min 11 s | 8 min 4 s | 7 min 16 s |
 
 The passes and requests are the first run's. The second made 73,239 requests, with 430 passes over the opening's rows.
 
+- **This build** is the one with the checks of the call, the masked rows, the guards and the hashed seeds. Its stages took 56 minutes 24 seconds with the Bonsai key's, and the demo's chain accepted the key switch. The proof was 58,806 bytes, in 73,256 requests. The stack went 6,512 bytes deep of 7,336, 40 more than in the emulator. The Flex asked for its PIN at the handover again, and this time the USB link went quiet until the host reset it.
 - **With the Zcash app** the device asked for its PIN again as the Zcash app handed over, as it does for the paged build (see The two apps on a Flex). The link did not go quiet this time. The user's PIN and tap on Start took 5 minutes 29 seconds, which the time above leaves out. The stack went 6,664 bytes deep of 7,400, with the Zcash app's share, 40 more than in the emulator.
 - **The first run** made 73,199 requests, with 17.1 MB to the device and 0.8 MB from it. The Flex did not lock and the link did not drop.
 - **Its stack** went 5,928 bytes deep of 7,400, eight more than in the emulator.
@@ -1158,8 +1162,8 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **The handover between the two apps is not reliable.** A Flex has finished a proof with them, but it asks for the PIN again as one app hands over to the other, and the USB link can go quiet after that until the host resets it (see The two apps on a Flex). That was before the proof app checked its caller and the call took its present form. A missing proof app has been tried only in the emulator (see Calls that are refused). No other device has run the two, nor has the emulator run any but the Flex's.
-- **The build with `STAGES=1` has run with the Zcash app on one Flex, once** (see The stages as an app). It has 736 bytes of stack to spare there, with the Zcash app's share on it. That was the build before the BitZ leaves' arithmetic lost its branches, before the proof app checked its caller, before the commitment's rows were masked, before ak was kept for a run, before the guards against a skipped instruction and before the seeds were hashed. No Flex has run any of these.
+- **The handover between the two apps is not reliable.** A Flex has finished a proof with them, but it asks for the PIN again as one app hands over to the other, and the USB link can go quiet after that until the host resets it (see The two apps on a Flex). The call's present form does the same. A missing proof app has been tried only in the emulator (see Calls that are refused). No other device has run the two, nor has the emulator run any but the Flex's.
+- **The build with `STAGES=1` has run with the Zcash app on one Flex, twice, and once as it is here** (see The stages as an app). It has 824 bytes of stack to spare there, with the Zcash app's share on it.
 - **A run with `STAGES=1` makes the witness from the spending key 833 times**, where the paged prover does it once. The same steps on the same key let an attacker who measures the device average the noise away. Only the operating system's multiplication by ask is made once. The app's own arithmetic in the rest has no protection against that.
 - **`prove.c`'s guards against a skipped instruction do not cover the mask of a single value.** They stop the skips found that bared a whole message: the 25 column sums of the bit sumcheck, half the folds' bits in BitZ, and the opening's first fold without its pads. A skip where one value takes its mask still gets through. Three were tried on the ARM code, in an interpreter (23 December). A skipped `commit_mask` call sent one 16-byte value of a BitZ round bare, another put one mask on two values, and a skipped XOR sent the mask in place of half a column sum. That was not a search, so there can be others. Two glitches in one run are not covered either, and nor is a stuck bit.
 - **Nothing shows the caller that the proof app is this one.** It calls whatever app has the name "Hinoki binding", which gets the Zcash app's RAM and maybe its path permission. The SDK has no way to name an app's hash or its signer, so this rests on Ledger's review of what it signs, and on the user for an app that Ledger didn't sign.

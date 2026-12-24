@@ -750,10 +750,12 @@ fn hostile_seeds(set: u8) -> [[u8; 32]; 9] {
 
 /// Runs prove.c on a host that lies, for the cases of `hostile_cases` whose number is `part`
 /// modulo `parts`, and prints a line for each. A twisted call has to stop the run, in one of
-/// two ways. Its calls and the proof's bytes are the start of the honest run's ("stopped").
-/// Or it read other places than the honest run, and what it worked out and sent, which is
-/// every call but its reads and passes, is the start of the honest run's ("read on"). A run
-/// that goes on to its end as the honest one ("ignored") took an answer it did not check.
+/// two ways. Its calls are the start of the honest run's ("stopped"). Or it read other places
+/// than the honest run, and what it worked out and sent, which is every call but its reads
+/// and passes, is the start of the honest run's ("read on"). The proof's bytes count as
+/// calls where they were sent, so a pass that failed must have sent none of what it wrote.
+/// A run that goes on to its end as the honest one ("ignored") took an answer it did not
+/// check.
 ///
 /// A run with the same seeds can then only send what the honest run sends, so no host gets a
 /// mask or a pad under two values. The honest run must also hand over no record twice.
@@ -801,7 +803,11 @@ fn check_hostile(part: usize, parts: usize) -> bool {
         let (mut calls, mut made, mut proof) = (Vec::new(), Vec::new(), [Vec::new(), Vec::new()]);
         for sent in &told.sent {
             match sent {
-                Sent::Proof(second, bytes) => proof[usize::from(*second)].extend(bytes),
+                Sent::Proof(second, bytes) => {
+                    proof[usize::from(*second)].extend(bytes);
+                    calls.push(sent.clone());
+                    made.push(sent.clone());
+                }
                 Sent::Read(..) | Sent::Pass(_) => calls.push(sent.clone()),
                 Sent::Ask(_) | Sent::Write(..) => {
                     calls.push(sent.clone());
@@ -829,8 +835,8 @@ fn check_hostile(part: usize, parts: usize) -> bool {
             "read on".to_owned()
         } else {
             good = false;
-            let what = if proved { "records or a request for weights" } else { "proof bytes" };
-            format!("FAILED: stopped having sent {what} that the honest run does not, {} calls after the twist", told.sent.len() - twists[0].0)
+            let what = if proved { "a failed pass's proof bytes, or records or a request for weights that the honest run does not" } else { "proof bytes that the honest run does not" };
+            format!("FAILED: stopped having sent {what}, {} calls after the twist", told.sent.len() - twists[0].0)
         };
         println!("case\t{call}\t{twist}\t{outcome}");
     }

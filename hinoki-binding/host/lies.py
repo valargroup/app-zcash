@@ -13,8 +13,8 @@ two requests, and serves the proof app as host/stages.py does but for one answer
 an honest host is then the same bytes every time, which the first two runs check. A twisted
 answer has to stop the run, and what the app sent before it stopped has to be the start of
 what it sends the honest host: the proof's bytes, the records it hands over and its request
-for the weights. See `outcome` for the ways a run may stop. Prints a line for each case and
-writes each run's requests to build/lies/<case>/calls.txt.
+for the weights. Prints a line for each case and writes each run's requests to
+build/lies/<case>/calls.txt.
 
 With --drive it is the host of one such run, inside the emulator's container.
 """
@@ -41,6 +41,8 @@ PUTS = {KEEP: "write of the", RESPONSE: "proof's bytes", SECOND: "second stream'
 # The streams a reader of which looks at its failures at the end of a pass, so that it reads
 # on before the run stops. See `hinoki-probe hostile`.
 READS_ON = (0, 1, 5)
+# The requests that carry the proof's bytes.
+PROOF = (RESPONSE, SECOND)
 
 
 def answered(answer, cla=CLA, instruction=CONTINUE):
@@ -137,12 +139,11 @@ def sent(calls):
 
 
 def outcome(honest, calls, at, kind, reads_on):
-    """How a run with request `at` answered wrongly ended. It "stopped" having made only the
-    honest run's requests. Or it first "sent the failed pass's proof bytes": prove.c hands
-    over what a pass wrote before it looks at the pass's result, so those bytes come before
-    the requests the honest run still makes in that pass. Or it "read on" at other places.
-    In each case what it sent is the start of what the honest run sends. Anything else
-    starts with FAILED."""
+    """How a run with request `at` answered wrongly ended, as `hinoki-probe hostile` names
+    it: "stopped" having made only the honest run's requests, or "read on" at other places
+    and sent nothing else. A pass that fails must also send none of the proof bytes it
+    wrote, so none may follow the run's last pass request, unless the lie was the answer to
+    proof bytes. Anything else starts with FAILED."""
     if not calls or calls[-1] is None:
         return "FAILED: the app did not answer" if calls else "FAILED: no run, see its host.log"
     # A repeated request is the one before it again.
@@ -163,11 +164,11 @@ def outcome(honest, calls, at, kind, reads_on):
     if result == 1:
         return "went on, as it should" if kind == "repeats" and calls == honest else "FAILED: it went on to its end"
     end = f"in the {STAGES[-result - 1]} stage" if done else f"with status {status:04x}"
+    failed_pass = max(i for i, (_, data) in enumerate(calls[:-1]) if data[0] == STAGE)
+    if honest[at][1][0] not in PROOF and any(data[0] in PROOF for _, data in calls[failed_pass:-1]):
+        return "FAILED: it sent proof bytes from the pass that failed"
     if calls[:-1] == honest[: len(calls) - 1]:
         return f"stopped {end}"
-    asked = lambda run: [call for call in run if call[1][0] not in (RESPONSE, SECOND)]
-    if asked(calls[:-1]) == asked(honest)[: len(asked(calls[:-1]))]:
-        return f"sent the failed pass's proof bytes and stopped {end}"
     return f"read on and stopped {end}" if reads_on else f"FAILED: it read on and stopped {end}"
 
 
@@ -226,9 +227,10 @@ def emulated(name, folder, args, lie=None):
     # The emulator's own seed, which host/speculos.sh gives it by name, and a generator that
     # gives every run the same numbers.
     emulator = (
-        f"exec speculos --model {args.model} --display headless --apdu-port 9999 --api-port 5000"
+        f"python3 host/relocated.py ../target/{args.model}/release/zcash {out}/zcash.elf &&"
+        f" exec speculos --model {args.model} --display headless --apdu-port 9999 --api-port 5000"
         f" --deterministic-rng 1 --log-level apdu:WARNING -l 'Hinoki binding:{args.elf}'"
-        f" ../target/{args.model}/release/zcash > {out}/speculos.out 2>&1"
+        f" {out}/zcash.elf > {out}/speculos.out 2>&1"
     )
     mount = ["-v", f"{os.path.dirname(here)}:/work", "-w", f"/work/{os.path.basename(here)}"]
     subprocess.run(["docker", "run", "-d", "--rm", "--name", name, *mount, IMAGE, "sh", "-c", emulator], check=True, capture_output=True)
