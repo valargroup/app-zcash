@@ -41,13 +41,12 @@ pub const MAX_REQUEST_SIZE: usize = 4608;
 /// The most notes a request of that size can spend, or make.
 const MAX_NOTES: usize = 5;
 
-/// What every message between the wallet and the device starts with.
+/// What every request starts with.
 const MAGIC: &[u8] = b"HWKS\x05";
-const PAIR_REQUEST: u8 = 1;
-const PAIR_RESPONSE: u8 = 2;
+const PREPARE_REQUEST: u8 = 1;
 const KEY_SWITCH_REQUEST: u8 = 3;
-/// Bytes of the answer to a pairing: the viewing key, the trapdoor and the Bonsai public key.
-pub const PAIR_RESPONSE_SIZE: usize = MAGIC.len() + 1 + 96 + 32 + BONSAI_PUBLIC_KEY_SIZE;
+/// Bytes of the answer to [`Request::Prepare`]: the trapdoor and the Bonsai public key.
+pub const PREPARE_RESPONSE_SIZE: usize = 32 + BONSAI_PUBLIC_KEY_SIZE;
 
 /// The v7 transaction header with the overwintered bit, its version group and the branch id.
 const TX_HEADER: [u32; 3] = [7 | 1 << 31, 0x8787_a320, BRANCH_ID];
@@ -77,8 +76,9 @@ fn refused(why: &str) -> AppSW {
 
 /// What the device answers a request with.
 pub enum Request<'a> {
-    /// Share what a wallet needs to watch the account and build its transactions.
-    Pair,
+    /// Share what a wallet needs to build a key switch beside the account's viewing key, which it
+    /// gets from `INS_GET_VK`.
+    Prepare,
     /// Check, show and prove this key switch.
     KeySwitch {
         transaction: &'a [u8],
@@ -92,9 +92,9 @@ impl<'a> Request<'a> {
         let mut reader = Reader(request);
         reader.expect(MAGIC)?;
         match reader.byte()? {
-            PAIR_REQUEST => {
+            PREPARE_REQUEST => {
                 reader.finish()?;
-                Ok(Self::Pair)
+                Ok(Self::Prepare)
             }
             KEY_SWITCH_REQUEST => {
                 let length = u32::from_le_bytes(*reader.array()?);
@@ -202,22 +202,12 @@ impl Keys {
         })
     }
 
-    /// The answer to a wallet that pairs.
-    pub fn pair_response(&self) -> [u8; PAIR_RESPONSE_SIZE] {
-        let viewing_key = Zeroizing::new(self.viewing_key.to_bytes());
-        let mut response = [0; PAIR_RESPONSE_SIZE];
-        let mut rest = &mut response[..];
-        for part in [
-            MAGIC,
-            &[PAIR_RESPONSE],
-            &*viewing_key,
-            &*self.trapdoor,
-            &self.public_key,
-        ] {
-            let (to, after) = rest.split_at_mut(part.len());
-            to.copy_from_slice(part);
-            rest = after;
-        }
+    /// The answer to [`Request::Prepare`].
+    pub fn prepare_response(&self) -> [u8; PREPARE_RESPONSE_SIZE] {
+        let mut response = [0; PREPARE_RESPONSE_SIZE];
+        let (trapdoor, public_key) = response.split_at_mut(self.trapdoor.len());
+        trapdoor.copy_from_slice(&*self.trapdoor);
+        public_key.copy_from_slice(&self.public_key);
         response
     }
 

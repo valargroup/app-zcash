@@ -12,22 +12,23 @@ use crate::consts::ZCASH_NETWORK;
 use crate::key_switch::{Payee, Review};
 use crate::utils::{HexSlice, ensure_heap_headroom};
 
-/// Asks whether to share the account's viewing key with the wallet. The key switch is there for the
-/// rest of the answer, which shows the wallet the account's key commitment.
+/// Asks whether to share what the wallet needs to build a key switch. That lets a wallet with the
+/// viewing key recognize the account's key commitment, and opens the way to [`ui_confirm_check`]'s
+/// answer without another question.
 #[inline(never)]
-pub fn ui_confirm_pairing(comm: &mut Comm) -> bool {
+pub fn ui_confirm_prepare(comm: &mut Comm) -> bool {
     NbglChoice::new().glyph(load_glyph()).show(
         comm,
-        "Share viewing key?",
-        "This wallet will see all past and future shielded payments of your 1st Account, and its key \
-         switch. It can't spend. You can't undo this.",
+        "Prepare a key switch?",
+        "This wallet will get your 1st Account's Bonsai public key, and can tell which key switch \
+         and notes are yours. It can't spend. You can't undo this.",
         "Share",
         "Reject",
     )
 }
 
-/// Asks whether to check a key switch from a wallet that didn't pair in this run of the app. The
-/// answer to one tells it if the notes in it are the account's.
+/// Asks whether to check a key switch from a wallet that didn't prepare one in this run of the app.
+/// The answer tells it if the notes in it are the account's.
 #[inline(never)]
 pub fn ui_confirm_check(comm: &mut Comm) -> bool {
     NbglChoice::new().glyph(load_glyph()).show(
