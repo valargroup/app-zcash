@@ -35,12 +35,6 @@ static inline void fq2_sub(uint64_t a[2], const uint64_t b[2]) {
   a[1] = fq_sub(a[1], b[1]);
 }
 
-// Sets `a` to a + b if `bit` is one, with no branch on it.
-static inline void fq2_add_masked(uint64_t a[2], const uint64_t b[2], uint64_t bit) {
-  a[0] = fq_add(a[0], b[0] & (0 - bit));
-  a[1] = fq_add(a[1], b[1] & (0 - bit));
-}
-
 // Sets `a` to a * b.
 static inline void fq2_product(uint64_t a[2], const uint64_t b[2]) {
   fq2_mul(a, b, a);

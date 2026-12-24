@@ -7,8 +7,6 @@
 // what one round sends. A round binds the gates' lowest free coordinate, so after some rounds
 // an entry of the prover's table is a run of gates next to each other, and a sweep needs only
 // the entry it is filling and the one before it.
-//
-// `hinoki-probe stages` checks the bytes this writes against the prover's proof.
 
 #ifndef BINARY_STAGE_H
 #define BINARY_STAGE_H

@@ -5,8 +5,6 @@
 // out to its host. Here each pass makes the message again from the key and the seeds and keeps
 // about 10 KB: 32 of the code's rows at a time until the root is known, and then 512 of the
 // message's words at a time for the binding values, whose weights the root picks.
-//
-// `hinoki-probe stages` checks the root and the values through the proof's bytes.
 
 #ifndef COMMIT_STAGE_H
 #define COMMIT_STAGE_H

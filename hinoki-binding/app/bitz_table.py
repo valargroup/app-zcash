@@ -40,7 +40,7 @@ def words(value, count):
     return "{" + ", ".join(f"0x{value >> 64 * i & (1 << 64) - 1:016x}ull" for i in range(count)) + "}"
 
 
-print("// Written by app/bitz_table.py. Do not edit.")
+print("// Written by app/bitz_table.py.")
 print(f"static const gf_t BITZ_POWERS[2][{FOLD_BITS}] = {{")
 for sign in (1, -1):
     print("    {")

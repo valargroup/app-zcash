@@ -9,8 +9,6 @@
 // gate_key.c's slots and folds the weights and the bits as they come. After one more sweep the
 // 128 pairs left are held, and a pass for each later round folds them as the prover does. The
 // masks are the bridge's pads, from their seed.
-//
-// `hinoki-probe stages` checks the bytes this writes against the prover's proof.
 
 #ifndef BIT_STAGE_H
 #define BIT_STAGE_H

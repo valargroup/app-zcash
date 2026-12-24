@@ -10,8 +10,7 @@
 // called scaled is written as itself times 2^256, so that field_product of it and a value as
 // it is written is their product.
 //
-// `hinoki-probe gates` writes gate_steps.h from the key, and `hinoki-probe stages` checks the
-// stage built on this against the prover's.
+// `hinoki-probe gates` writes gate_steps.h from the key.
 
 #ifndef GATE_KEY_H
 #define GATE_KEY_H
