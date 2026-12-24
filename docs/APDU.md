@@ -451,7 +451,7 @@ decrypting under the internal viewing key is change just as an Orchard one is.
 
 ## INS_KEY_SWITCH
 
-A prototype. Pairs with a wallet, or checks and shows the transaction that registers a Bonsai
+A prototype. Prepares a key switch, or checks and shows the transaction that registers a Bonsai
 (post-quantum) key for account 0's payments. The account's spending key can still spend its funds,
 and both keys come from the seed. The transaction format is that of Vizor's key switch demo, not of
 Zcash.
@@ -464,16 +464,22 @@ Zcash.
   - `0x00`: more pieces follow
   - `0x01`: last piece
 - Data: the next piece of the request, at least one byte. A request is at most 4608 bytes in all,
-  in the demo's `HWKS` version 5 encoding: `HWKS 05 01` to pair, or `HWKS 05 03` and a key switch.
+  in the demo's `HWKS` version 5 encoding: `HWKS 05 01` to prepare a key switch, or `HWKS 05 03`
+  and the key switch.
 - Response:
   - Before the last piece: empty.
-  - For a pairing: `HWKS 05 02`, the Orchard full viewing key `[u8; 96]`, the trapdoor of the key
-    commitment `[u8; 32]` and the Bonsai public key `[u8; 36]`.
+  - To prepare one: the trapdoor of the key commitment `[u8; 32]` and the Bonsai public key
+    `[u8; 36]`.
   - For a key switch: empty. `0x9000` says that the user approved it.
 
-The app asks before it derives anything: for each pairing whether to share the
-viewing key, and for a key switch whether to check it, unless the user agreed
-to either earlier in the run. The first derivation of a run also works out
+To build a key switch, a wallet also needs account 0's Orchard viewing key,
+which it gets from `INS_GET_VK`. This command doesn't return it. For a few
+seconds after that one's answer the app shows that it is done, and refuses the
+next command with `0x6901`. The wallet sends it again.
+
+The app asks before it derives anything: each time whether to prepare a key
+switch, and for a key switch whether to check it, unless the user agreed to
+either earlier in the run. The first derivation of a run also works out
 the Bonsai public key, under a screen that says "Checking the request". A
 rejection there or in the review returns `Deny`. A key switch on a device
 without the "Hinoki binding" app returns `ProofAppNotInstalled` before any
