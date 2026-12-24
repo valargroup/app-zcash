@@ -105,30 +105,25 @@ It lists two kinds of finds and does not fail on them. In 273 runs a mask left w
 
 ## Measured
 
-On a Flex over USB, with test funds on the demo's chain, which accepted the transaction. This was on 23 December, with the version before the masked values were compared. **The version here has run in the emulator and not on a device.**
+On a Flex over USB, with test funds on the demo's chain, which accepted the transaction. This was on 24 December. The prover here is the one that ran. What has changed since is how often the app looks at the screen, that a quit command wipes it, and what the Zcash app says and refuses.
 
 | Stage | Passes | Requests | Time |
 | --- | ---: | ---: | ---: |
 | Bonsai key | 64 | 64 | 19 s |
-| Commitment | 272 | 275 | 6 min 8 s |
-| Pallas gates | 9 | 15 | 10 s |
+| Commitment | 272 | 275 | 6 min 10 s |
+| Pallas gates | 9 | 15 | 9 s |
 | Bit sumcheck | 61 | 83 | 1 min 39 s |
-| BitZ | 514 | 1,128 | 21 min 0 s |
+| BitZ | 514 | 1,128 | 20 min 59 s |
 | Hash circuit | 18 | 36 | 1 min 24 s |
-| Its weights | 1 | 25,119 | 6 min 10 s |
-| Ring switch | 28 | 43,653 | 12 min 1 s |
+| Its weights | 1 | 25,121 | 6 min 11 s |
+| Ring switch | 28 | 43,661 | 11 min 59 s |
 | Trace packing | 1 | 64 | 6 s |
-| Opening of the commitment | about 430 | about 2,900 | 7 min 20 s |
-| Whole proof | | 73,339 | 56 min 17 s |
+| Opening of the commitment | 431 | 2,867 | 7 min 25 s |
+| Whole proof | | 73,314 | 56 min 22 s |
 
-The proof was 60,086 bytes. A run moves 17.1 MB to the device and 0.8 MB from it. The device did not lock, and asked for no PIN as one app handed over to the other. A proof's size and its last stage's passes change a little with the rows it opens.
+The proof was 59,734 bytes. A run moves 17.1 MB to the device and 0.8 MB from it. The device did not lock, and asked for no PIN as one app handed over to the other. A proof's size and its last stage's passes change a little with the rows it opens.
 
-| | Flash, of 409,600 bytes | Stack |
-| --- | ---: | --- |
-| The version that ran on the Flex | 372,827 | 6,520 of 8,956 bytes |
-| The version here, on a Flex | 373,851 | 6,480 bytes used in the emulator |
-
-The other three builds are within 600 bytes of the Flex's flash. Stax has the same stack, and the Apex P and the Nano S Plus have 4 KB more.
+The app takes 373,867 of the 409,600 bytes of flash it may have on a Flex, and used 6,544 of its 8,956 bytes of stack. The other three builds are within 600 bytes of that flash. Stax has the same stack, and the Apex P and the Nano S Plus have 4 KB more.
 
 ## Limits
 
