@@ -34,8 +34,8 @@ static const uint8_t* answer;
 // each call puts off the lock.
 #define LOCK_DELAY_EVERY 64
 #define LOCK_DELAY_MS 120000
-// Calls to stay_awake for each that waits for a tick. They are seconds apart.
-#define TICK_EVERY 8
+// Requests between the ticks taken within a pass. A pass that makes this many takes seconds.
+#define TICK_EVERY 512
 // The most ticks a finger on the screen gets at a time. A hold of the stop button takes 12.
 #define TOUCH_TICKS 20
 // The requests this run has made.
@@ -103,10 +103,6 @@ static void take_tick(void) {
 // Puts off the device's auto-lock and restarts its power-off timer. A run outlasts both, and
 // a locked device refuses the host's answers.
 static void stay_awake(void) {
-  static uint8_t calls;
-  if (calls++ % TICK_EVERY == 0) {
-    take_tick();
-  }
   G_ux_params.ux_id = BOLOS_UX_DELAY_LOCK;
   G_ux_params.u.lock_delay.delay_ms = LOCK_DELAY_MS;
   G_ux_params.len = sizeof(G_ux_params.u.lock_delay);
@@ -155,6 +151,9 @@ static void send_request(uint32_t length, uint16_t status) {
 // the user stopped the run.
 static int ask(uint32_t length) {
   if (++asks % LOCK_DELAY_EVERY == 0) {
+    if (asks % TICK_EVERY == 0) {
+      take_tick();
+    }
     stay_awake();
     follow_touch();
   }
@@ -286,6 +285,15 @@ static void update_progress(void) {
   percent_shown = percent;
 }
 
+// Looks at the screen and puts the lock off, between two passes. A touch from during the last pass
+// only reaches the app with the events taken here. After a long pass a tick is due, so there is no
+// wait for it.
+static void between_passes(void) {
+  take_tick();
+  stay_awake();
+  follow_touch();
+}
+
 // prove.h's `pass`: tells the host of the pass, with the stage's name when it is the stage's
 // first. That keeps the device listening to its screen and to USB between passes, which can
 // be seconds apart with no other request.
@@ -300,8 +308,7 @@ static int on_pass(void* to, prove_stage_t stage) {
     memcpy(request + 1, name, length - 1);
   }
   stage_passes++;
-  stay_awake();
-  follow_touch();
+  between_passes();
   update_progress();
   request[0] = REQUEST_STAGE;
   return ask(length) != 0;
@@ -321,6 +328,7 @@ static int on_leaves(void) {
     length += sizeof(name) - 1;
     memcpy(request + 1, name, sizeof(name) - 1);
   }
+  between_passes();
   request[0] = REQUEST_STAGE;
   return ask(length) != 0;
 }
