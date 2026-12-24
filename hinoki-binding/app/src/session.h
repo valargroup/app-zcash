@@ -42,7 +42,9 @@
 //                   HOST_DERIVED, and the slots' as HOST_SLOTS in the order of the slots'
 //                   addresses.
 //   REQUEST_STAGE   the name of the stage that starts, or no name for one more pass of the
-//                   stage the run is in. The host answers with nothing.
+//                   stage the run is in. The host answers with nothing. The first stage works
+//                   out the Bonsai public key, and a run for another one ends after it with
+//                   REFUSED_KEY.
 //   REQUEST_RESPONSE  the proof's next bytes, up to the opening's second stream.
 //   REQUEST_SECOND  the next bytes of that stream, which the proof holds after their length
 //                   (u32). The host writes that length when the run is done, and the response's
@@ -74,6 +76,8 @@
 #define FAILED_KEY 0x6f06
 // The caller's tag is not the one the account's key makes.
 #define REFUSED_CALLER 0x6f08
+// The call's Bonsai public key is not the account's.
+#define REFUSED_KEY 0x6f09
 
 enum {
   REQUEST_PAGE = 1,

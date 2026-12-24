@@ -2,6 +2,7 @@
 
 #include <string.h>
 
+#include "blake_mix.h"
 #include "os_utils.h"
 
 enum {
@@ -17,22 +18,6 @@ static const uint32_t IV[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
                                0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
 // Where each word of a block goes for the next round.
 static const uint8_t PERMUTATION[16] = {2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8};
-
-static inline uint32_t rotate(uint32_t x, uint32_t by) {
-  return x >> by | x << (32 - by);
-}
-
-// Mixes two words of the block into four of the state.
-static inline void mix(uint32_t v[16], int a, int b, int c, int d, uint32_t x, uint32_t y) {
-  v[a] += v[b] + x;
-  v[d] = rotate(v[d] ^ v[a], 16);
-  v[c] += v[d];
-  v[b] = rotate(v[b] ^ v[c], 12);
-  v[a] += v[b] + y;
-  v[d] = rotate(v[d] ^ v[a], 8);
-  v[c] += v[d];
-  v[b] = rotate(v[b] ^ v[c], 7);
-}
 
 void blake3_compress(uint32_t out[16], const uint32_t chain[8], const uint8_t block[64],
                      uint32_t length, uint64_t counter, uint32_t flags) {

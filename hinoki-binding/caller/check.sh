@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Has a hostile app call the proof app in Speculos: without leave to derive the account's keys, and
-# with a wrong tag. The proof app must refuse each.
+# Has a hostile app call the proof app in Speculos: without leave to derive the account's keys, with
+# a wrong tag, and with a good tag on another Bonsai public key. The proof app must refuse each.
 #
 #   caller/check.sh [proof app ELF]
 #
-# The proof app is a Flex build. A good call is host/speculos.sh's.
+# The proof app is a Flex build with STAGES=1. A good call is host/speculos.sh's.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 image=ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest

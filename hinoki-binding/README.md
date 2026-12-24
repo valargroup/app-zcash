@@ -14,7 +14,7 @@ After approval the Zcash app answers the host and calls the proof app with `os_l
 
 The rest of the call follows Ledger's apps too. Before it asks the user anything about a key switch, the Zcash app makes a call that only checks that the proof app is there, as the Ethereum app does for a plugin, and answers `6a82` if it isn't. The proof app names "Zcash" as its dependency, as a plugin names "Ethereum", so a device takes it only with the Zcash app installed. One thing differs: a plugin that the user opens starts the Ethereum app, and the proof app only says to open the Zcash app.
 
-A proof is as good as a signature on the SigHash, and the proof app can't tell what a SigHash is of or which app called it. So the tag takes the account's spending key to make, and the proof app refuses a call without it before it asks the user anything. An app that can make the tag is allowed to derive that key, and could sign for the account without this call. The user is asked once more before the proof starts.
+A proof is as good as a signature on the SigHash, and the proof app can't tell what a SigHash is of or which app called it. So the tag takes the account's spending key to make, and the proof app refuses a call without it before it asks the user anything. An app that can make the tag is allowed to derive that key, and could sign for the account without this call. The user is asked once more before the proof starts. Then the build with `STAGES=1` works out the Bonsai public key from the seed (`app/src/bonsai.c`) and refuses a call with another one. The paged build only checks the tag, with 1,957 bytes of flash left.
 
 The spending key is ZIP 32 account 0 of the device's seed, as on a Keystone. Each app derives it for itself, so both are allowed the path 32'/133'. The prover needs it for its witness, which holds the key's bits in paged memory. That memory leaves the device only sealed.
 
@@ -51,11 +51,11 @@ A build can also keep pages in the app's own flash, between RAM and the host (`P
 - `phone/` is the wallet's side: Vizor's key switch demo, its phone and its chain, with the two apps in the Keystone's place.
 - `core/` is the prover as a `wasm32` library. `core/src/plonk/hinoki` is halo2's prover, at the path its own visibility rules expect. The changes made for the Ledger are marked `Ledger:`.
 - `rt/` is the paged memory (`pg_cache.c`), the hooks that point `wasm2c`'s loads and stores at it, and the native field arithmetic (`gf.c`). `rt/prover_wasm.sh` builds the prover's WebAssembly as a device gets it, for the app, the simulator and the leak check alike.
-- `app/` is the proof app. `app/src/call.h` is how the Zcash app calls it, and `app/src/session.h` describes its protocol with the host. `app/src/witness.c` makes the witness, in the order `app/order.py` writes to `order.h`. `app/digests.py` writes the digests of the public files. `app/src/prove.c` is another prover, which keeps every secret on the device, and `STAGES=1` builds the app around it (see The stages as an app).
+- `app/` is the proof app. `app/src/call.h` is how the Zcash app calls it, and `app/src/session.h` describes its protocol with the host. `app/src/witness.c` makes the witness, in the order `app/order.py` writes to `order.h`. `app/digests.py` writes the digests of the public files. `app/src/bonsai.c` works out the Bonsai public key. `app/src/prove.c` is another prover, which keeps every secret on the device, and `STAGES=1` builds the app around it (see The stages as an app).
 - `caller/` is a test app that makes calls the proof app must refuse, and `caller/check.sh` runs it in the emulator.
 - `host/serve.py` is the host side, and `host/stages.py` is the host side of a build with `STAGES=1`. `host/weights.c` is the host's walk for the ring switch. `host/speculos.sh` runs both apps in the emulator, with a copy of the Zcash app that `host/relocated.py` makes, and `host/device.sh` loads them on a Ledger and runs them there, with `host/wait_for.py` to wait for the device. `host/probe.py` times the device's own costs. `host/speculos_webusb.py` has the emulator serve WebUSB's endpoints, and `host/approve.py` plays the user there.
 - `sim/` runs the same paged prover on the Mac with counters and a miss profile. `sim/trace.sh` checks whether page requests follow secrets, and `sim/diverge.py` finds the first access that does. `sim/check.sh` runs that and the proof check after a rebuild. `sim/profile.sh` prints where a stage's page misses come from. `sim/model.c` replays a page trace under other cache sizes and policies. `sim/public.py` compares the pages moved by runs under different secrets, to find the ones whose contents are public.
-- `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream, the slots' addresses for `host/stages.py` and, for the simulator, a witness. `sites` writes `app/src/hash_sites.h` and `steps` writes `app/src/cell_steps.h` (see The hashes' bits without the schedule and The cells' bits without the key's program). `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard. `stages` checks the app's stages after the commitment against the prover's own proof (see The two sumchecks from a key and the seeds).
+- `probe/` is the native side, on the orchard revision the statement comes from. `hinoki-probe export` writes the key, the step stream, the slots' addresses for `host/stages.py` and, for the simulator, a witness. `sites` writes `app/src/hash_sites.h` and `steps` writes `app/src/cell_steps.h` (see The hashes' bits without the schedule and The cells' bits without the key's program). `verify` checks a proof as a phone does, and `witness` checks the app's `witness.c` against orchard. `stages` checks the app's stages after the commitment against the prover's own proof (see The two sumchecks from a key and the seeds), and `bonsai` checks `bonsai.c` against the Zcash app's code.
 - `data/` is written by `sim/data.sh` with the probe: those files for a made-up spending key, and for two more.
 
 ## Build and run
@@ -102,7 +102,7 @@ This pairs the Zcash app with the demo wallet, sends it key switches that it mus
 caller/check.sh
 ```
 
-This has a hostile app call the proof app in the emulator, in under a minute (see Calls that are refused).
+This has a hostile app call the build with `STAGES=1` in the emulator, in under a minute (see Calls that are refused).
 
 To run on a Ledger, copy `host/`, `rt/gf.c`, `rt/gf.h`, `build/gf_powers.h`, `data/`, `phone/target/release/hinoki-phone` and a directory for each app to the machine it is plugged into. Each directory holds the app's `app.apdu` and `app.elf`. The Zcash app's are `zcash.apdu` and `zcash` in `target/flex/release/`, renamed. That machine needs a `venv/` with `hidapi` and `ledgerblue`. Then someone at the device unlocks it, approves the removal of an older proof app and both installs, and opens "Zcash". The Zcash app replaces the one that is installed, and goes on before the proof app, which depends on it. That order has not been tried on a device yet.
 
@@ -169,12 +169,13 @@ Working out the Bonsai public key is 1,024 one-time keys, or about 296,000 BLAKE
 
 ### Calls that are refused
 
-Measured in the emulator on 23 December, with a test app in the Zcash app's place (`caller/check.sh`).
+Measured in the emulator on 23 December, with the build with `STAGES=1` and a test app in the Zcash app's place (`caller/check.sh`).
 
 | Call | Status | The user is asked |
 |---|---|---|
 | From an app that isn't allowed the path 32'/133', with a good tag | 6f06, the proof app can't derive the key either | No |
 | With a wrong tag | 6f08 | No |
+| With a good tag on another Bonsai public key | 6f09, after the key is worked out | Yes |
 
 The first is the emulator's rule: in a call it applies the path permission of the app that the user opened, and not the proof app's. Ledger doesn't document which applies on a device, and none has been tried. The tag is what refuses such a caller under the other rule.
 
@@ -207,7 +208,7 @@ Measured on 22 and 23 December, over HID with Ledger's SDK as it is, and with th
 |---|---|---|---|
 | The Zcash app, 16,784 of it for the key switch | 295,638 | 113,962 | 13,180 of 21,332 bytes, up to the review, before it checked for the proof app |
 | The proof app | 407,643 | 1,957 | 6,864 of 7,124 bytes, with the Zcash app's share |
-| The proof app built with `STAGES=1` | 377,443 | 32,157 | 6,624 of 7,400 bytes, with the Zcash app's share |
+| The proof app built with `STAGES=1` | 380,507 | 29,093 | 6,496 of 7,400 bytes, with the Zcash app's share |
 
 A first version was one app that also checked the key switch, with the Keystone firmware's own crate compiled and paged like the prover. That took 675,427 bytes: the prover is 358,050 as generated C, the crate was 248,284, and the review screens took about 20 KB of Ledger's SDK. The Zcash app already has most of what the checks need, so there they cost 16 KB. The prover alone leaves no room in the proof app for more than it has.
 
@@ -984,7 +985,7 @@ The stages' states take turns in one block of memory, 24,520 bytes on the Flex's
 
 `app/build.sh flex STAGES=1` builds the proof app around this prover, with `app/src/prove_session.c` where the paged prover's session is. It has no paged memory and none of the generated prover. The Zcash app calls either build the same way and by the same name, so a device holds one of them. The default build is 407,643 bytes.
 
-- **The device** derives the spending key as the paged build does (`app/src/spending_key.c`) and takes the Bonsai public key and the SigHash from the call. It draws the run's seeds from its random generator, runs `prove_run`, and clears the block when the run ends or stops.
+- **The device** derives the spending key as the paged build does (`app/src/spending_key.c`) and takes the Bonsai public key and the SigHash from the call. It checks the call's tag, and works out the Bonsai public key to check that too. It draws the run's seeds from its random generator, runs `prove_run`, and clears the block when the run ends or stops.
 - **The host** (`host/stages.py`) passes the wallet's request to the Zcash app as `host/serve.py` does. For the proof it serves the schedule and works out the hash circuit's weights with the helper the paged prover uses. It keeps the records the device hands it, puts the proof together and writes the wallet's response around it. It holds nothing sealed, because nothing secret reaches it.
 - **Each pass tells the host** it has started, so the device listens to its screen and to USB every few seconds at most.
 
@@ -1006,9 +1007,13 @@ That is 73,247 requests, with 17.1 MB to the device and 0.8 MB from it. The page
 
 Two more runs there went as they should, one each. With `REJECT=proof` the user says no at the proof app's question, and the host reports that and gets no proof. With `TAMPER=steps` the host serves a schedule with one byte spoiled, and the app stops in the weights stage, where it reads the schedule and checks its hash.
 
-The app is 377,443 bytes of flash, of which 198 KB are the gate stage's tables and the witness's curve table. Its data take 29,464 of the Flex's 36,864 bytes of RAM, which leaves a stack of 7,400. The run used 6,624 of it, with the Zcash app's share (measured in the emulator).
+The app was 377,443 bytes of flash, of which 198 KB are the gate stage's tables and the witness's curve table. Its data take 29,464 of the Flex's 36,864 bytes of RAM, which leaves a stack of 7,400. The run used 6,624 of it, with the Zcash app's share (measured in the emulator).
 
 The BitZ leaves' arithmetic has since lost its branches (see What the staged prover shows its host). The build with that change is the same size and ran there once more: a proof of 59,414 bytes in 73,237 requests, which the demo's chain accepted, on the same 6,624 bytes of stack (measured, one run on 23 December).
+
+The checks of the call (see How it works) added 3,056 bytes, for 380,499. The build with them ran there once: 64 requests for the Bonsai public key before the first stage and 73,331 in all, a proof of 59,990 bytes that the demo's chain accepted, and 6,472 bytes of stack (measured, one run on 23 December). `hinoki-probe bonsai 300` gets the Zcash app's Bonsai public key from `bonsai.c` for 300 of 300 made-up spending keys. On a Flex that key should take 35 to 40 seconds (estimated, from 296,000 BLAKE2s blocks and the 84 µs a BLAKE3 block took there).
+
+The call has since taken the form of Ledger's own (see How it works), for 380,507 bytes. The build with that ran there once: a proof of 59,862 bytes in 73,334 requests, which the demo's chain accepted, on 6,496 bytes of stack (measured, one run on 23 December).
 
 A Flex has run this prover twice over HID, both on 23 December and both before that change (measured, one run each). The first was the build before the join: an app of its own with a made-up key, on the statement before the one that commits to the Bonsai public key, which has 32 fewer bits of witness. It wrote a proof of 59,286 bytes in 58 minutes 23 seconds, and the verifier accepted it. The second was the build of the emulator's first run, with the Zcash app (`host/device.sh` with `STAGES=1`) and the device's own key. The Zcash app paired, refused the three altered key switches and had the real one signed, and it wrote a proof of 59,830 bytes in 58 minutes 11 seconds from the tap on Start. The demo's chain accepted the transaction. The paged prover took 105 minutes 51 seconds alone and 107 minutes 56 seconds with the Zcash app, on the same Flex over the same link.
 
@@ -1087,9 +1092,9 @@ A second review with the same two models went on 20 December, while the timed ru
 ## Limits
 
 - **The handover between the two apps is not reliable.** A Flex has finished a proof with them, but it asks for the PIN again as one app hands over to the other, and the USB link can go quiet after that until the host resets it (see The two apps on a Flex). That was before the proof app checked its caller and the call took its present form. A missing proof app has been tried only in the emulator (see Calls that are refused). No other device has run the two, nor has the emulator run any but the Flex's.
-- **The build with `STAGES=1` has run with the Zcash app on one Flex, once** (see The stages as an app). It has 736 bytes of stack to spare there, with the Zcash app's share on it. That was the build before the BitZ leaves' arithmetic lost its branches, which no Flex has run.
+- **The build with `STAGES=1` has run with the Zcash app on one Flex, once** (see The stages as an app). It has 736 bytes of stack to spare there, with the Zcash app's share on it. That was the build before the BitZ leaves' arithmetic lost its branches and before the proof app checked its caller. No Flex has run either change.
 - **Nothing shows the caller that the proof app is this one.** It calls whatever app has the name "Hinoki binding", which gets the Zcash app's RAM and maybe its path permission. The SDK has no way to name an app's hash or its signer, so this rests on Ledger's review of what it signs, and on the user for an app that Ledger didn't sign.
-- **The proof app doesn't work out the Bonsai public key.** It checks the call's tag, and has 1,957 bytes of flash left.
+- **The paged build doesn't work out the Bonsai public key.** It checks the call's tag, and has 1,957 bytes of flash left.
 - **The proof app has 260 bytes of stack to spare** on the Flex, with the Zcash app's share on it (measured in the emulator). The call's present form takes 96 of what was spare.
 - **The demo's chain is not Zcash.** It checks the proofs and the key switch as Vizor's demo does. Signing a payment with the new key is not here.
 - **One finished device run of the proof, on one Flex.** It was with a patched SDK, which is not in this change. The twelve other finished runs are of the version before it. One run of that version, without the wake-up call, stopped halfway. The power-off timer is the likely cause, not a proven one (see Locking, as seen on the device). `FAST=1` has run only in the emulator. No Nano S Plus has run any of it.

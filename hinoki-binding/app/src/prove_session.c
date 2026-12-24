@@ -6,6 +6,7 @@
 
 #include <string.h>
 
+#include "bonsai.h"
 #include "cx.h"
 #include "io.h"
 #include "os.h"
@@ -259,6 +260,18 @@ void session_wipe(void) {
   explicit_bzero(&input, sizeof(input));
 }
 
+// bonsai.h's `progress`: tells the host, as on_pass does.
+static int on_leaves(void) {
+  const char name[] = "Bonsai key";
+  uint32_t length = 1;
+  if (asks == 0) {
+    length += sizeof(name) - 1;
+    memcpy(request + 1, name, sizeof(name) - 1);
+  }
+  request[0] = REQUEST_STAGE;
+  return ask(length) != 0;
+}
+
 bool session_run(const key_switch_t* key_switch) {
   // A constant that holds addresses is linked at one address and runs at another.
   const prove_link_t link = {
@@ -270,12 +283,18 @@ bool session_run(const key_switch_t* key_switch) {
   if (spending_key(input.key)) {
     THROW(FAILED_KEY);
   }
-  memcpy(input.extra, key_switch->public_key, sizeof(input.extra));
-  memcpy(input.signed_message, key_switch->sighash, sizeof(input.signed_message));
-  cx_trng_get_random_data((uint8_t*)&seeds, sizeof(seeds));
   asks = percent_shown = 0;
   stage_now = PROVE_STAGES;
   show_progress(0);
+  // The commitment the proof registers is to the key made here. The caller's has to be the same.
+  if (bonsai_public_key(input.key, on_leaves, input.extra)) {
+    THROW(FAILED_KEY);
+  }
+  if (memcmp(input.extra, key_switch->public_key, sizeof(input.extra)) != 0) {
+    THROW(REFUSED_KEY);
+  }
+  memcpy(input.signed_message, key_switch->sighash, sizeof(input.signed_message));
+  cx_trng_get_random_data((uint8_t*)&seeds, sizeof(seeds));
   int stopped = prove_run(&memory, &input, &seeds, &link);
   session_wipe();
 

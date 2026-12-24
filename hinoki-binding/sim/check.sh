@@ -20,6 +20,8 @@ probe/target/release/hinoki-probe verify build/proof.bin
 # follow.
 probe/target/release/hinoki-probe witness 300
 probe/target/release/hinoki-probe rows
+# The Bonsai public key the app holds a caller to, against the Zcash app's code.
+probe/target/release/hinoki-probe bonsai 300
 # The app's commit stage from a key and six seeds, against the prover's own.
 probe/target/release/hinoki-probe commit 2
 # The app's stages after the commitment, against the bytes of the prover's own proof.

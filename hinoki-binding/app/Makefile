@@ -92,7 +92,7 @@ ifeq ($(STAGES),1)
 STAGE_FILES = blake3_chunk field witness witness_bits witness_window hash_bits cell_bits \
     commit_message commit_rows commit_root commit_bind commit_stage transcript exchange gf_ops \
     gate_key gate_stage bit_stage bitz_checks bitz_stage binary_stage host_data steps \
-    weight_check project_stage ring_stage trace_stage open_weights open_stage
+    weight_check project_stage ring_stage trace_stage open_weights open_stage bonsai
 $(addprefix %,$(addsuffix .o,$(STAGE_FILES))): CFLAGS += -O2
 endif
 # FAST=1 builds the generated prover for speed too. Like a store, that takes more flash than the

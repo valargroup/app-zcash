@@ -1,4 +1,4 @@
-// The few calls app/src/witness.c takes from Ledger's SDK, for running it off a device. They are
+// The few calls app/src/prf.c, bonsai.c and witness.c take from Ledger's SDK, for running it off a device. They are
 // defined in ../src/sdk.rs.
 
 #pragma once
@@ -12,9 +12,13 @@
 
 typedef uint32_t cx_err_t;
 typedef int cx_curve_t;
-// The bytes hashed so far.
+// What is hashed so far. The state only takes a key's length, which bonsai.c XORs into it.
 typedef struct {
-  uint8_t bytes[256];
+  struct {
+    uint64_t h[8];
+  } ctx;
+  uint8_t personal[16];
+  uint8_t bytes[2816];
   size_t length;
 } cx_blake2b_t;
 

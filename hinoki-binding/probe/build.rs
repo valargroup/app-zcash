@@ -64,6 +64,8 @@ fn main() {
         .files(stages)
         // The host's part of the ring switch, for the prover the checks compare against.
         .file("../host/weights.c")
+        // The check of a caller's Bonsai public key, which is no part of a proof.
+        .file("../app/src/bonsai.c")
         .include("sdk")
         .include("..")
         .include("../rt")
