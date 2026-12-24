@@ -21,8 +21,6 @@ enum {
   BIT_LIMB = 20,     // The bits of a limb of a slot, and of a digit of its weight.
   BIT_LIMBS = 13,    // The limbs of a value of Pallas's field.
   BIT_COLUMNS = 25,  // The columns of the product of two such values.
-  // The column sums, and for each round two values and a nonce.
-  BIT_STAGE_PROOF = BIT_COLUMNS * 8 + GATE_CUBE_LOG * (2 * 16 + 8),
   BIT_STAGE_OUT = BIT_COLUMNS * 8,  // The most bytes of the proof that a pass writes.
   BIT_STAGE_HELD_LOG = 7,           // The tables are held once folded down to this many pairs.
   BIT_STAGE_STREAMED = GATE_BITS_LOG - BIT_STAGE_HELD_LOG,

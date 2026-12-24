@@ -29,9 +29,6 @@ enum {
   // The most bytes of the proof that a pass writes: the last one's four values and three
   // nonces.
   BINARY_STAGE_OUT = 64 + 3 * COMMIT_WORK_BYTES,
-  // The point's nonce and the sum, the rounds, and the end.
-  BINARY_STAGE_PROOF = COMMIT_WORK_BYTES + 16 + BINARY_ROUNDS * (32 + COMMIT_WORK_BYTES) +
-                       BINARY_STAGE_OUT,
 };
 
 typedef enum {
