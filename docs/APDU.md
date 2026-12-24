@@ -480,7 +480,7 @@ same per-run derivation cap as `INS_GET_SHIELD_ADDR`. A next piece with no first
 returns `InsNotSupported`.
 
 After it answers `0x9000` for a key switch, the app calls the "Hinoki binding" app
-(`hinoki-binding/app/src/call.h`), which asks the user once more and takes over the link with a
-protocol of its own (`hinoki-binding/app/src/session.h`). The device drops off USB and comes back
-in between, so the host has to open it again. When the proof is done or refused, the Zcash app
+(`hinoki-binding/app/src/call.h`), which starts the proof at once and takes over the link with a
+protocol of its own (`hinoki-binding/app/src/session.h`). The host opens the link again after about
+three seconds, when that app is up. When the proof is done or refused, the Zcash app
 closes.

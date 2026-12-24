@@ -112,7 +112,7 @@ WEBUSB=1 host/device.sh build/flex build/zcash-flex flex
 
 Without `WEBUSB=1` the run goes over HID. WebUSB also needs `libusb1` in `venv/`. `host/speculos.sh` takes `WEBUSB=1` too. Neither has been tried with two apps over WebUSB.
 
-The script waits for each of those steps, and prints what the USB link measured at the end. A locked device refuses commands before the app sees them, and a run is far longer than any auto-lock. So every 64 requests the app asks the operating system to put the lock off (`BOLOS_UX_DELAY_LOCK`), by 2 minutes (30 seconds in the builds up to the 92-minute run). With it goes a wake-up call (`BOLOS_UX_WAKE_UP`) for the power-off timer, which is separate. If the device locks anyway, the server tries the same command again until it is unlocked, and the run carries on.
+The script waits for each of those steps, and prints what the USB link measured at the end. A locked device refuses commands before the app sees them, and a run is far longer than any auto-lock. So every 64 requests the app asks the operating system to put the lock off (`BOLOS_UX_DELAY_LOCK`), by 2 minutes (30 seconds in the builds up to the 92-minute run). With it goes a wake-up call (`BOLOS_UX_WAKE_UP`) for the power-off timer, which is separate. The operating system counts the 2 minutes from the last tick the app passed on to it. With the operating system's USB stack the SDK drops the ticks that come while a request leaves, and a first build that way locked 16 minutes after the approval, and again 7 minutes after the user unlocked it. So the build with `STAGES=1` waits for a tick in one of eight of those calls. A Flex then made a whole proof without a lock (one run). If the device locks anyway, the server tries the same command again until it is unlocked, and the run carries on.
 
 If the device is unplugged, the server waits half an hour for it to come back. The server also keeps the app's requests in `build/requests-<name>.log` until the run ends, 45 MB by then. If the server itself was stopped and the proof app was left open, this carries on from that file:
 
@@ -198,10 +198,10 @@ Measured on 22 and 23 December, over HID with Ledger's SDK as it is, and with th
 - The demo's chain accepted the transaction with that proof. The device did not lock during the proof, and the stack reached 6,800 of 7,124 bytes.
 - The call from one app to the other works, and so does the change of USB stack with it.
 - The device asks for its PIN again as one app hands over to the other: within about 2 seconds of the user signing in the Zcash app, in every try, and within about 5 seconds of "Hold to stop", in all three. Its own auto-lock is 2 minutes, and two of the stops came just after that one too. After the PIN the proof app carried on, except as below.
-- After that PIN the USB link can go quiet: the device answers nothing, and the proof app still says "Waiting for your wallet". It did so in at least three of seven tries, each time as the PIN went in, before the run had started. A reset of the USB link from the host brought it back each time and kept the run, except once when the server gave up on the app's first answer after the reset, a 0x6901. The server now tries again on that answer, which no device has tested. The cause of the quiet link is not known. A user would be stuck there, so it has to be fixed.
+- After that PIN the USB link can go quiet: the device answers nothing, and the proof app still says "Waiting for your wallet". It did so in at least three of seven tries, each time as the PIN went in, before the run had started. A reset of the USB link from the host brought it back each time and kept the run, except once when the server gave up on the app's first answer after the reset, a 0x6901. The server now tries again on that answer, which no device has tested. The cause of the quiet link is not known. The build with `STAGES=1` has not had it, or the PIN, since it left USB to the operating system (below).
 - The cause is not known. Three changes did not stop it: leaving USB up around the call, putting the lock off by 2 minutes at each handover, and waiting for the user's finger to leave the screen. Only the first is kept, because Ledger's Exchange app calls coin apps that way and it is less code. Two small test apps that made the same kind of call did not lock in the 8 seconds they waited.
 
-**What Ledger's apps do differently** (read in their source on 23 December). Exchange and the coin apps leave USB to the operating system. An app with a stack of its own always restarts USB as it starts (`os_io_init`), and every app seen to go quiet had one: the paged build, the first build with `STAGES=1`, and a test app that was only locked and unlocked. Exchange has Bluetooth on, and so does the Ethereum app, where the proof app had it off and the Zcash app on. The two test apps that never asked for the PIN had it off. And Ledger's wallet waits three seconds before it talks to the called app. The build with `STAGES=1` and the host now do all three. No Flex has run that yet.
+**What Ledger's apps do differently** (read in their source on 23 December). Exchange and the coin apps leave USB to the operating system. An app with a stack of its own always restarts USB as it starts (`os_io_init`), and every app seen to go quiet had one: the paged build, the first build with `STAGES=1`, and a test app that was only locked and unlocked. Exchange has Bluetooth on, and so does the Ethereum app, where the proof app had it off and the Zcash app on. The two test apps that never asked for the PIN had it off. And Ledger's wallet waits three seconds before it talks to the called app. The build with `STAGES=1` and the host now do all three. In both tries since, on one Flex over HID, the device asked for no PIN, the link stayed up and the proof began by itself. Which of the three did it is not known. The paged build needs its own stack and is as it was.
 
 ### Flash
 
@@ -209,7 +209,7 @@ Measured on 22 and 23 December, over HID with Ledger's SDK as it is, and with th
 |---|---|---|---|
 | The Zcash app, 16,784 of it for the key switch | 295,638 | 113,962 | 13,180 of 21,332 bytes, up to the review, before it checked for the proof app |
 | The proof app | 407,643 | 1,957 | 6,864 of 7,124 bytes, with the Zcash app's share |
-| The proof app built with `STAGES=1` | 382,043 | 27,557 | 6,472 of 7,336 bytes, with the Zcash app's share. 6,512 on a Flex |
+| The proof app built with `STAGES=1` | 372,827 | 36,773 | 6,456 of 8,956 bytes, with the Zcash app's share. 6,520 on a Flex |
 
 A first version was one app that also checked the key switch, with the Keystone firmware's own crate compiled and paged like the prover. That took 675,427 bytes: the prover is 358,050 as generated C, the crate was 248,284, and the review screens took about 20 KB of Ledger's SDK. The Zcash app already has most of what the checks need, so there they cost 16 KB. The prover alone leaves no room in the proof app for more than it has.
 
@@ -597,7 +597,7 @@ The first run of this check, on the build before the guards against a skipped in
 
 | Check | Result (in the emulator on the Mac, 23 December) |
 | --- | --- |
-| `host/lies.py build/run-flex --jobs 14` | Two honest runs are the same 73,275 requests. 74 lies, and none got anything but the start of the honest run: 64 stopped the run having made only the honest run's requests, six of them while it worked out the Bonsai key, 9 read on and stopped, and the repeats left the run as it was. 6,472 bytes of stack at most. 17 minutes on 14 emulators |
+| `host/lies.py build/run-flex --jobs 14` | Two honest runs are the same 73,275 requests. 74 lies, and none got anything but the start of the honest run: 64 stopped the run having made only the honest run's requests, six of them while it worked out the Bonsai key, 9 read on and stopped, and the repeats left the run as it was. 6,456 bytes of stack at most. 18 minutes on 14 emulators |
 | `lies.py`'s runs on a build with a record's tag left unchecked: an honest host, and a flipped bit in a round record and in a layer record | The honest run is the real build's. Both lies run on to the end as another proof, and the check fails them |
 
 The emulator runs the app's own machine code, so this covers the device's compiler and stack. It has the emulator's operating system, random numbers and transport, not the device's. It is one key, one wallet request and one set of seeds, with one wrong answer a run.
@@ -1104,7 +1104,7 @@ That is 73,247 requests, with 17.1 MB to the device and 0.8 MB from it. The page
 
 Another run there went as it should. With `TAMPER=steps` the host serves a schedule with one byte spoiled, and the app stops in the weights stage, where it reads the schedule and checks its hash.
 
-The app was 377,443 bytes of flash, of which 198 KB are the gate stage's tables and the witness's curve table. Its data take 29,464 of the Flex's 36,864 bytes of RAM, which leaves a stack of 7,400. The run used 6,624 of it, with the Zcash app's share (measured in the emulator). What `witness_start` keeps has since taken 64 bytes of the stack, which leaves 7,336.
+The app was 377,443 bytes of flash, of which 198 KB are the gate stage's tables and the witness's curve table. Its data take 29,464 of the Flex's 36,864 bytes of RAM, which leaves a stack of 7,400. The run used 6,624 of it, with the Zcash app's share (measured in the emulator). What `witness_start` keeps has since taken 64 bytes of the stack, which left 7,336. With the operating system's USB stack the app is 372,827 bytes and the stack 8,956.
 
 The BitZ leaves' arithmetic has since lost its branches (see What the staged prover shows its host). The build with that change is the same size and ran there once more: a proof of 59,414 bytes in 73,237 requests, which the demo's chain accepted, on the same 6,624 bytes of stack (measured, one run on 23 December).
 
@@ -1114,24 +1114,25 @@ The call has since taken the form of Ledger's own (see How it works), for 380,50
 
 The fixes for a host that lies and the hashing of the seeds came after that (see A host that lies and The run's seeds). That build is 378,467 bytes of flash and has run in the emulator only, twice with the demo wallet, on the same 6,624 bytes of stack (see A host that lies to the device's binary).
 
-A Flex has run this prover three times over HID, all on 23 December (measured, one run each). The first two were before that change. The first was the build before the join: an app of its own with a made-up key, on the statement before the one that commits to the Bonsai public key, which has 32 fewer bits of witness. It wrote a proof of 59,286 bytes in 58 minutes 23 seconds, and the verifier accepted it. The second was the build of the emulator's first run, with the Zcash app (`host/device.sh` with `STAGES=1`) and the device's own key. The Zcash app paired, refused the three altered key switches and had the real one signed, and it wrote a proof of 59,830 bytes in 58 minutes 11 seconds from the tap on Start. The demo's chain accepted the transaction. The paged prover took 105 minutes 51 seconds alone and 107 minutes 56 seconds with the Zcash app, on the same Flex over the same link.
+A Flex has run this prover four times over HID, all on 23 December (measured, one run each). The first two were before that change. The first was the build before the join: an app of its own with a made-up key, on the statement before the one that commits to the Bonsai public key, which has 32 fewer bits of witness. It wrote a proof of 59,286 bytes in 58 minutes 23 seconds, and the verifier accepted it. The second was the build of the emulator's first run, with the Zcash app (`host/device.sh` with `STAGES=1`) and the device's own key. The Zcash app paired, refused the three altered key switches and had the real one signed, and it wrote a proof of 59,830 bytes in 58 minutes 11 seconds from the tap on Start. The demo's chain accepted the transaction. The paged prover took 105 minutes 51 seconds alone and 107 minutes 56 seconds with the Zcash app, on the same Flex over the same link.
 
-| Stage | Passes | Requests | Alone | With the Zcash app | This build |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Bonsai key | 64 | 64 | | | 19 s |
-| Commitment | 272 | 275 | 6 min 57 s | 6 min 50 s | 6 min 7 s |
-| Pallas gates | 9 | 15 | 10 s | 11 s | 9 s |
-| Bit sumcheck | 61 | 83 | 1 min 50 s | 1 min 48 s | 1 min 39 s |
-| BitZ | 514 | 1,128 | 21 min 22 s | 21 min 28 s | 20 min 58 s |
-| Hash circuit | 18 | 36 | 1 min 23 s | 1 min 24 s | 1 min 24 s |
-| Its weights | 1 | 25,119 | 6 min 12 s | 6 min 11 s | 6 min 15 s |
-| Ring switch | 28 | 43,653 | 12 min 11 s | 12 min 10 s | 12 min 11 s |
-| Trace packing | 1 | 64 | 6 s | 6 s | 6 s |
-| Opening of the commitment | 432 | 2,826 | 8 min 11 s | 8 min 4 s | 7 min 16 s |
+| Stage | Passes | Requests | Alone | With the Zcash app | Third run | This build |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bonsai key | 64 | 64 | | | 19 s | 19 s |
+| Commitment | 272 | 275 | 6 min 57 s | 6 min 50 s | 6 min 7 s | 6 min 8 s |
+| Pallas gates | 9 | 15 | 10 s | 11 s | 9 s | 10 s |
+| Bit sumcheck | 61 | 83 | 1 min 50 s | 1 min 48 s | 1 min 39 s | 1 min 39 s |
+| BitZ | 514 | 1,128 | 21 min 22 s | 21 min 28 s | 20 min 58 s | 21 min 0 s |
+| Hash circuit | 18 | 36 | 1 min 23 s | 1 min 24 s | 1 min 24 s | 1 min 24 s |
+| Its weights | 1 | 25,119 | 6 min 12 s | 6 min 11 s | 6 min 15 s | 6 min 10 s |
+| Ring switch | 28 | 43,653 | 12 min 11 s | 12 min 10 s | 12 min 11 s | 12 min 1 s |
+| Trace packing | 1 | 64 | 6 s | 6 s | 6 s | 6 s |
+| Opening of the commitment | 432 | 2,826 | 8 min 11 s | 8 min 4 s | 7 min 16 s | 7 min 20 s |
 
 The passes and requests are the first run's. The second made 73,239 requests, with 430 passes over the opening's rows.
 
-- **This build** is the one with the checks of the call, the masked rows, the guards and the hashed seeds. Its stages took 56 minutes 24 seconds with the Bonsai key's, and the demo's chain accepted the key switch. The proof was 58,806 bytes, in 73,256 requests. The stack went 6,512 bytes deep of 7,336, 40 more than in the emulator. The Flex asked for its PIN at the handover again, and this time the USB link went quiet until the host reset it.
+- **This build** leaves USB to the operating system, starts without a question and passes on ticks. Its stages took 56 minutes 17 seconds, and the demo's chain accepted the key switch. The proof was 60,086 bytes, in 73,339 requests. The stack went 6,520 bytes deep of 8,956. The Flex asked for no PIN at the handover, the link stayed up, and it did not lock.
+- **The third run** was the build with the checks of the call, the masked rows, the guards and the hashed seeds. Its stages took 56 minutes 24 seconds with the Bonsai key's, and the demo's chain accepted the key switch. The proof was 58,806 bytes, in 73,256 requests. The stack went 6,512 bytes deep of 7,336, 40 more than in the emulator. The Flex asked for its PIN at the handover again, and this time the USB link went quiet until the host reset it.
 - **With the Zcash app** the device asked for its PIN again as the Zcash app handed over, as it does for the paged build (see The two apps on a Flex). The link did not go quiet this time. The user's PIN and tap on Start took 5 minutes 29 seconds, which the time above leaves out. The stack went 6,664 bytes deep of 7,400, with the Zcash app's share, 40 more than in the emulator.
 - **The first run** made 73,199 requests, with 17.1 MB to the device and 0.8 MB from it. The Flex did not lock and the link did not drop.
 - **Its stack** went 5,928 bytes deep of 7,400, eight more than in the emulator.
@@ -1192,8 +1193,8 @@ A second review with the same two models went on 20 December, while the timed ru
 
 ## Limits
 
-- **The handover between the two apps is not reliable.** A Flex has finished a proof with them, but it asks for the PIN again as one app hands over to the other, and the USB link can go quiet after that until the host resets it (see The two apps on a Flex). The call's present form does the same. A missing proof app has been tried only in the emulator (see Calls that are refused). No other device has run the two, nor has the emulator run any but the Flex's.
-- **The build with `STAGES=1` has run with the Zcash app on one Flex, twice, and once as it is here** (see The stages as an app). It has 824 bytes of stack to spare there, with the Zcash app's share on it.
+- **The handover between the two apps has two good tries on one Flex** with the build with `STAGES=1`, and none over WebUSB or Bluetooth. Before that build left USB to the operating system, the device asked for its PIN there every time and the link could go quiet, and the paged build still does that (see The two apps on a Flex). A missing proof app has been tried only in the emulator (see Calls that are refused). No other device has run the two, nor has the emulator run any but the Flex's.
+- **The build with `STAGES=1` has run with the Zcash app on one Flex, three times, and once as it is here** (see The stages as an app). It has 2,436 bytes of stack to spare there, with the Zcash app's share on it.
 - **A run with `STAGES=1` makes the witness from the spending key 833 times**, where the paged prover does it once. The same steps on the same key let an attacker who measures the device average the noise away. Only the operating system's multiplication by ask is made once. The app's own arithmetic in the rest has no protection against that.
 - **`prove.c`'s guards against a skipped instruction do not cover the mask of a single value.** They stop the skips found that bared a whole message: the 25 column sums of the bit sumcheck, half the folds' bits in BitZ, and the opening's first fold without its pads. A skip where one value takes its mask still gets through. Three were tried on the ARM code, with the interpreter of `hinoki-probe binary` (23 December). A skipped `commit_mask` call sent one 16-byte value of a BitZ round bare, another put one mask on two values, and a skipped XOR sent the mask in place of half a column sum. That was not a search, so there can be others. Two glitches in one run are not covered either, and nor is a stuck bit.
 - **Nothing shows the caller that the proof app is this one.** It calls whatever app has the name "Hinoki binding", which gets the Zcash app's RAM and maybe its path permission. The SDK has no way to name an app's hash or its signer, so this rests on Ledger's review of what it signs, and on the user for an app that Ledger didn't sign.
