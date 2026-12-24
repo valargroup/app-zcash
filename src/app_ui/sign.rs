@@ -39,7 +39,7 @@ use core::fmt;
 use ledger_device_sdk::sys::nbgl_contentTagValue_t;
 
 /// Heap the review builder takes for its three titles and their empty C strings, with margin.
-const REVIEW_TITLES_HEAP: usize = 160;
+pub(super) const REVIEW_TITLES_HEAP: usize = 160;
 
 /// Like `format!`, but fails instead of exiting the app when the heap cannot serve it.
 pub(super) fn try_format(args: fmt::Arguments<'_>) -> Result<String, AppSW> {
@@ -131,7 +131,7 @@ fn pool_field_value(pool: TxPool) -> &'static str {
     }
 }
 
-fn format_zec_amount(amount: u64) -> Result<String, AppSW> {
+pub(super) fn format_zec_amount(amount: u64) -> Result<String, AppSW> {
     // ZEC has 8 decimal places
     let whole = amount / ZCASH_DECIMALS_DIV;
     let fractional = amount % ZCASH_DECIMALS_DIV;
@@ -145,7 +145,7 @@ const fn heap_block(bytes: usize) -> usize {
 
 /// Heap `NbglReview::show` takes for `fields`; it exits the app on allocation failure.
 /// The heap is first-fit with no block header, so one free block this large serves the whole build.
-fn review_build_heap(fields: &[Field]) -> usize {
+pub(super) fn review_build_heap(fields: &[Field]) -> usize {
     let count = fields.len();
     let strings: usize = fields
         .iter()

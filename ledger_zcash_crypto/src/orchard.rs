@@ -45,6 +45,8 @@ pub const ORCHARD_OUT_CIPHERTEXT_SIZE: usize = ORCHARD_OUT_PLAINTEXT_SIZE + ORCH
 pub const ORCHARD_RAW_ADDRESS_SIZE: usize = 43;
 
 const HASH_SIZE: usize = 32;
+/// The first byte of ZIP 302's empty memo, whose other bytes are zero.
+const EMPTY_MEMO_TAG: u8 = 0xf6;
 const DIVERSIFIER_SIZE: usize = 11;
 const VALUE_SIZE: usize = 8;
 const NOTE_VALUE_OFFSET: usize = 1 + DIVERSIFIER_SIZE;
@@ -993,6 +995,59 @@ pub(crate) fn orchard_note_commitment_v3(
 
     let g_d = crate::diversify_hash_ledger(&diversifier)?;
     note_commitment_v3(&g_d, &pk_d, value, &rho, rseed)
+}
+
+/// An output of a transaction as it goes on chain.
+pub struct OrchardOutput<'a> {
+    pub cmx: &'a [u8; HASH_SIZE],
+    pub ephemeral_key: &'a [u8; HASH_SIZE],
+    pub enc_ciphertext: &'a [u8],
+}
+
+/// Whether `output` is the V3 note of `value` to `raw_address` under `rseed` and `rho`, encrypted
+/// to that address with the empty memo (ZIP 302).
+///
+/// The sender's side of the note is public to a caller that has `rseed`, so this takes no key.
+#[inline(never)]
+pub fn is_v3_output(
+    output: &OrchardOutput<'_>,
+    raw_address: &[u8; ORCHARD_RAW_ADDRESS_SIZE],
+    value: u64,
+    rho: &[u8; HASH_SIZE],
+    rseed: &[u8; HASH_SIZE],
+) -> Result<bool, Error> {
+    let rho_base = pallas_base_from_repr(*rho)?;
+    let esk = orchard_esk(rseed, &rho_base)?;
+    let diversifier: &[u8; DIVERSIFIER_SIZE] = raw_address
+        .first_chunk()
+        .ok_or(Error::MalformedPallasPoint)?;
+    let pk_d: &[u8; HASH_SIZE] = raw_address
+        .last_chunk()
+        .ok_or(Error::MalformedPallasPoint)?;
+    let pk_d_point =
+        validated_nonidentity_pallas_point(pk_d)?.ok_or(Error::MalformedPallasPoint)?;
+
+    let shared_secret = Zeroizing::new(key_agreement_with_point(&esk, pk_d_point)?);
+    let g_d = crate::DiversifiedBase::derive(diversifier)?;
+    let ephemeral_key = key_agreement_with_point(&esk, g_d.to_validated_point()?)?;
+    let cmx = note_commitment_v3(&g_d.to_bytes(), pk_d, value, &rho_base, rseed)?;
+    if cmx != *output.cmx || ephemeral_key != *output.ephemeral_key {
+        return Ok(false);
+    }
+
+    // Under one key, equal plaintexts with a valid tag are equal ciphertexts.
+    let k_enc = Zeroizing::new(kdf_orchard(&shared_secret, &ephemeral_key)?);
+    let mut plaintext = Zeroizing::new([0u8; ORCHARD_NOTE_PLAINTEXT_SIZE]);
+    if !chacha20poly1305_decrypt(&k_enc, output.enc_ciphertext, &mut plaintext) {
+        return Ok(false);
+    }
+    let (note, memo) = plaintext.split_at(ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE);
+    Ok(note[0] == NOTE_VERSION_IRONWOOD
+        && note[1..NOTE_VALUE_OFFSET] == *diversifier
+        && note[NOTE_VALUE_OFFSET..RSEED_OFFSET] == value.to_le_bytes()
+        && note[RSEED_OFFSET..] == *rseed
+        && memo[0] == EMPTY_MEMO_TAG
+        && memo[1..].iter().all(|byte| *byte == 0))
 }
 
 #[inline(never)]
