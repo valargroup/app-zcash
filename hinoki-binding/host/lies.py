@@ -156,6 +156,8 @@ def outcome(honest, calls, at, kind, reads_on):
         return "FAILED: it sent what the honest run does not"
     if result == 1:
         return "went on, as it should" if kind == "repeats" and calls == honest else "FAILED: it went on to its end"
+    if kind == "repeats":
+        return "FAILED: a repeated request stopped it"
     end = f"in the {STAGES[-result - 1]} stage" if done else f"with status {status:04x}"
     failed_pass = max(i for i, (_, data) in enumerate(calls[:-1]) if data[0] == STAGE)
     if honest[at][1][0] not in PROOF and any(data[0] in PROOF for _, data in calls[failed_pass:-1]):

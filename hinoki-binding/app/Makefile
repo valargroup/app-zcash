@@ -46,9 +46,10 @@ DEFINES += HAVE_BOLOS_NO_DEFAULT_APDU
 
 APP_STACK_MIN_SIZE = 6000
 
-# Two tables, which are too long to read and quick to make.
+# Three tables, which are too long to read and quick to make.
 TABLES := $(shell mkdir -p src/gen; \
     test -s src/gen/gf_powers.h || python3 gf_tables.py src/gen/gf_powers.h; \
+    test -s src/gen/bitz_powers.h || python3 bitz_table.py > src/gen/bitz_powers.h; \
     test -s src/gen/curve_table.h || python3 curve_table.py > src/gen/curve_table.h)
 
 include $(BOLOS_SDK)/Makefile.standard_app

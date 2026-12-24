@@ -37,7 +37,7 @@ fi
 # The container is named and killed on exit, so stopping this script stops the emulator too.
 name=hinoki-speculos-$run-$$
 trap 'docker kill "$name" > /dev/null 2>&1 || true' EXIT
-docker run -d --rm --name "$name" -v "$(dirname "$PWD")":/work -w "/work/$(basename "$PWD")" "$image" sh -c "
+docker run -d --rm --name "$name" -v "$(dirname "$PWD")":/work -w "/work/$(basename "$PWD")" "$image" sh -ec "
     host/weights.sh build/weights-linux
     python3 host/relocated.py ../target/$model/release/zcash $out/zcash.elf
     exec speculos --model $model --display headless --apdu-port 9999 --api-port 5000 \

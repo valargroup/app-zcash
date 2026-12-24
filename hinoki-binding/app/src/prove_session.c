@@ -51,8 +51,8 @@ static const char* const STAGE_NAMES[PROVE_STAGES] = {
     "Commitment",     "Pallas gates", "Bit sumcheck",  "Opening: BitZ",       "Opening: hash circuit",
     "Opening: weights", "Opening: ring switch", "Opening: trace packing", "Opening: rows",
 };
-// A stage's passes, from `hinoki-probe stages`, and about its share of a run's time in
-// percent, from a run on a Flex. Only the progress on the screen depends on either.
+// A stage's passes and about its share of the time in percent, from a run on a Flex. Only the
+// progress on the screen depends on either.
 static const uint16_t STAGE_PASSES[PROVE_STAGES] = {272, 9, 61, 514, 18, 1, 28, 1, 433};
 static const uint8_t STAGE_SHARE[PROVE_STAGES] = {12, 1, 3, 36, 2, 11, 21, 1, 13};
 

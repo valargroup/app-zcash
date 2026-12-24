@@ -27,7 +27,7 @@ use hw_demo::{
 use serde_json::Value;
 use ur_registry::{traits::RegistryItem, zcash::zcash_pczt::ZcashPczt};
 
-/// host/serve.py's exit status when the device refuses a request.
+/// host/serve.py's exit status when a request fails the Zcash app's checks.
 const REFUSED: i32 = 3;
 
 /// The way to the app.
@@ -37,7 +37,7 @@ struct Link {
 }
 
 impl Link {
-    /// Has the app answer `request`. Returns its response, or `None` if it refused.
+    /// Has the app answer `request`. Returns its response, or `None` if the request failed its checks.
     fn ask(&self, name: &str, request: &[u8]) -> Option<Vec<u8>> {
         let path = |kind: &str| self.folder.join(format!("{name}-{kind}.bin"));
         fs::write(path("request"), request).expect("the request's file");

@@ -5,7 +5,8 @@
              [--weights build/weights]
 
 The request and the response are the payloads a wallet exchanges with a Keystone as QR codes. The
-exit status is 0 with a response, 3 when the device refused, and 1 when the run failed.
+exit status is 0 with a response, 3 when the request failed the Zcash app's checks, and 1 when
+anything else stopped it.
 
 The Zcash app answers a pairing itself. Once the user approves a key switch in it, it opens the
 proof app, which this script then talks to over the same link. That app keeps every secret to
@@ -153,8 +154,7 @@ def main():
                     continue
                 return data
             if status in REFUSALS:
-                print(f"the proof app stopped: {REFUSALS[status]}")
-                sys.exit(3)
+                sys.exit(f"the proof app stopped: {REFUSALS[status]}")
             if status != OK:
                 sys.exit(f"the device stopped with status {status:04x} after {link.trips} requests")
             return data

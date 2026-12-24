@@ -79,15 +79,14 @@ host/speculos.sh flex
 
 ## Checks
 
-`probe/check.sh` runs the first seven, in a few minutes. All ran on the version here, on 23 and 24 December.
+`probe/check.sh` runs the first six, in a few minutes. All ran on the version here, on 23 and 24 December.
 
 | Check | What it shows | Result |
 | --- | --- | --- |
 | Tables | Each generated table is what the relation gives | All the same |
 | `hinoki-probe witness 300` | The app's witness is orchard's, for made-up keys | 300 of 300 |
 | `hinoki-probe bonsai 300` | Its Bonsai public key is the Zcash app's | 300 of 300 |
-| `hinoki-probe stages` | Each stage writes the bytes of halo2's proof, and stops on spoiled data | All |
-| `hinoki-probe same` | Whole proofs are the bytes of halo2's device prover, each with its own key and seeds | 16 of 16 |
+| `hinoki-probe same` | Whole proofs are the bytes of halo2's device prover, each with its own key and seeds | 28 of 28 |
 | `hinoki-probe view` | A host sees the same calls, and the C takes the same branches, under other keys and seeds | The same in all nine stages |
 | `hinoki-probe glitch` | Eight passes that a skipped store would repeat, and a value worked out wrong in each of seven stages, are stopped in time | All stopped |
 | `hinoki-probe hostile` | A host that answers one request wrongly learns nothing: the run stops, having sent only the start of an honest run | 707 lies, all stopped |

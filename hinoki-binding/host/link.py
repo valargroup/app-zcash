@@ -17,9 +17,10 @@ PAIR, PAIRED = b"HWKS\x05\x01", b"HWKS\x05\x02"
 CLA, START, CONTINUE, REPEAT = 0xD8, 0x10, 0x11, 0x12
 
 OK, REPEATED, LOCKED, BUSY = 0x9000, 0x9001, 0x5515, 0x6901
+FAILED_CHECKS = 0x6A80
 REFUSALS = {
     0x6985: "the user said no",
-    0x6A80: "the request failed the Zcash app's checks",
+    FAILED_CHECKS: "the request failed the Zcash app's checks",
     0x6A82: "the proof app is not installed",
     0x6F08: "the call's tag is not one the Zcash app makes for this account",
     0x6F09: "the call's Bonsai public key is not this account's",
@@ -189,11 +190,11 @@ def hand_off(link, request, response):
                 break
     except OSError as error:
         sys.exit(f"lost the device while the Zcash app had the request: {error}")
-    if status in REFUSALS:
+    if status == FAILED_CHECKS:
         print(f"the Zcash app refused: {REFUSALS[status]}")
         sys.exit(3)
     if status != OK:
-        sys.exit(f"the Zcash app stopped with status {status:04x}")
+        sys.exit(f"the Zcash app stopped: {REFUSALS.get(status, f'status {status:04x}')}")
     if wanted == PAIR:
         open(response, "wb").write(PAIRED + answer)
         print(f"paired, {len(answer)} bytes")
