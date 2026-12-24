@@ -16,18 +16,31 @@ use pasta_curves::{
     pallas::{Affine, Base, Scalar},
 };
 
-/// witness.c's `witness_input_t`.
+/// witness.h's `witness_input_t`. The default build's ends before `ak`.
 #[repr(C)]
 struct Input {
     key: [u8; 32],
     extra: [u8; 36],
     signed_message: [u8; 32],
+    ak: [[u8; 32]; 2],
+}
+
+impl Input {
+    /// An input as the app has it when a run starts.
+    fn new(key: [u8; 32], extra: [u8; 36], signed_message: [u8; 32]) -> Self {
+        let mut input = Self { key, extra, signed_message, ak: [[0; 32]; 2] };
+        // SAFETY: the input is laid out as witness.h's.
+        assert_eq!(unsafe { witness_start(&mut input) }, 0, "the calls below do not fail");
+        input
+    }
 }
 
 extern "C" {
+    /// The default build's.
+    fn witness_write_plain(input: *const Input, put: extern "C" fn(i32, *const u8, u32)) -> i32;
+    // The build's with `WITNESS_TABLE`.
+    fn witness_start(input: *mut Input) -> i32;
     fn witness_write(input: *const Input, put: extern "C" fn(i32, *const u8, u32)) -> i32;
-    /// witness.c built with `WITNESS_TABLE`.
-    fn witness_write_table(input: *const Input, put: extern "C" fn(i32, *const u8, u32)) -> i32;
 }
 
 thread_local! {
@@ -50,9 +63,9 @@ pub fn app_witness(
     signed_message: [u8; 32],
     table: bool,
 ) -> [Vec<u8>; 3] {
-    let write = if table { witness_write_table } else { witness_write };
+    let write = if table { witness_write } else { witness_write_plain };
     // SAFETY: the input is laid out as witness.c's, and `put` is valid for the call.
-    let failed = unsafe { write(&Input { key, extra, signed_message }, put) };
+    let failed = unsafe { write(&Input::new(key, extra, signed_message), put) };
     assert_eq!(failed, 0, "the calls below do not fail");
     PARTS.take()
 }
@@ -434,7 +447,7 @@ pub fn app_commit_stage(
     signed_message: [u8; 32],
     seeds: &[[u8; 32]; 6],
 ) -> Option<([u8; 32], [u8; 32])> {
-    let input = Input { key, extra, signed_message };
+    let input = Input::new(key, extra, signed_message);
     // More room than commit_stage.h's `commit_stage_t`, aligned as it is.
     let mut stage = vec![0u64; 2048];
     let (mut root, mut values) = ([0; 32], [0; 32]);
@@ -473,7 +486,7 @@ pub fn app_gate_stage(
     root: &[u8; 32],
     values: &[u8; 32],
 ) -> Option<(u64, Vec<u8>, Handed)> {
-    let input = Input { key, extra, signed_message };
+    let input = Input::new(key, extra, signed_message);
     // More room than gate_stage.h's `gate_stage_t`, `transcript_t` and `gate_claim_t`, aligned
     // as they are.
     let mut stage = vec![0u64; 4096];
@@ -508,7 +521,7 @@ pub fn app_bit_stage(
     seeds: &[[u8; 32]; 6],
     handed: &mut Handed,
 ) -> Option<(Vec<u8>, Vec<u64>)> {
-    let input = Input { key, extra, signed_message };
+    let input = Input::new(key, extra, signed_message);
     // More room than bit_stage.h's `bit_stage_t` and `bit_claim_t`, aligned as they are, and
     // than a pass's BIT_STAGE_OUT bytes.
     let mut stage = vec![0u64; 8192];
@@ -551,7 +564,7 @@ pub fn app_bitz_stage(
     host: &mut Host,
     tags: &[u8; 32],
 ) -> Option<(Vec<u8>, Vec<u64>)> {
-    let input = Input { key, extra, signed_message };
+    let input = Input::new(key, extra, signed_message);
     let data = HostData::new(host);
     // More room than bitz_stage.h's `bitz_stage_t` and `bitz_claim_t`, aligned as they are,
     // and than a pass's BITZ_STAGE_OUT bytes. `opening` has more than a `transcript_t`.
@@ -600,7 +613,7 @@ pub fn app_binary_stage(
     seeds: &[[u8; 32]; 6],
     opening: &mut [u64; 128],
 ) -> Option<(Vec<u8>, Vec<u64>)> {
-    let input = Input { key, extra, signed_message };
+    let input = Input::new(key, extra, signed_message);
     // More room than binary_stage.h's `binary_stage_t` and `binary_claim_t`, aligned as they
     // are, and than a pass's BINARY_STAGE_OUT bytes.
     let mut stage = vec![0u64; 2048];
@@ -803,7 +816,7 @@ pub fn app_ring_stage(
     claims: [&[u64]; 4],
     host: &mut Host,
 ) -> Option<(Vec<u8>, Vec<u64>)> {
-    let input = Input { key, extra, signed_message };
+    let input = Input::new(key, extra, signed_message);
     let data = HostData::new(host);
     // More room than ring_stage.h's `ring_stage_t` and `ring_claim_t`, aligned as they are,
     // and than a pass's RING_STAGE_OUT bytes.
@@ -864,7 +877,7 @@ pub fn app_trace_stage(
     host: &mut Host,
     tags: &[u8; 32],
 ) -> Option<(Vec<u8>, Vec<u64>)> {
-    let input = Input { key, extra, signed_message };
+    let input = Input::new(key, extra, signed_message);
     let data = HostData::new(host);
     // More room than trace_stage.h's `trace_stage_t`, `trace_claim_t` and TRACE_STAGE_PROOF.
     let (mut stage, mut claim, mut out) = (vec![0u64; 2048], vec![0u64; 512], vec![0u8; 4096]);
@@ -924,7 +937,7 @@ pub fn app_open_stage(
     host: &mut Host,
     tags: &[u8; 32],
 ) -> Option<Vec<u8>> {
-    let input = Input { key, extra, signed_message };
+    let input = Input::new(key, extra, signed_message);
     let data = HostData::new(host);
     // More room than open_stage.h's `open_stage_t`, aligned as it is, and than a pass's
     // OPEN_STAGE_OUT bytes.
@@ -1002,7 +1015,7 @@ pub fn app_seeds(
     signed_message: [u8; 32],
     drawn: &[[u8; 32]; 9],
 ) -> [[u8; 32]; 9] {
-    let input = Input { key, extra, signed_message };
+    let input = Input { key, extra, signed_message, ak: [[0; 32]; 2] };
     let mut seeds = *drawn;
     // SAFETY: the input and the seeds are laid out as the app's.
     unsafe { prove_seeds(&input, &mut seeds) };
@@ -1019,7 +1032,7 @@ pub fn app_prove(
     seeds: &[[u8; 32]; 9],
     host: &mut Host,
 ) -> Option<(Vec<u8>, [u32; 9])> {
-    let input = Input { key, extra, signed_message };
+    let input = Input::new(key, extra, signed_message);
     let mut run = Run::default();
     let link = Link {
         host: HostData::new(host),
@@ -1165,7 +1178,7 @@ pub fn app_hostile(
     addresses: &[u32],
     twists: &[(usize, Twist)],
 ) -> Told {
-    let input = Input { key, extra, signed_message };
+    let input = Input::new(key, extra, signed_message);
     let mut hostile =
         Hostile { host: Host::new(steps, addresses), twists, sent: Vec::new(), answers: Vec::new() };
     let to: *mut c_void = (&mut hostile as *mut Hostile).cast();
@@ -1343,7 +1356,7 @@ pub fn app_view(
     steps: &[u8],
     addresses: &[u32],
 ) -> Result<View, i32> {
-    let input = Input { key, extra, signed_message };
+    let input = Input::new(key, extra, signed_message);
     // SAFETY: the call reads a number.
     let branches = unsafe { view_branches() } as usize;
     let mut watch = Watch {

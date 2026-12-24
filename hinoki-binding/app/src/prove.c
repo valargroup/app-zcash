@@ -1,11 +1,14 @@
 #include "prove.h"
 
+#include <stddef.h>
 #include <string.h>
 
 #include "blake3_chunk.h"
 #include "os_utils.h"
 
-_Static_assert(sizeof(witness_input_t) == 32 + WITNESS_EXTRA + 32, "an input is its bytes");
+// The input's bytes that tell a run's from another's: all but what it holds of ak.
+enum { INPUT = 32 + WITNESS_EXTRA + 32 };
+_Static_assert(offsetof(witness_input_t, signed_message) + 32 == INPUT, "an input is its bytes");
 
 void prove_seeds(const witness_input_t* input, prove_seeds_t* seeds) {
   uint8_t* const secret[] = {seeds->commit.tail, seeds->commit.pallas, seeds->commit.masks,
@@ -16,7 +19,7 @@ void prove_seeds(const witness_input_t* input, prove_seeds_t* seeds) {
   // As halo2's `device_seed` hashes: the seed's number in eight bytes, then its draw.
   uint8_t drawn[8 + 32] = {0};
   blake3_chunk_derived(&mode, "zcash/ledger-hinoki/device-seed/v1");
-  blake3_chunk_output(&mode, (const uint8_t*)input, sizeof(*input), 0, key, sizeof(key));
+  blake3_chunk_output(&mode, (const uint8_t*)input, INPUT, 0, key, sizeof(key));
   blake3_chunk_keyed(&mode, key);
   for (uint32_t i = 0; i < sizeof(secret) / sizeof(secret[0]); i++) {
     drawn[0] = (uint8_t)i;

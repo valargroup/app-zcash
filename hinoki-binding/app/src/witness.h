@@ -6,8 +6,8 @@
 // makes against orchard's statement.
 //
 // The 127 curve multiplications take 20 seconds on a Flex. Built with WITNESS_TABLE, all but one
-// are an addition to a point from curve_table.h, 64 KB that ../curve_table.py writes. That is for a
-// prover that makes the witness again for each pass.
+// are an addition to a point from curve_table.h, 64 KB that ../curve_table.py writes, and that one
+// is made once, by witness_start. That is for a prover that makes the witness again for each pass.
 
 #ifndef WITNESS_H
 #define WITNESS_H
@@ -22,6 +22,9 @@ typedef struct {
   uint8_t key[32];               // The spending key.
   uint8_t extra[WITNESS_EXTRA];  // The Bonsai public key committed beside the keys.
   uint8_t signed_message[32];    // The message the proof signs.
+#ifdef WITNESS_TABLE
+  uint8_t ak[2][32];  // From witness_start: the x of ak = ask G and 1 / its y, as the SDK has them.
+#endif
 } witness_input_t;
 
 typedef enum {
@@ -30,6 +33,13 @@ typedef enum {
   WITNESS_CELLS,   // 6,994 field elements.
   WITNESS_PARTS,
 } witness_part_t;
+
+#ifdef WITNESS_TABLE
+// Sets the input's `ak` from its key, before the first witness_write. So the key's own scalar goes
+// through the SDK's multiplication once in a run and not once in a pass. Returns 0, or 1 when a
+// cryptographic call failed.
+int witness_start(witness_input_t* input);
+#endif
 
 // Hands each part of the witness to `put`, front to back. Returns 0, or 1 when a cryptographic
 // call failed.

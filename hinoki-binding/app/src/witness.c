@@ -346,6 +346,23 @@ static void put_cells(witness_t* w) {
   }
 }
 
+#ifdef WITNESS_TABLE
+int witness_start(witness_input_t* input) {
+  witness_t w;
+  uint8_t modulus[32];
+  memset(&w, 0, sizeof(w));
+  w.failed |= prf_expand(input->key, 6, NULL, 0, (uint8_t*)(w.word + HASH));
+  reduce(w.word, w.top, SCALAR_MODULUS);
+  multiply(&w, w.word + REMAINDER);
+  memcpy(input->ak[0], w.point + 1, 32);
+  reverse(modulus, (const uint8_t*)BASE_MODULUS);
+  w.failed |= cx_math_invprimem_no_throw(input->ak[1], w.point + 33, modulus, 32);
+  int failed = w.failed != CX_OK;
+  explicit_bzero(&w, sizeof(w));
+  return failed;
+}
+#endif
+
 int witness_write(const witness_input_t* input,
                   void (*put)(witness_part_t part, const uint8_t* bytes, uint32_t length)) {
   witness_t w;
@@ -362,12 +379,19 @@ int witness_write(const witness_input_t* input,
     reduce(w.word + i * STEP, w.top + i * STEP, i == 1 ? BASE_MODULUS : SCALAR_MODULUS);
     memcpy(committed + 32 * i, w.word + i * STEP + REMAINDER, 32);
   }
+#ifdef WITNESS_TABLE
+  memcpy(w.point + 1, input->ak[0], 32);
+  memcpy(w.bytes[3], input->ak[1], 32);
+#else
   multiply(&w, w.word + REMAINDER);
+#endif
   reverse((uint8_t*)(w.word + AK), w.point + 1);
   complement_of(w.word + AK, BASE_MODULUS, w.word + AK_COMPLEMENT, w.word + AK_CHECK);
+#ifndef WITNESS_TABLE
   uint8_t modulus[32];
   reverse(modulus, (const uint8_t*)BASE_MODULUS);
   w.failed |= cx_math_invprimem_no_throw(w.bytes[3], w.point + 33, modulus, 32);
+#endif
   memcpy(committed, w.word + AK, 32);
   memcpy(committed + 96, input->extra, WITNESS_EXTRA);
   w.failed |= prf_expand(w.bytes[1], 0xfe, committed, sizeof(committed), hash);

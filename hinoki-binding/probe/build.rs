@@ -10,7 +10,8 @@ fn main() {
     println!("cargo:rerun-if-changed=../rt");
     println!("cargo:rerun-if-changed=sdk");
     println!("cargo:rerun-if-changed=../host/weights.c");
-    // witness.c a second time, with its curve points from the table.
+    // witness.c as the default build has it, which multiplies for its curve points. The stages'
+    // takes them from the table.
     let out = PathBuf::from(env::var("OUT_DIR").expect("cargo sets it"));
     let table = Command::new("../app/curve_table.py").output().expect("python3");
     assert!(table.status.success(), "curve_table.py failed");
@@ -42,11 +43,9 @@ fn main() {
     };
     build()
         .file("../app/src/witness.c")
-        .define("WITNESS_TABLE", None)
-        .define("witness_write", "witness_write_table")
+        .define("witness_write", "witness_write_plain")
         .include("sdk")
-        .include(&out)
-        .compile("witness_table");
+        .compile("witness_plain");
     // The stages' files.
     let stages = [
         "../app/src/prf.c",
@@ -84,6 +83,7 @@ fn main() {
     ];
     build()
         .files(stages)
+        .define("WITNESS_TABLE", None)
         // The host's part of the ring switch, for the prover the checks compare against.
         .file("../host/weights.c")
         // The check of a caller's Bonsai public key, which is no part of a proof.
@@ -94,9 +94,8 @@ fn main() {
         .include(&out)
         .compile("witness");
     // The view build. Every name the first build defines gets a prefix, so that both link.
-    // Its transcripts ignore their messages, but for the one that hashes the schedule. Its
-    // witness takes its curve points from the table as a device's does. It is built with no
-    // optimization, which keeps every branch the source has, and with a call at each branch
+    // Its transcripts ignore their messages, but for the one that hashes the schedule. It is built
+    // with no optimization, which keeps every branch the source has, and with a call at each branch
     // (view/edges.c).
     println!("cargo:rerun-if-changed=view");
     let names = Command::new("nm")

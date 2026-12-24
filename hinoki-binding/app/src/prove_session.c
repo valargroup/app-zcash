@@ -280,7 +280,7 @@ bool session_run(const key_switch_t* key_switch) {
       .pass = PIC(on_pass),
   };
   stack_paint();
-  if (spending_key(input.key)) {
+  if (spending_key(input.key) || witness_start(&input)) {
     THROW(FAILED_KEY);
   }
   asks = percent_shown = 0;
