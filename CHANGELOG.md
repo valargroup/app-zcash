@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- Prototype: check and show a wallet's request to move account 0's spending to a Bonsai
-  (post-quantum) key (`INS_KEY_SWITCH`, `0x5A`), then have the "Hinoki binding" app prove it. The
+- Prototype: check and show a wallet's request to register a Bonsai (post-quantum) key for account
+  0's payments (`INS_KEY_SWITCH`, `0x5A`), then have the "Hinoki binding" app prove it. The
   transaction format is that of a demo chain, not of Zcash. A Nano X refuses the request, since its
   RAM is too small for the proof
 

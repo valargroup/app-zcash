@@ -49,7 +49,6 @@ enum {
   // The most bytes of the proof that a pass writes: the last sweep's two rounds of rows and
   // the six of columns, each two values and a nonce.
   RING_STAGE_OUT = 8 * (32 + COMMIT_WORK_BYTES),
-  RING_STAGE_PROOF = RING_ROUNDS * (32 + COMMIT_WORK_BYTES),
 };
 
 typedef enum {
