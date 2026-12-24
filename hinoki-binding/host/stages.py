@@ -42,6 +42,60 @@ def by_address(weights, addresses):
     return ordered
 
 
+class Host:
+    """What the proof app's requests leave with its host: the streams it reads, which are the
+    schedule, the weights and the records it handed over, and the proof's bytes."""
+
+    def __init__(self, data, weights):
+        self.steps = f"{data}/binding_steps.bin"
+        raw = open(f"{data}/binding_addresses.bin", "rb").read()
+        self.addresses = struct.unpack(f"<{len(raw) // 4}I", raw)
+        self.streams = {STEPS: open(self.steps, "rb").read()}
+        self.weights = weights
+        self.head, self.second, self.request = bytearray(), bytearray(), bytearray()
+        self.helper = 0.0
+
+    def answer(self, data):
+        """Take the app's request `data` and return the bytes that answer it."""
+        kind = data[0]
+        if kind == READ:
+            stream, offset, length = struct.unpack_from("<BIH", data, 1)
+            return bytes(self.streams.get(stream, b"")[offset : offset + length])
+        if kind == KEEP:
+            stream, offset = struct.unpack_from("<BI", data, 1)
+            kept = self.streams.setdefault(stream, bytearray())
+            kept.extend(bytes(max(0, offset + len(data) - 6 - len(kept))))
+            kept[offset : offset + len(data) - 6] = data[6:]
+        elif kind == WEIGHTS:
+            self.request += data[2:]
+            if not data[1]:
+                helping = time.time()
+                weights = subprocess.run(
+                    [self.weights, self.steps], input=bytes(self.request), capture_output=True, check=True
+                ).stdout
+                self.helper += time.time() - helping
+                self.streams[SLOTS] = by_address(weights, self.addresses)
+                self.streams[DERIVED] = weights[16 * len(self.addresses) :]
+        elif kind == RESPONSE:
+            self.head += data[1:]
+        elif kind == SECOND:
+            self.second += data[1:]
+        elif kind != STAGE:
+            sys.exit(f"unknown request {kind}")
+        return b""
+
+
+def open_zcash(link):
+    """Check that the Zcash app is the one open. The dashboard and every app answer this with
+    the name of what is open."""
+    data, status = link.command(bytes([0xB0, 0x01, 0, 0, 0]))
+    while status == LOCKED:
+        time.sleep(1)
+        data, status = link.command(bytes([0xB0, 0x01, 0, 0, 0]))
+    if status != OK or data[2 : 2 + data[1]] != NAME:
+        sys.exit(f"{NAME.decode()} is not the app that is open: nothing more was sent")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("data")
@@ -55,25 +109,15 @@ def main():
     parser.add_argument("--weights", default="build/weights")
     args = parser.parse_args()
 
-    steps = f"{args.data}/binding_steps.bin"
-    raw = open(f"{args.data}/binding_addresses.bin", "rb").read()
-    addresses = struct.unpack(f"<{len(raw) // 4}I", raw)
-    streams = {STEPS: open(steps, "rb").read()}
+    host = Host(args.data, args.weights)
     try:
         link = WebUsb() if args.webusb else Hid() if args.hid else Tcp(args.host, args.port)
     except OSError as error:
         sys.exit(str(error))
-
-    # The dashboard and every app answer this with the name of what is open.
-    data, status = link.command(bytes([0xB0, 0x01, 0, 0, 0]))
-    while status == LOCKED:
-        time.sleep(1)
-        data, status = link.command(bytes([0xB0, 0x01, 0, 0, 0]))
-    if status != OK or data[2 : 2 + data[1]] != NAME:
-        sys.exit(f"{NAME.decode()} is not the app that is open: nothing more was sent")
+    open_zcash(link)
     hand_off(link, args.request, args.response)
 
-    away = helper = 0.0
+    away = 0.0
 
     def ask(command, last):
         """Send `command`, which answers the app's request `last` or starts a run when there
@@ -129,7 +173,6 @@ def main():
                 sys.exit(f"the device stopped with status {status:04x} after {link.trips} requests")
             return data
 
-    head, second, request = bytearray(), bytearray(), bytearray()
     start = began = time.time()
     stage, passes, trips = None, 0, 0
 
@@ -144,43 +187,19 @@ def main():
 
     data = ask(bytes([CLA, START, 0, 0, 0]), None)
     while data[0] != DONE:
-        kind, answer = data[0], b""
-        if kind == READ:
-            stream, offset, length = struct.unpack_from("<BIH", data, 1)
-            answer = bytes(streams.get(stream, b"")[offset : offset + length])
-        elif kind == KEEP:
-            stream, offset = struct.unpack_from("<BI", data, 1)
-            kept = streams.setdefault(stream, bytearray())
-            kept.extend(bytes(max(0, offset + len(data) - 6 - len(kept))))
-            kept[offset : offset + len(data) - 6] = data[6:]
-        elif kind == WEIGHTS:
-            request += data[2:]
-            if not data[1]:
-                helping = time.time()
-                weights = subprocess.run(
-                    [args.weights, steps], input=bytes(request), capture_output=True, check=True
-                ).stdout
-                helper += time.time() - helping
-                streams[SLOTS] = by_address(weights, addresses)
-                streams[DERIVED] = weights[16 * len(addresses) :]
-        elif kind == STAGE:
+        if data[0] == STAGE:
             if len(data) > 1:
                 stage_done()
                 stage, passes, trips, began = data[1:].decode(), 0, link.trips, time.time()
             passes += 1
-        elif kind == RESPONSE:
-            head += data[1:]
-        elif kind == SECOND:
-            second += data[1:]
-        else:
-            sys.exit(f"unknown request {kind}")
+        answer = host.answer(data)
         # Over 255 bytes, the extended form: a zero byte, then the length in two.
         length = bytes([len(answer)]) if len(answer) < 256 else struct.pack(">BH", 0, len(answer))
         data = ask(bytes([CLA, CONTINUE, 0, 0]) + length + answer, data)
     stage_done()
 
     result, stack, asks = struct.unpack_from("<i2I", data, 1)
-    proof = head + struct.pack("<I", len(second)) + second
+    proof = host.head + struct.pack("<I", len(host.second)) + host.second
     print(f"\nresult {result} (1 = proved: the wallet checks the proof)")
     print(f"proof {len(proof)} bytes")
     if result == 1:
@@ -188,9 +207,9 @@ def main():
     if args.proof:
         open(args.proof, "wb").write(proof)
     print(f"requests {asks}, bytes to device {link.bytes_out}, from device {link.bytes_in}")
-    print(f"stack used {stack} bytes, records kept {sum(len(streams[s]) for s in streams if s > SLOTS)} bytes")
+    print(f"stack used {stack} bytes, records kept {sum(len(host.streams[s]) for s in host.streams if s > SLOTS)} bytes")
     print(
-        f"elapsed {time.time() - start:.1f} s, of which {helper:.1f} s in the weights helper"
+        f"elapsed {time.time() - start:.1f} s, of which {host.helper:.1f} s in the weights helper"
         + (f" and about {away:.0f} s locked or unplugged" if away else "")
     )
     sys.exit(0 if result == 1 else 1)
