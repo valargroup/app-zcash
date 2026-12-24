@@ -168,19 +168,23 @@ static int stages(prove_t* p, const witness_input_t* input, const prove_seeds_t*
   }
 
   // Every other claim is done with, and the opening takes their place. Its passes depend on
-  // the rows it opens, so each has to leave it further on than the last did.
+  // the rows it opens, so each has to start further on than the last did, and a phase or a
+  // fold at its first step: a fold that starts later leaves out its pads.
   open_stage_start(&p->rest.open, &p->first.trace, p->root, commit->mixer, p->values,
                    seeds->salts, host, seeds->tags);
-  uint32_t at = 0, before;
+  uint32_t at = 0, last;
   do {
     length = 0;
     if (link->pass(link->to, PROVE_OPEN)) {
       return 1 + PROVE_OPEN;
     }
-    before = at;
-    result = open_stage_pass(&p->rest.open, input, commit, p->out, &length);
+    last = at;
     at = open_stage_at(&p->rest.open);
-    if (at <= before || emit(link, 1, p->out, length, &written)) {
+    if (at <= last || ((at ^ last) > OPEN_STAGE_STEPS && (at & OPEN_STAGE_STEPS) != 0)) {
+      return 1 + PROVE_OPEN;
+    }
+    result = open_stage_pass(&p->rest.open, input, commit, p->out, &length);
+    if (result == OPEN_STAGE_FAILED || emit(link, 1, p->out, length, &written)) {
       return 1 + PROVE_OPEN;
     }
   } while (result == OPEN_STAGE_MORE);

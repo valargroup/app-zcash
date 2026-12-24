@@ -121,8 +121,9 @@ open_stage_result_t open_stage_pass(open_stage_t* s, const witness_input_t* inpu
                                     const commit_seeds_t* seeds, uint8_t out[OPEN_STAGE_OUT],
                                     uint32_t* length);
 
-// Where the stage's own state is. Each pass takes it further on. A stage that has failed is at
-// zero.
+// Where the stage's own state is, which each pass takes further on: its phase and fold, and in
+// the bits of OPEN_STAGE_STEPS what it has done of them, 0 at the start of each.
+enum { OPEN_STAGE_STEPS = (1 << 22) - 1 };
 uint32_t open_stage_at(const open_stage_t* s);
 
 #endif

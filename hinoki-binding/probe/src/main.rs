@@ -940,6 +940,7 @@ fn check_glitches() -> bool {
         ("a round again", 4),
         ("a sweep again", 6),
         ("a fold again", 8),
+        ("a fold with no pads", 8),
     ];
     for (which, (name, stage)) in (0..).zip(glitches) {
         let run = run(&seeds, Some(which));

@@ -8,7 +8,7 @@
 
 // In the order they run.
 enum {
-  PHASE_ABSORB,    // The transcript takes the claim's weights.
+  PHASE_ABSORB = 1,  // The transcript takes the claim's weights.
   PHASE_FOLD,      // The first level's folds.
   PHASE_WEIGHTS,   // The weights the folds leave.
   PHASE_MESSAGE,   // The message the folds leave.
@@ -213,6 +213,7 @@ void open_stage_start(open_stage_t* s, const trace_claim_t* claim, const uint8_t
                 points[i]);
   }
   s->eq[0] = GF_ONE;
+  s->phase = PHASE_ABSORB;
 }
 
 // A pass of the first phase: the transcript takes a window of the pads' weights, or the rest
@@ -424,7 +425,6 @@ static void message_pass(open_stage_t* s, const witness_input_t* input,
   s->into = s->work.second.message;
   write_message(s, input, seeds, window_add, s);
   s->phase++;
-  s->window = 0;
 }
 
 // Makes the rows of the second level's code from position `first`, SECOND_ROWS of them.
@@ -584,6 +584,7 @@ static void salts_pass(open_stage_t* s) {
   }
   if (s->window == count) {
     s->phase++;
+    s->window = 0;
   }
 }
 
@@ -676,6 +677,7 @@ static void final_pass(open_stage_t* s) {
   sum = gf_add(sum, s->claim);
   s->failed |= !gf_is_zero(sum);
   s->phase++;
+  s->window = 0;
 }
 
 // A pass of the second tree's second run: its rows until one that the level opens, which the

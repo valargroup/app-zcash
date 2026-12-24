@@ -1,6 +1,6 @@
 // For `hinoki-probe glitch`: puts a counter of a stage back to where it was before the stage's
 // last pass moved it on, as a skipped store leaves it. The stage's next pass would then send a
-// second value under a mask that it has used.
+// second value under a mask that it has used, or one with no mask.
 
 #include "../app/src/prove.h"
 
@@ -28,6 +28,9 @@ int glitch(prove_t* p, uint32_t stage, uint32_t which) {
       ONCE(PROVE_RING, ring->sweep != 0, ring->sweep--);
     case 6:  // The opening would send more sums of the message than it has pads for.
       ONCE(PROVE_OPEN, open->fold == 1, open->fold--);
+    case 7:  // The first fold, phase 2, would start past its pads, and send its sums bare.
+      ONCE(PROVE_OPEN, open->phase == 2 && open->window == 0,
+           open->window = COMMIT_PADS / OPEN_WINDOW);
     default:
       return 0;
   }
