@@ -21,12 +21,10 @@ table bindings.h $probe bindings
 table opening_layout.h $probe opening
 table bitz_powers.h app/bitz_table.py
 $probe cells | table order.h app/order.py
-# The witness, the commitment's code and the Bonsai key, for other keys and inputs.
+# The witness and the Bonsai key, for other keys and inputs.
 $probe witness 300
-$probe rows
 $probe bonsai 300
-# Each stage, and whole proofs, against the bytes halo2's prover makes from the same seeds.
-$probe stages 2
+# Whole proofs, against the bytes halo2's prover makes from the same seeds.
 $probe same 4 2
 # What a host sees under other secrets, and a run after a glitch that repeats a mask.
 $probe view

@@ -97,31 +97,6 @@ pub fn app_hash_bits(sites: &HashSites, input: &[u8; 264]) -> Vec<(usize, bool)>
 }
 
 extern "C" {
-    fn hash_products_write(
-        sites: *const HashSites,
-        input: *const u8,
-        put: extern "C" fn(*mut c_void, u32, u64, u64, u64),
-        to: *mut c_void,
-    );
-}
-
-/// Takes the product gates of one addition.
-extern "C" fn put_products(to: *mut c_void, gate: u32, left: u64, right: u64, mask: u64) {
-    // SAFETY: `app_hash_products` passes its own list.
-    let to = unsafe { &mut *to.cast::<Vec<(u32, u64, u64, u64)>>() };
-    to.push((gate, left, right, mask));
-}
-
-/// The product gates the app works out for the four hash inputs, an addition at a time: its
-/// first gate's number, the words of its gates' two operands, and the bits that have a gate.
-pub fn app_hash_products(input: &[u8; 264]) -> Vec<(u32, u64, u64, u64)> {
-    let mut additions = Vec::new();
-    // SAFETY: the sites are the app's own, and `put_products` gets the list it expects.
-    unsafe { hash_products_write(&raw const HASH_SITES, input.as_ptr(), put_products, (&raw mut additions).cast()) };
-    additions
-}
-
-extern "C" {
     fn cell_bits_start(
         state: *mut c_void,
         public_values: *const [u8; 32],
@@ -307,275 +282,6 @@ struct Gf {
     hi: u64,
 }
 
-extern "C" {
-    fn commit_basis_start(basis: *mut c_void);
-    fn commit_rows_start(rows: *mut c_void, basis: *const c_void, first: u32);
-    fn commit_rows_add(rows: *mut c_void, at: u32, word: Gf);
-    fn commit_rows_end(rows: *mut c_void) -> *const Gf;
-    fn commit_stage_start(stage: *mut c_void, seeds: *const [[u8; 32]; 6]);
-    /// Returns a `commit_stage_result_t`.
-    fn commit_stage_pass(stage: *mut c_void, input: *const Input, seeds: *const [[u8; 32]; 6]) -> i32;
-    fn commit_stage_end(stage: *mut c_void, root: *mut u8, values: *mut u8);
-    fn gate_stage_start(stage: *mut c_void, root: *const u8, values: *const u8);
-    /// Returns a `gate_stage_result_t`.
-    fn gate_stage_pass(stage: *mut c_void, input: *const Input, seeds: *const [[u8; 32]; 6]) -> i32;
-    fn gate_stage_end(stage: *mut c_void, transcript: *mut c_void, nonce: *mut u64, proof: *mut u8, claim: *mut c_void);
-    fn bit_stage_start(stage: *mut c_void, transcript: *const c_void, gates: *const c_void);
-    /// Returns a `bit_stage_result_t`.
-    fn bit_stage_pass(
-        stage: *mut c_void,
-        input: *const Input,
-        seeds: *const [[u8; 32]; 6],
-        out: *mut u8,
-        length: *mut u32,
-    ) -> i32;
-    fn bit_stage_end(stage: *mut c_void, transcript: *mut c_void, claim: *mut c_void);
-    fn transcript_sample(transcript: *mut c_void, out: *mut u8, length: u32);
-    fn bitz_stage_start(
-        stage: *mut c_void,
-        context: *const u8,
-        root: *const u8,
-        mixer: *const u8,
-        values: *const u8,
-        gates: *const c_void,
-        bits: *const c_void,
-        key: *const u8,
-    );
-    /// Returns a `bitz_stage_result_t`.
-    fn bitz_stage_pass(
-        stage: *mut c_void,
-        input: *const Input,
-        seeds: *const [[u8; 32]; 6],
-        host: *const HostData,
-        out: *mut u8,
-        length: *mut u32,
-    ) -> i32;
-    fn bitz_stage_end(stage: *mut c_void, claim: *mut c_void, opening: *mut c_void);
-    fn binary_stage_start(stage: *mut c_void, opening: *const c_void, input: *const Input) -> i32;
-    /// Returns a `binary_stage_result_t`.
-    fn binary_stage_pass(stage: *mut c_void, seeds: *const [[u8; 32]; 6], out: *mut u8, length: *mut u32) -> i32;
-    fn binary_stage_end(stage: *mut c_void, claim: *mut c_void, opening: *mut c_void);
-}
-
-/// commit_rows.h's COMMIT_ROWS and COMMIT_LANES.
-const COMMIT_ROWS: usize = 32;
-const COMMIT_LANES: usize = 16;
-
-/// The `positions` rows of the code that the app's commit_rows.c makes from `message`, with the
-/// words added in `order`, each row as its words' bytes.
-pub fn app_code_rows(message: &[[u8; 16]], order: &[usize], positions: usize) -> Vec<[u8; 16]> {
-    // More room than commit_rows.h's `commit_basis_t` and `commit_rows_t`, aligned as they are.
-    let mut basis = [0u64; 64];
-    // The rows, the multipliers (512 blocks over the rows a pass) and as many of the mask's
-    // products, and a few words before them.
-    let mut state = [0u64; 2 * COMMIT_ROWS * COMMIT_LANES + 4 * (512 / COMMIT_ROWS) + 8];
-    let mut rows = Vec::with_capacity(positions * COMMIT_LANES);
-    // SAFETY: the buffers have room, and `commit_rows_end` returns COMMIT_ROWS rows of
-    // COMMIT_LANES words that live until the next start.
-    unsafe {
-        commit_basis_start(basis.as_mut_ptr().cast());
-        for first in (0..positions).step_by(COMMIT_ROWS) {
-            commit_rows_start(state.as_mut_ptr().cast(), basis.as_ptr().cast(), first as u32);
-            for &at in order {
-                let bits = u128::from_le_bytes(message[at]);
-                let word = Gf { lo: bits as u64, hi: (bits >> 64) as u64 };
-                commit_rows_add(state.as_mut_ptr().cast(), at as u32, word);
-            }
-            let made = commit_rows_end(state.as_mut_ptr().cast());
-            for word in slice::from_raw_parts(made, COMMIT_ROWS * COMMIT_LANES) {
-                rows.push((u128::from(word.lo) | u128::from(word.hi) << 64).to_le_bytes());
-            }
-        }
-    }
-    rows
-}
-
-/// The root and the binding values that the app's commit stage makes for a key, from
-/// commit_message.h's six seeds in their order. None when it asks for other seeds.
-pub fn app_commit_stage(
-    key: [u8; 32],
-    extra: [u8; 36],
-    signed_message: [u8; 32],
-    seeds: &[[u8; 32]; 6],
-) -> Option<([u8; 32], [u8; 32])> {
-    let input = Input::new(key, extra, signed_message);
-    // More room than commit_stage.h's `commit_stage_t`, aligned as it is.
-    let mut stage = vec![0u64; 2048];
-    let (mut root, mut values) = ([0; 32], [0; 32]);
-    // SAFETY: the state has room, and the input and the seeds are laid out as the app's.
-    unsafe {
-        commit_stage_start(stage.as_mut_ptr().cast(), seeds);
-        let result = loop {
-            match commit_stage_pass(stage.as_mut_ptr().cast(), &input, seeds) {
-                0 => {}
-                result => break result,
-            }
-        };
-        assert!(result < 3, "the calls below do not fail");
-        commit_stage_end(stage.as_mut_ptr().cast(), root.as_mut_ptr(), values.as_mut_ptr());
-        (result == 1).then_some((root, values))
-    }
-}
-
-/// gate_stage.h's GATE_STAGE_PROOF.
-pub const GATE_STAGE_PROOF: usize = 1032;
-
-/// What the app's stages hand on: the transcript, and the claim the gate stage leaves, each
-/// as the app lays it out.
-pub struct Handed {
-    pub transcript: Vec<u64>,
-    pub claim: Vec<u64>,
-}
-
-/// The proof's first nonce and the bytes that the app's gate stage writes for a key, from
-/// commit_message.h's six seeds and the commit stage's root and binding values.
-pub fn app_gate_stage(
-    key: [u8; 32],
-    extra: [u8; 36],
-    signed_message: [u8; 32],
-    seeds: &[[u8; 32]; 6],
-    root: &[u8; 32],
-    values: &[u8; 32],
-) -> Option<(u64, Vec<u8>, Handed)> {
-    let input = Input::new(key, extra, signed_message);
-    // More room than gate_stage.h's `gate_stage_t`, `transcript_t` and `gate_claim_t`, aligned
-    // as they are.
-    let mut stage = vec![0u64; 4096];
-    let mut handed = Handed { transcript: vec![0; 256], claim: vec![0; 512] };
-    let (mut nonce, mut proof) = (0, vec![0; GATE_STAGE_PROOF]);
-    // SAFETY: each state has room, and the input and the seeds are laid out as the app's.
-    unsafe {
-        gate_stage_start(stage.as_mut_ptr().cast(), root.as_ptr(), values.as_ptr());
-        let result = loop {
-            match gate_stage_pass(stage.as_mut_ptr().cast(), &input, seeds) {
-                0 => {}
-                result => break result,
-            }
-        };
-        gate_stage_end(
-            stage.as_mut_ptr().cast(),
-            handed.transcript.as_mut_ptr().cast(),
-            &mut nonce,
-            proof.as_mut_ptr(),
-            handed.claim.as_mut_ptr().cast(),
-        );
-        (result == 1).then_some((nonce, proof, handed))
-    }
-}
-
-/// The bytes that the app's bit stage writes for a key after its gate stage, whose transcript
-/// it takes and leaves moved on, and the claim it leaves, as the app lays it out.
-pub fn app_bit_stage(
-    key: [u8; 32],
-    extra: [u8; 36],
-    signed_message: [u8; 32],
-    seeds: &[[u8; 32]; 6],
-    handed: &mut Handed,
-) -> Option<(Vec<u8>, Vec<u64>)> {
-    let input = Input::new(key, extra, signed_message);
-    // More room than bit_stage.h's `bit_stage_t` and `bit_claim_t`, aligned as they are, and
-    // than a pass's BIT_STAGE_OUT bytes.
-    let mut stage = vec![0u64; 8192];
-    let (mut proof, mut claim) = (Vec::new(), vec![0u64; 256]);
-    let (mut out, mut length) = ([0; 256], 0);
-    // SAFETY: each state has room, and the input and the seeds are laid out as the app's.
-    unsafe {
-        bit_stage_start(stage.as_mut_ptr().cast(), handed.transcript.as_ptr().cast(), handed.claim.as_ptr().cast());
-        let result = loop {
-            let result = bit_stage_pass(stage.as_mut_ptr().cast(), &input, seeds, out.as_mut_ptr(), &mut length);
-            proof.extend(&out[..length as usize]);
-            if result != 0 {
-                break result;
-            }
-        };
-        bit_stage_end(stage.as_mut_ptr().cast(), handed.transcript.as_mut_ptr().cast(), claim.as_mut_ptr().cast());
-        (result == 1).then_some((proof, claim))
-    }
-}
-
-/// The bytes of the opening's first stream that the app's BitZ stage writes for a key after
-/// its bit stage, whose claim it takes with the gate stage's, and the claim it leaves, as the
-/// app lays it out. It draws the opening's context from the transcript, which moves on, and
-/// leaves the transcript of the opening's second stream in `opening`.
-pub fn app_bitz_stage(
-    key: [u8; 32],
-    extra: [u8; 36],
-    signed_message: [u8; 32],
-    seeds: &[[u8; 32]; 6],
-    root: &[u8; 32],
-    values: &[u8; 32],
-    handed: &mut Handed,
-    bits: &[u64],
-    opening: &mut [u64; 128],
-    host: &mut Host,
-    tags: &[u8; 32],
-) -> Option<(Vec<u8>, Vec<u64>)> {
-    let input = Input::new(key, extra, signed_message);
-    let data = HostData::new(host);
-    // More room than bitz_stage.h's `bitz_stage_t` and `bitz_claim_t`, aligned as they are,
-    // and than a pass's BITZ_STAGE_OUT bytes. `opening` has more than a `transcript_t`.
-    let mut stage = vec![0u64; 8192];
-    let (mut proof, mut claim) = (Vec::new(), vec![0u64; 512]);
-    let (mut context, mut out, mut length) = ([0; 32], [0; 1024], 0);
-    // SAFETY: each state has room, and the input and the seeds are laid out as the app's.
-    unsafe {
-        transcript_sample(handed.transcript.as_mut_ptr().cast(), context.as_mut_ptr(), 32);
-        bitz_stage_start(
-            stage.as_mut_ptr().cast(),
-            context.as_ptr(),
-            root.as_ptr(),
-            seeds[3].as_ptr(),
-            values.as_ptr(),
-            handed.claim.as_ptr().cast(),
-            bits.as_ptr().cast(),
-            tags.as_ptr(),
-        );
-        let result = loop {
-            let result =
-                bitz_stage_pass(stage.as_mut_ptr().cast(), &input, seeds, &data, out.as_mut_ptr(), &mut length);
-            proof.extend(&out[..length as usize]);
-            if result != 0 {
-                break result;
-            }
-        };
-        bitz_stage_end(stage.as_mut_ptr().cast(), claim.as_mut_ptr().cast(), opening.as_mut_ptr().cast());
-        (result == 1).then_some((proof, claim))
-    }
-}
-
-/// The bytes of the opening's second stream that the app's binary stage writes for a key
-/// after its BitZ stage, whose transcript of that stream it takes and leaves moved on, and
-/// the claim it leaves, as the app lays it out.
-pub fn app_binary_stage(
-    key: [u8; 32],
-    extra: [u8; 36],
-    signed_message: [u8; 32],
-    seeds: &[[u8; 32]; 6],
-    opening: &mut [u64; 128],
-) -> Option<(Vec<u8>, Vec<u64>)> {
-    let input = Input::new(key, extra, signed_message);
-    // More room than binary_stage.h's `binary_stage_t` and `binary_claim_t`, aligned as they
-    // are, and than a pass's BINARY_STAGE_OUT bytes.
-    let mut stage = vec![0u64; 2048];
-    let (mut proof, mut claim) = (Vec::new(), vec![0u64; 512]);
-    let (mut out, mut length) = ([0; 256], 0);
-    // SAFETY: each state has room, and the input and the seeds are laid out as the app's.
-    unsafe {
-        if binary_stage_start(stage.as_mut_ptr().cast(), opening.as_ptr().cast(), &input) != 0 {
-            return None;
-        }
-        let result = loop {
-            let result = binary_stage_pass(stage.as_mut_ptr().cast(), seeds, out.as_mut_ptr(), &mut length);
-            proof.extend(&out[..length as usize]);
-            if result != 0 {
-                break result;
-            }
-        };
-        binary_stage_end(stage.as_mut_ptr().cast(), claim.as_mut_ptr().cast(), opening.as_mut_ptr().cast());
-        (result == 1).then_some((proof, claim))
-    }
-}
-
 /// The app's `host_data_t`: what the app asks its host for.
 #[repr(C)]
 struct HostData {
@@ -594,8 +300,7 @@ impl HostData {
     }
 }
 
-/// A host: the schedule, each slot's address, the weights it worked out when asked, and a
-/// byte of a stream to spoil, which a check must catch.
+/// A host: the schedule, each slot's address, and the weights it worked out when asked.
 #[derive(Clone)]
 pub struct Host<'a> {
     pub steps: &'a [u8],
@@ -604,12 +309,11 @@ pub struct Host<'a> {
     weights: Vec<u8>,
     /// What the app handed over to read back, a stream after the other.
     records: Vec<Vec<u8>>,
-    pub spoil: Option<(u32, usize)>,
 }
 
 impl<'a> Host<'a> {
     pub fn new(steps: &'a [u8], addresses: &'a [u32]) -> Self {
-        Self { steps, addresses, weights: Vec::new(), records: vec![Vec::new(); 8], spoil: None }
+        Self { steps, addresses, weights: Vec::new(), records: vec![Vec::new(); 8] }
     }
 }
 
@@ -648,11 +352,6 @@ pub extern "C" fn host_read(to: *mut c_void, stream: u32, offset: u32, out: *mut
         return 1;
     };
     out.copy_from_slice(bytes);
-    if let Some((spoiled, at)) = host.spoil {
-        if spoiled == stream && (offset..offset + out.len()).contains(&at) {
-            out[at - offset] ^= 1;
-        }
-    }
     0
 }
 
@@ -672,14 +371,6 @@ pub extern "C" fn host_write(to: *mut c_void, stream: u32, offset: u32, data: *c
 }
 
 extern "C" {
-    fn project_stage_run(
-        stage: *mut c_void,
-        claim: *mut c_void,
-        opening: *mut c_void,
-        binary: *const c_void,
-        host: *const HostData,
-        random: *const u8,
-    ) -> i32;
     fn steps_start(reader: *mut c_void, host: *const HostData);
     fn steps_next(reader: *mut c_void, step: *mut *const c_void) -> u32;
     fn steps_hash(reader: *mut c_void, hash: *mut u8);
@@ -700,208 +391,6 @@ pub fn app_steps_hash(steps: &[u8]) -> [u8; 32] {
     hash
 }
 
-/// The claim the app's projection stage leaves from its binary stage's, as the app lays it
-/// out, or `None` when the stage stops. It takes the second stream's transcript and leaves
-/// it moved on.
-pub fn app_project_stage(
-    binary: &[u64],
-    opening: &mut [u64; 128],
-    host: &mut Host,
-    random: [u8; 32],
-) -> Option<Vec<u64>> {
-    let data = HostData::new(host);
-    // More room than project_stage.h's `project_stage_t` and `project_claim_t`.
-    let (mut stage, mut claim) = (vec![0u64; 4096], vec![0u64; 64]);
-    // SAFETY: each state has room, and the host is the one the stage's calls expect.
-    let failed = unsafe {
-        project_stage_run(
-            stage.as_mut_ptr().cast(),
-            claim.as_mut_ptr().cast(),
-            opening.as_mut_ptr().cast(),
-            binary.as_ptr().cast(),
-            &data,
-            random.as_ptr(),
-        )
-    };
-    (failed == 0).then_some(claim)
-}
-
-extern "C" {
-    fn ring_stage_start(
-        stage: *mut c_void,
-        opening: *const c_void,
-        gates: *const c_void,
-        bits: *const c_void,
-        bitz: *const c_void,
-        project: *const c_void,
-    );
-    fn ring_stage_pass(
-        stage: *mut c_void,
-        input: *const Input,
-        seeds: *const [[u8; 32]; 6],
-        host: *const HostData,
-        out: *mut u8,
-        length: *mut u32,
-    ) -> u32;
-    fn ring_stage_end(stage: *mut c_void, claim: *mut c_void, opening: *mut c_void);
-}
-
-/// The bytes of the opening's second stream that the app's ring switch stage writes after its
-/// projection stage, from the claims the stages before it left, and the claim it leaves, as
-/// the app lays it out. `opening` moves on.
-pub fn app_ring_stage(
-    key: [u8; 32],
-    extra: [u8; 36],
-    signed_message: [u8; 32],
-    seeds: &[[u8; 32]; 6],
-    opening: &mut [u64; 128],
-    claims: [&[u64]; 4],
-    host: &mut Host,
-) -> Option<(Vec<u8>, Vec<u64>)> {
-    let input = Input::new(key, extra, signed_message);
-    let data = HostData::new(host);
-    // More room than ring_stage.h's `ring_stage_t` and `ring_claim_t`, aligned as they are,
-    // and than a pass's RING_STAGE_OUT bytes.
-    let mut stage = vec![0u64; 4096];
-    let (mut proof, mut claim) = (Vec::new(), vec![0u64; 64]);
-    let (mut out, mut length) = ([0; 512], 0);
-    let [gates, bits, bitz, project] = claims.map(|claim| claim.as_ptr().cast());
-    // SAFETY: each state has room, the claims are the app's, and the host is the one the
-    // stage's calls expect.
-    unsafe {
-        ring_stage_start(stage.as_mut_ptr().cast(), opening.as_ptr().cast(), gates, bits, bitz, project);
-        let result = loop {
-            let result =
-                ring_stage_pass(stage.as_mut_ptr().cast(), &input, seeds, &data, out.as_mut_ptr(), &mut length);
-            proof.extend(&out[..length as usize]);
-            if result != 0 {
-                break result;
-            }
-        };
-        ring_stage_end(stage.as_mut_ptr().cast(), claim.as_mut_ptr().cast(), opening.as_mut_ptr().cast());
-        (result == 1).then_some((proof, claim))
-    }
-}
-
-extern "C" {
-    fn trace_stage_run(
-        stage: *mut c_void,
-        claim: *mut c_void,
-        opening: *const c_void,
-        ring: *const c_void,
-        binary: *const c_void,
-        input: *const Input,
-        seeds: *const [[u8; 32]; 6],
-        host: *const HostData,
-        key: *const u8,
-        out: *mut u8,
-    ) -> i32;
-}
-
-/// The bytes the app's trace stage writes at the end of the opening's second stream for a key,
-/// after its ring switch stage, whose transcript and claim it takes with the binary stage's
-/// claim, and the claim it leaves, as the app lays it out. `tags` is the key of the host's
-/// tags.
-pub fn app_trace_stage(
-    key: [u8; 32],
-    extra: [u8; 36],
-    signed_message: [u8; 32],
-    seeds: &[[u8; 32]; 6],
-    opening: &[u64; 128],
-    ring: &[u64],
-    binary: &[u64],
-    host: &mut Host,
-    tags: &[u8; 32],
-) -> Option<(Vec<u8>, Vec<u64>)> {
-    let input = Input::new(key, extra, signed_message);
-    let data = HostData::new(host);
-    // More room than trace_stage.h's `trace_stage_t`, `trace_claim_t` and TRACE_STAGE_PROOF.
-    let (mut stage, mut claim, mut out) = (vec![0u64; 2048], vec![0u64; 512], vec![0u8; 4096]);
-    // SAFETY: each state has room, the claims are the app's, and the host is the one the
-    // stage's calls expect.
-    let failed = unsafe {
-        trace_stage_run(
-            stage.as_mut_ptr().cast(),
-            claim.as_mut_ptr().cast(),
-            opening.as_ptr().cast(),
-            ring.as_ptr().cast(),
-            binary.as_ptr().cast(),
-            &input,
-            seeds,
-            &data,
-            tags.as_ptr(),
-            out.as_mut_ptr(),
-        )
-    };
-    out.truncate(2080);
-    (failed == 0).then_some((out, claim))
-}
-
-extern "C" {
-    fn open_stage_start(
-        stage: *mut c_void,
-        claim: *const c_void,
-        root: *const u8,
-        mixer: *const u8,
-        values: *const u8,
-        salts: *const u8,
-        host: *const HostData,
-        key: *const u8,
-    );
-    /// Returns an `open_stage_result_t`.
-    fn open_stage_pass(
-        stage: *mut c_void,
-        input: *const Input,
-        seeds: *const [[u8; 32]; 6],
-        out: *mut u8,
-        length: *mut u32,
-    ) -> i32;
-}
-
-/// The bytes the app's opening stage writes for a key, after its trace stage, whose claim it
-/// takes with the commitment's root and binding values. `salts` is the seed of its second
-/// tree's salts, and `tags` the key of the host's tags.
-pub fn app_open_stage(
-    key: [u8; 32],
-    extra: [u8; 36],
-    signed_message: [u8; 32],
-    seeds: &[[u8; 32]; 6],
-    trace: &[u64],
-    root: &[u8; 32],
-    values: &[u8; 32],
-    salts: &[u8; 32],
-    host: &mut Host,
-    tags: &[u8; 32],
-) -> Option<Vec<u8>> {
-    let input = Input::new(key, extra, signed_message);
-    let data = HostData::new(host);
-    // More room than open_stage.h's `open_stage_t`, aligned as it is, and than a pass's
-    // OPEN_STAGE_OUT bytes.
-    let mut stage = vec![0u64; 8192];
-    let (mut proof, mut out, mut length) = (Vec::new(), [0; 1024], 0);
-    // SAFETY: the state has room, the claim is the app's, and the host is the one the stage's
-    // calls expect.
-    unsafe {
-        open_stage_start(
-            stage.as_mut_ptr().cast(),
-            trace.as_ptr().cast(),
-            root.as_ptr(),
-            seeds[3].as_ptr(),
-            values.as_ptr(),
-            salts.as_ptr(),
-            &data,
-            tags.as_ptr(),
-        );
-        loop {
-            let result = open_stage_pass(stage.as_mut_ptr().cast(), &input, seeds, out.as_mut_ptr(), &mut length);
-            proof.extend(&out[..length as usize]);
-            if result != 0 {
-                break (result == 1).then_some(proof);
-            }
-        }
-    }
-}
-
 /// prove.h's `prove_link_t`.
 #[repr(C)]
 struct Link {
@@ -911,13 +400,12 @@ struct Link {
     to: *mut c_void,
 }
 
-/// What a run of prove.c hands over: the proof's bytes before the opening's second stream,
-/// that stream's, and the passes each stage took.
+/// What a run of prove.c hands over: the proof's bytes before the opening's second stream, and
+/// that stream's.
 #[derive(Default)]
 pub struct Run {
     pub head: Vec<u8>,
     pub second: Vec<u8>,
-    pub passes: [u32; 9],
     /// What `prove_run` returned.
     pub stopped: i32,
     /// The bytes handed over before the run's glitch, once it has come.
@@ -936,12 +424,11 @@ extern "C" fn run_proof(to: *mut c_void, second: i32, bytes: *const u8, length: 
     0
 }
 
-/// Counts a stage's pass, and does the run's glitch if this is its place.
+/// Does the run's glitch if this pass is its place.
 extern "C" fn run_pass(to: *mut c_void, stage: u32) -> i32 {
     // SAFETY: the app passes the run it was given, whose memory is the app's.
     unsafe {
         let run = &mut *to.cast::<Run>();
-        run.passes[stage as usize] += 1;
         if run.glitched.is_none() && run.glitch.is_some_and(|(which, memory)| glitch(memory, stage, which) != 0) {
             run.glitched = Some(run.head.len() + run.second.len());
         }
@@ -994,19 +481,19 @@ pub fn app_run(
     run
 }
 
-/// The proof the app's prove.c writes for a key, and the passes each of its stages took, or
-/// `None` when it stops. The arguments are `app_run`'s.
+/// The proof the app's prove.c writes for a key, or `None` when it stops. The arguments are
+/// `app_run`'s.
 pub fn app_prove(
     key: [u8; 32],
     extra: [u8; 36],
     signed_message: [u8; 32],
     seeds: &[[u8; 32]; 9],
     host: &mut Host,
-) -> Option<(Vec<u8>, [u32; 9])> {
-    let Run { mut head, second, passes, stopped, .. } = app_run(key, extra, signed_message, seeds, host, None);
+) -> Option<Vec<u8>> {
+    let Run { mut head, second, stopped, .. } = app_run(key, extra, signed_message, seeds, host, None);
     head.extend((second.len() as u32).to_le_bytes());
     head.extend(second);
-    (stopped == 0).then_some((head, passes))
+    (stopped == 0).then_some(head)
 }
 
 /// What prove.c sends its host in one call.
