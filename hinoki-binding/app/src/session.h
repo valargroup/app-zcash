@@ -34,6 +34,10 @@
 // is wrong (call.h). With the right one the run starts at once: the user approved the key switch
 // in the Zcash app, and the tag shows that.
 //
+// The app also answers the commands of class 0xb0 that every Ledger app takes. The one that asks
+// which app is open leaves the run as it is. The one to quit is answered and then ends the run as
+// the user's stop does.
+//
 // A host that lost the link sends SESSION_INS_REPEAT in place of its answer. The device sends the
 // request it is waiting on again, byte for byte, with status SESSION_SW_REPEATED, which tells it
 // from a late copy of the first one. The run itself does not go back. With no run to carry on

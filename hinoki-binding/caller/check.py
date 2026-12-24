@@ -1,5 +1,5 @@
-"""Run by check.sh in Ledger's image: make calls the proof app must refuse, one emulator each, all
-at once."""
+"""Run by check.sh in Ledger's image: make calls the proof app must refuse, and one that the host has
+it quit, one emulator each, all at once."""
 import hashlib
 import struct
 import subprocess
@@ -8,8 +8,16 @@ import time
 from concurrent.futures import ProcessPoolExecutor
 
 sys.path.insert(0, "../host")
+import link as links
 from link import CLA, CONTINUE, OK, START, Tcp
 
+# An app that has closed doesn't come back, as a device's might when its user opens it again.
+links.RECONNECT_FOR = 30
+
+# The commands of every app that ask for its name and have it quit.
+GET_VERSION, QUIT = bytes([0xB0, 0x01, 0, 0, 0]), bytes([0xB0, 0xA7, 0, 0, 0])
+# The request at which the host has the app quit. The run has the account's key by then.
+QUIT_AT = 5
 # app/src/session.h's statuses and app/src/call.h's domain.
 FAILED_KEY, REFUSED_CALLER, REFUSED_KEY = 0x6F06, 0x6F08, 0x6F09
 CALL_TAG_DOMAIN = 0xF2
@@ -34,9 +42,10 @@ def spending_key(phrase):
     return node[:32]
 
 
-def refused(port, proof_app, caller, call):
-    """Make `call` from the app `caller`, in an emulator on `port` and the one after. Returns the
-    status the proof app ends it with, how many times it asked for more, and what it left in RAM."""
+def ended(port, proof_app, caller, call, quits):
+    """Make `call` from the app `caller`, in an emulator on `port` and the one after, and with `quits`
+    have the proof app quit in the run. Returns the status the proof app ends the call with, how many
+    times it asked for more, and what it left in RAM."""
     emulator = subprocess.Popen(
         ["speculos", "--model", "flex", "--display", "headless", "--apdu-port", str(port)]
         + ["--api-port", str(port + 1), "--seed", PHRASE]
@@ -60,6 +69,13 @@ def refused(port, proof_app, caller, call):
         asks = 0
         while (status := link.read_message(None)[1]) == OK:
             asks += 1
+            if quits and asks == QUIT_AT:
+                # Its name is no reason to stop, and the run goes on after it.
+                name, status = link.command(GET_VERSION)
+                assert status == OK and name[:1] == b"\x01", (name, status)
+            if quits and asks == QUIT_AT + 1:
+                status = link.command(QUIT)[1]
+                break
             link.write_message(bytes([CLA, CONTINUE, 0, 0, 0]))
         assert link.reconnect()
         answers = [link.command(bytes([CLA, 0, part, 0, 0]))[0] for part in range(4)]
@@ -82,11 +98,12 @@ def main():
         ("no leave to derive the keys", "other", tag, FAILED_KEY),
         ("a wrong tag", "account", bytes([tag[0] ^ 1]) + tag[1:], REFUSED_CALLER),
         ("another Bonsai public key", "account", tag, REFUSED_KEY),
+        ("a host that has it quit", "account", tag, OK),
     ]
     good = True
     with ProcessPoolExecutor() as pool:
         runs = [
-            pool.submit(refused, 9000 + 2 * i, proof_app, f"{callers}/{case[1]}.elf", key_switch + case[2])
+            pool.submit(ended, 9000 + 2 * i, proof_app, f"{callers}/{case[1]}.elf", key_switch + case[2], case[3] == OK)
             for i, case in enumerate(cases)
         ]
     for (name, _, _, expected), run in zip(cases, runs):
@@ -97,7 +114,7 @@ def main():
         print(
             f"{name}: {status:04x} after {asks} requests,"
             f" {len(left)} bytes not cleared{', with secrets' if leaked else ''}:"
-            f" {'refused' if ok else 'WRONG'}"
+            f" {'as expected' if ok else 'WRONG'}"
         )
         if not ok:
             print(left.hex())

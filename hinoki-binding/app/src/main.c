@@ -10,6 +10,7 @@
 #include "nbgl_use_case.h"
 #include "os.h"
 #include "os_io.h"
+#include "os_io_default_apdu.h"
 #include "os_io_legacy.h"
 #include "os_lib.h"
 #include "os_utils.h"
@@ -21,7 +22,7 @@
 
 // Whether another app called this one.
 static bool called;
-// Whether the user ended that app's call.
+// Whether the user, or the host, ended that app's call.
 static bool stopped;
 
 // Leaves the app, or has the other app's call end.
@@ -126,7 +127,26 @@ static int handle_event(void) {
   return io_legacy_apdu_rx(1);
 }
 
-// Waits for a command. Returns its length, or 0 once the user has stopped the call.
+// Answers one of the commands that every app has, such as the one that asks for its name, by the
+// SDK's own code. The one to quit ends a call as the user does, so that the run's secrets are
+// wiped.
+static void answer_default(int length) {
+  size_t answered = sizeof(G_io_tx_buffer) - 2;
+  os_io_apdu_post_action_t action = OS_IO_APDU_POST_ACTION_NONE;
+  bolos_err_t status =
+      os_io_handle_default_apdu(G_io_apdu_buffer, length, G_io_tx_buffer, &answered, &action);
+  if (status != SWO_SUCCESS) {
+    answered = 0;
+  }
+  U2BE_ENCODE(G_io_tx_buffer, answered, status);
+  io_legacy_apdu_tx(G_io_tx_buffer, answered + 2);
+  if (action == OS_IO_APDU_POST_ACTION_EXIT) {
+    quit();
+  }
+}
+
+// Waits for a command of this app's. Returns its length, or 0 once the user or the host has
+// stopped the call.
 int io_recv_command(void) {
   static bool started;
   if (!started) {
@@ -139,6 +159,10 @@ int io_recv_command(void) {
   int status = 0;
   while (status <= 0 && !stopped) {
     status = handle_event();
+    if (status > 0 && G_io_apdu_buffer[0] == DEFAULT_APDU_CLA) {
+      answer_default(status);
+      status = 0;
+    }
   }
   return MAX(status, 0);
 }

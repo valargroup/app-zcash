@@ -40,7 +40,7 @@ A wrong answer stops the run.
 
 - **Its own arithmetic and two of its own hashes.** The Pallas field, the binary field, BLAKE3 and BLAKE2s are in C here. The SDK has no binary field and no BLAKE2s, its BLAKE3 only gives a stream from the start, and with its field multiplication a witness took 3.8 s on a Flex against 0.73 s. A run makes 833. Key derivation, BLAKE2b, the random generator, inversion and the curve multiplication of the spending key are the SDK's.
 - **36 KB of RAM**, against the 24 KB that the guidelines plan for. This is why there is no Nano X build.
-- **The spending key stays in RAM for the whole run**, since each pass makes the witness from it again. Every way out wipes it.
+- **The spending key stays in RAM for the whole run**, since each pass makes the witness from it again. Every way out wipes it, a quit command from the host too. A crash does not, and whether the operating system clears the RAM then is a question for Ledger.
 - **No Ragger tests, and no manifest of its own.** Ragger's screen tests cover the Zcash app's side. `host/speculos.sh` runs both apps, and the proof app has only a progress screen. Where a second app of the Zcash app should live is a question for Ledger.
 
 ## Layout
@@ -94,7 +94,7 @@ host/speculos.sh flex
 | `hinoki-probe binary app/build/flex` | The same as `view` on the Flex app's own machine code, with addresses and divisions, and a list of every instruction that a secret steers | 11 branches follow a secret. Each only asks whether a check held, or whether the seeds have to be drawn again, about once in 2^52 runs. No division does |
 | `hinoki-probe skips app/build/flex` | Leaves out instructions of the Flex app's machine code, one a run, and looks in the proof and the host's records for a value without its mask or under another value's | 4 million instructions left out, no such value |
 | `host/lies.py build/run-flex` | A lying host against the Flex app in the emulator, through its session | 73 lies, all stopped. A repeated request, which is allowed, went on |
-| `caller/check.sh` | Calls from an app without the path, with a wrong tag, and for another key are refused, and leave no secret in RAM | All refused |
+| `caller/check.sh` | Calls from an app without the path, with a wrong tag, and for another key are refused. These, and a run that the host has quit, leave no secret in RAM | All as expected |
 | `probe/fuzz/run.sh` | Fuzzes the prover's code that reads the host's bytes before they are checked | 6,100 runs in two minutes, no crash |
 
 `HINOKI_SANITIZE=1` before `cargo build` in `probe/` builds the C with the address and undefined behavior sanitizers, for `hostile`.

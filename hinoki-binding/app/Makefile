@@ -40,6 +40,9 @@ ENABLE_BLUETOOTH = 1
 DISABLE_STANDARD_SNPRINTF = 1
 DEFINES += HAVE_SPRINTF
 DEFINES += NDEBUG
+# The SDK would leave the app at once when the host asks it to quit, with a run's secrets still in
+# RAM. src/main.c answers the SDK's commands instead.
+DEFINES += HAVE_BOLOS_NO_DEFAULT_APDU
 
 APP_STACK_MIN_SIZE = 6000
 
@@ -57,3 +60,5 @@ FAST = gf blake3_chunk field witness witness_bits witness_window hash_bits cell_
     gate_key gate_stage bit_stage bitz_checks bitz_stage binary_stage host_data steps \
     weight_check project_stage ring_stage trace_stage open_weights open_stage bonsai
 $(addprefix %,$(addsuffix .o,$(FAST))): CFLAGS += -O2
+# The SDK's code has a variable that only its answers to its own commands use.
+%os_io_legacy.o: CFLAGS += -Wno-unused-variable
