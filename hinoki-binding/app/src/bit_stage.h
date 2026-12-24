@@ -35,7 +35,7 @@ enum {
 typedef enum {
   BIT_STAGE_MORE,    // Passes remain.
   BIT_STAGE_DONE,    // The claim is ready.
-  BIT_STAGE_FAILED,  // A cryptographic call failed.
+  BIT_STAGE_FAILED,  // A cryptographic call failed, or a message's masks did not come out twice.
 } bit_stage_result_t;
 
 // What the verifier is left with, which the opening proves: the masked column sums, the

@@ -157,11 +157,24 @@ static void send(bit_stage_t* s, out_t* out, const void* bytes, uint32_t length)
   transcript_absorb(&s->transcript, bytes, length);
 }
 
+// Reads the masks of a message, `count` values from word `at` of the bridge's pads on, twice.
+// Returns 0, or 1 when the two differ: a glitch that skips one instruction of a read would
+// otherwise leave every value of the message without its mask.
+static int read_masks(const commit_seeds_t* seeds, uint32_t at, void* masks, uint32_t count) {
+  uint64_t again[BIT_COLUMNS];
+  uint32_t length = count * sizeof(uint64_t);
+  commit_tail(seeds, at * 16, masks, length);
+  commit_tail(seeds, at * 16, again, length);
+  int differ = os_secure_memcmp(masks, again, length) != 0;
+  explicit_bzero(again, sizeof(again));
+  return differ;
+}
+
 // Sends the column sums, each under its mask, and draws the challenges that mix them. The
-// verifier's value starts as the masked sums under their mixes.
-static void send_columns(bit_stage_t* s, const commit_seeds_t* seeds, out_t* out) {
+// verifier's value starts as the masked sums under their mixes. Returns as `read_masks`.
+static int send_columns(bit_stage_t* s, const commit_seeds_t* seeds, out_t* out) {
   uint64_t masks[BIT_COLUMNS];
-  commit_tail(seeds, COLUMN_MASKS * 16, masks, sizeof(masks));
+  int failed = read_masks(seeds, COLUMN_MASKS, masks, BIT_COLUMNS);
   for (uint32_t i = 0; i < BIT_COLUMNS; i++) {
     s->claim.columns[i] ^= masks[i] & (((uint64_t)1 << GATE_COLUMN_BITS_MAX) - 1);
     send(s, out, &s->claim.columns[i], sizeof(uint64_t));
@@ -173,15 +186,17 @@ static void send_columns(bit_stage_t* s, const commit_seeds_t* seeds, out_t* out
     fq2_add(s->claim.value, term);
   }
   explicit_bzero(masks, sizeof(masks));
+  return failed;
 }
 
 // Sends a round's message under its masks, with its proof of work, and draws its challenge.
-// The verifier's value moves through the masked round, as the prover's `eval_round`.
-static void end_round(bit_stage_t* s, const commit_seeds_t* seeds, uint32_t round, out_t* out) {
+// The verifier's value moves through the masked round, as the prover's `eval_round`. Returns
+// as `read_masks`.
+static int end_round(bit_stage_t* s, const commit_seeds_t* seeds, uint32_t round, out_t* out) {
   static const uint64_t ONE[2] = {1, 0};
   uint64_t message[2][2], term[2];
   uint64_t* at = s->claim.point[round];
-  commit_tail(seeds, (ROUND_MASKS + 2 * round) * 16, message, sizeof(message));
+  int failed = read_masks(seeds, ROUND_MASKS + 2 * round, message, 4);
   for (uint32_t i = 0; i < 2; i++) {
     fq2_add(message[i], s->sums[i]);
     send(s, out, message[i], sizeof(message[i]));
@@ -201,13 +216,16 @@ static void end_round(bit_stage_t* s, const commit_seeds_t* seeds, uint32_t roun
   fq2_add(term, message[0]);
   memcpy(s->claim.value, term, sizeof(term));
   explicit_bzero(s->sums, sizeof(s->sums));
+  return failed;
 }
 
 // Runs a round on the held tables, whose entries past `count` are zero, and folds them.
-static void held_round(bit_stage_t* s, const commit_seeds_t* seeds, uint32_t round,
+// Returns as `read_masks`.
+static int held_round(bit_stage_t* s, const commit_seeds_t* seeds, uint32_t round,
                        uint32_t count, out_t* out) {
   uint64_t second[2][2];
   uint32_t pairs = (count + 1) / 2;
+  int failed = 0;
   for (uint32_t fold_them = 0; fold_them < 2; fold_them++) {
     for (uint32_t i = 0; i < pairs; i++) {
       memset(second, 0, sizeof(second));
@@ -229,10 +247,11 @@ static void held_round(bit_stage_t* s, const commit_seeds_t* seeds, uint32_t rou
       }
     }
     if (!fold_them) {
-      end_round(s, seeds, round, out);
+      failed = end_round(s, seeds, round, out);
     }
   }
   explicit_bzero(second, sizeof(second));
+  return failed;
 }
 
 void bit_stage_start(bit_stage_t* s, const transcript_t* transcript, const gate_claim_t* gates) {
@@ -247,13 +266,14 @@ bit_stage_result_t bit_stage_pass(bit_stage_t* s, const witness_input_t* input,
                                   const commit_seeds_t* seeds, uint8_t bytes[BIT_STAGE_OUT],
                                   uint32_t* length) {
   out_t out = {bytes, 0};
+  int failed = 0;
   // The first sweep of the windows is the columns', and each after it folds once more.
   uint32_t sweep = s->pass / GATE_STAGE_WINDOWS, window = s->pass % GATE_STAGE_WINDOWS;
   if (sweep >= SWEEPS) {
     uint32_t round = BIT_STAGE_STREAMED + s->pass - SWEEPS * GATE_STAGE_WINDOWS;
     uint32_t folded = round - BIT_STAGE_STREAMED;
     uint32_t count = folded < BIT_STAGE_HELD_LOG ? 1u << (BIT_STAGE_HELD_LOG - folded) : 1;
-    held_round(s, seeds, round, count, &out);
+    failed = held_round(s, seeds, round, count, &out);
     if (round == GATE_CUBE_LOG - 1) {
       memcpy(s->claim.weight, s->held[0][0], sizeof(s->claim.weight));
     }
@@ -267,10 +287,13 @@ bit_stage_result_t bit_stage_pass(bit_stage_t* s, const witness_input_t* input,
     }
     read_slots(s, sweep == 0, sweep - 1);
     if (window == GATE_STAGE_WINDOWS - 1 && sweep == 0) {
-      send_columns(s, seeds, &out);
+      failed = send_columns(s, seeds, &out);
     } else if (window == GATE_STAGE_WINDOWS - 1 && sweep <= BIT_STAGE_STREAMED) {
-      end_round(s, seeds, sweep - 1, &out);
+      failed = end_round(s, seeds, sweep - 1, &out);
     }
+  }
+  if (failed) {
+    return BIT_STAGE_FAILED;
   }
   *length = out.length;
   return ++s->pass == BIT_STAGE_PASSES ? BIT_STAGE_DONE : BIT_STAGE_MORE;
