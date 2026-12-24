@@ -1,0 +1,78 @@
+#include "host_data.h"
+
+#include <string.h>
+
+#include "blake3_chunk.h"
+#include "os_utils.h"
+
+void host_weights_start(host_weights_t* r, host_stream_t stream, uint32_t first, uint32_t count) {
+  r->stream = stream;
+  r->offset = 16 * first;
+  r->end = 16 * (first + count);
+  r->at = r->filled = 0;
+}
+
+gf_t host_weights_next(host_weights_t* r, const host_data_t* host, int* failed) {
+  gf_t value = {0, 0};
+  if (r->at == r->filled) {
+    uint32_t length = r->end - r->offset;
+    length = length < HOST_BUFFER ? length : HOST_BUFFER;
+    if (*failed || length == 0 ||
+        host->read(host->to, r->stream, r->offset, r->buffer, length) != 0) {
+      *failed = 1;
+      return value;
+    }
+    r->offset += length;
+    r->at = 0;
+    r->filled = length;
+  }
+  memcpy(&value, r->buffer + r->at, sizeof(value));
+  r->at += sizeof(value);
+  return value;
+}
+
+// A record on its way: the stream and the index, the bytes, and the tag.
+typedef struct {
+  uint32_t header[2];
+  uint8_t bytes[HOST_BUFFER + HOST_TAG];
+} record_t;
+
+// Sets `tag` for a record of `length` bytes: a keyed hash of its header and bytes.
+static void record_tag(record_t* r, const uint8_t key[32], host_stream_t stream, uint32_t index,
+                       uint32_t length, uint8_t tag[HOST_TAG]) {
+  blake3_chunk_t mode;
+  blake3_chunk_keyed(&mode, key);
+  r->header[0] = (uint32_t)stream;
+  r->header[1] = index;
+  blake3_chunk_output(&mode, (const uint8_t*)r, sizeof(r->header) + length, 0, tag, HOST_TAG);
+  explicit_bzero(&mode, sizeof(mode));
+}
+
+int host_record_put(const host_data_t* host, const uint8_t key[32], host_stream_t stream,
+                    uint32_t index, const void* data, uint32_t length) {
+  record_t r;
+  if (length > HOST_BUFFER) {
+    return 1;
+  }
+  memcpy(r.bytes, data, length);
+  record_tag(&r, key, stream, index, length, r.bytes + length);
+  return host->write(host->to, stream, index * (length + HOST_TAG), r.bytes, length + HOST_TAG) != 0;
+}
+
+int host_record_get(const host_data_t* host, const uint8_t key[32], host_stream_t stream,
+                    uint32_t index, void* data, uint32_t length) {
+  record_t r;
+  uint8_t tag[HOST_TAG];
+  // A caller that goes on after a failure works with zeros, not with what its memory held.
+  memset(data, 0, length);
+  if (length > HOST_BUFFER ||
+      host->read(host->to, stream, index * (length + HOST_TAG), r.bytes, length + HOST_TAG) != 0) {
+    return 1;
+  }
+  record_tag(&r, key, stream, index, length, tag);
+  if (os_secure_memcmp(tag, r.bytes + length, HOST_TAG) != 0) {
+    return 1;
+  }
+  memcpy(data, r.bytes, length);
+  return 0;
+}
