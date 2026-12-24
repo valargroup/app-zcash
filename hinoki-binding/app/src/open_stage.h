@@ -65,7 +65,7 @@ typedef struct {
   gf_t point[OPEN_FOLDS];          // The first level's challenges,
   gf_t eq[1 << OPEN_FOLDS];        // the weights they give a word's place in its fold,
   gf_t second[OPEN_SECOND_FOLDS];  // and the second level's challenges.
-  uint32_t phase, next;
+  uint32_t phase;
   uint32_t fold;     // The first level's folds done.
   uint32_t window;   // The phase's passes or steps done.
   uint32_t first;    // The first of the message's words in the window.
@@ -120,5 +120,9 @@ void open_stage_start(open_stage_t* s, const trace_claim_t* claim, const uint8_t
 open_stage_result_t open_stage_pass(open_stage_t* s, const witness_input_t* input,
                                     const commit_seeds_t* seeds, uint8_t out[OPEN_STAGE_OUT],
                                     uint32_t* length);
+
+// Where the stage's own state is. Each pass takes it further on. A stage that has failed is at
+// zero.
+uint32_t open_stage_at(const open_stage_t* s);
 
 #endif

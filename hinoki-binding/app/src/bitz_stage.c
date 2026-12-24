@@ -698,6 +698,21 @@ bitz_stage_result_t bitz_stage_pass(bitz_stage_t* s, const witness_input_t* inpu
   return failed ? BITZ_STAGE_FAILED : done ? BITZ_STAGE_DONE : BITZ_STAGE_MORE;
 }
 
+uint32_t bitz_stage_at(const bitz_stage_t* s) {
+  if (!s->folded) {
+    return s->pass;
+  }
+  // A sweep binds two row coordinates while a layer has more than three, then one, and the
+  // layer's last sweep takes the last two and the lanes'.
+  uint32_t sweeps = (s->bound + 1) / 2, rounds = s->bound;
+  for (uint32_t layer = 0; layer < s->layer; layer++) {
+    uint32_t rows = layer == 0 ? 0 : layer - 1;
+    sweeps += 1 + (rows > 2 ? (rows - 1) / 2 : 0);
+    rounds += rows + BITZ_LANE_LOG + (layer != 0);
+  }
+  return s->round == rounds ? WINDOWS + sweeps * BITZ_SWEEP_PASSES + s->pass : UINT32_MAX;
+}
+
 void bitz_stage_end(bitz_stage_t* s, bitz_claim_t* claim, transcript_t* opening) {
   *opening = s->opening;
   memcpy(claim->point, s->lanes, sizeof(s->lanes));

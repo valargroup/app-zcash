@@ -1,0 +1,35 @@
+// For `hinoki-probe glitch`: puts a counter of a stage back to where it was before the stage's
+// last pass moved it on, as a skipped store leaves it. The stage's next pass would then send a
+// second value under a mask that it has used.
+
+#include "../app/src/prove.h"
+
+// Called before each pass of `stage`. Does glitch `which` once its place comes, and returns
+// whether it did.
+int glitch(prove_t* p, uint32_t stage, uint32_t which) {
+  bit_stage_t* bits = &p->rest.claims.stage.bit;
+  bitz_stage_t* bitz = &p->rest.claims.stage.bitz;
+  binary_stage_t* binary = &p->rest.claims.stage.late.stage.binary;
+  ring_stage_t* ring = &p->rest.claims.stage.late.stage.ring;
+  open_stage_t* open = &p->rest.open;
+#define ONCE(at, when, back) return stage == (at) && (when) ? ((back), 1) : 0
+  switch (which) {
+    case 0:  // The columns' sums, which the pass masks in place, would lose their masks.
+      ONCE(PROVE_BITS, bits->pass == GATE_STAGE_WINDOWS, bits->pass--);
+    case 1:  // The folds would be announced again.
+      ONCE(PROVE_BITZ, bitz->folded, bitz->folded = 0);
+    case 2:  // The next round would take the last one's masks.
+      ONCE(PROVE_BITZ, bitz->round != 0, bitz->round--);
+    case 3:
+      ONCE(PROVE_BITZ, bitz->layer == 2, bitz->layer--);
+    case 4:
+      ONCE(PROVE_BINARY, binary->round != 0, binary->round--);
+    case 5:
+      ONCE(PROVE_RING, ring->sweep != 0, ring->sweep--);
+    case 6:  // The opening would send more sums of the message than it has pads for.
+      ONCE(PROVE_OPEN, open->fold == 1, open->fold--);
+    default:
+      return 0;
+  }
+#undef ONCE
+}

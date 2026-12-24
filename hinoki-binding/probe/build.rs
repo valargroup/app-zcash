@@ -97,6 +97,14 @@ fn main() {
     // Its transcripts ignore their messages, but for the one that hashes the schedule. It is built
     // with no optimization, which keeps every branch the source has, and with a call at each branch
     // (view/edges.c).
+    println!("cargo:rerun-if-changed=glitch.c");
+    cc::Build::new()
+        .file("glitch.c")
+        .define("WITNESS_TABLE", None)
+        .include("sdk")
+        .include("..")
+        .include("../rt")
+        .compile("glitch");
     println!("cargo:rerun-if-changed=view");
     let names = Command::new("nm")
         .args(["--extern-only", "--defined-only"])

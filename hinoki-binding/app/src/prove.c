@@ -38,33 +38,56 @@ static int emit(const prove_link_t* link, int second, const uint8_t* bytes, uint
   return length != 0 && link->proof(link->to, second, bytes, length);
 }
 
+// Whether one of the 32-byte seeds is all zeros, as each is when a glitch skips the call that
+// draws them. Every mask would then be known.
+static int unseeded(const prove_seeds_t* seeds) {
+  const uint8_t* bytes = (const uint8_t*)seeds;
+  int missing = 0;
+  for (uint32_t at = 0; at < sizeof(*seeds); at += 32) {
+    uint8_t any = 0;
+    for (uint32_t i = 0; i < 32; i++) {
+      any |= bytes[at + i];
+    }
+    missing |= any == 0;
+  }
+  return missing;
+}
+
 // The stages in the proof's order. Returns as prove_run. A stage that takes passes says 0 for
 // more and 1 when it is done, and anything else stops the run: that includes the commit
 // stage's ask for other seeds, about once in 2^52 runs, which a new run draws.
+//
+// A mask hides one value. A stage that runs a pass again, or takes a mask again, because a
+// glitch kept its counter from moving would send a second value under it, and the two give
+// their difference away. So the passes are counted here too, and before a pass's bytes leave,
+// the stage's own state must be at that count.
 static int stages(prove_t* p, const witness_input_t* input, const prove_seeds_t* seeds,
                   const prove_link_t* link) {
   const commit_seeds_t* commit = &seeds->commit;
   const host_data_t* host = &link->host;
   uint32_t length, written = 0;
   int result;
-#define PASSES(stage, call, second)                     \
-  do {                                                  \
-    length = 0;                                         \
-    if (link->pass(link->to, stage)) {                  \
-      return 1 + stage;                                 \
-    }                                                   \
-    result = (int)(call);                               \
-    if (emit(link, second, p->out, length, &written)) { \
-      return 1 + stage;                                 \
-    }                                                   \
-  } while (result == 0);                                \
-  if (result != 1) {                                    \
-    return 1 + stage;                                   \
+#define PASSES(stage, passes, call, at, second)               \
+  for (uint32_t done = 1; done <= (passes); done++) {         \
+    length = 0;                                               \
+    if (link->pass(link->to, stage)) {                        \
+      return 1 + stage;                                       \
+    }                                                         \
+    result = (int)(call);                                     \
+    if (result != (done == (passes)) || (at) != done ||       \
+        emit(link, second, p->out, length, &written)) {       \
+      return 1 + stage;                                       \
+    }                                                         \
+  }
+
+  if (unseeded(seeds)) {
+    return 1 + PROVE_COMMIT;
   }
 
   commit_stage_t* committing = &p->rest.claims.stage.commit;
   commit_stage_start(committing, commit);
-  PASSES(PROVE_COMMIT, commit_stage_pass(committing, input, commit), 0);
+  PASSES(PROVE_COMMIT, COMMIT_STAGE_PASSES, commit_stage_pass(committing, input, commit),
+         committing->pass, 0);
   commit_stage_end(committing, p->root, p->values);
   if (link->proof(link->to, 0, p->root, 32) || link->proof(link->to, 0, commit->mixer, 32) ||
       link->proof(link->to, 0, p->values, 32)) {
@@ -78,7 +101,7 @@ static int stages(prove_t* p, const witness_input_t* input, const prove_seeds_t*
   uint64_t nonce;
   uint32_t size = GATE_STAGE_PROOF;
   gate_stage_start(gates, p->root, p->values);
-  PASSES(PROVE_GATES, gate_stage_pass(gates, input, commit), 0);
+  PASSES(PROVE_GATES, GATE_STAGE_PASSES, gate_stage_pass(gates, input, commit), gates->pass, 0);
   memcpy(head, &gates->nonce, 8);
   memcpy(head + 8, &size, 4);
   if (link->proof(link->to, 0, head, sizeof(head)) ||
@@ -89,7 +112,8 @@ static int stages(prove_t* p, const witness_input_t* input, const prove_seeds_t*
 
   bit_stage_t* bits = &p->rest.claims.stage.bit;
   bit_stage_start(bits, &p->transcript, &p->first.gates);
-  PASSES(PROVE_BITS, bit_stage_pass(bits, input, commit, p->out, &length), 0);
+  PASSES(PROVE_BITS, BIT_STAGE_PASSES, bit_stage_pass(bits, input, commit, p->out, &length),
+         bits->pass, 0);
   bit_stage_end(bits, &p->transcript, &p->rest.claims.bits);
 
   // The opening's first stream, after its length. Its transcript starts from a context the
@@ -104,7 +128,8 @@ static int stages(prove_t* p, const witness_input_t* input, const prove_seeds_t*
     return 1 + PROVE_BITZ;
   }
   written = 0;
-  PASSES(PROVE_BITZ, bitz_stage_pass(bitz, input, commit, host, p->out, &length), 0);
+  PASSES(PROVE_BITZ, BITZ_STAGE_PASSES,
+         bitz_stage_pass(bitz, input, commit, host, p->out, &length), bitz_stage_at(bitz), 0);
   if (written != BITZ_STAGE_PROOF) {
     return 1 + PROVE_BITZ;
   }
@@ -114,7 +139,8 @@ static int stages(prove_t* p, const witness_input_t* input, const prove_seeds_t*
   if (binary_stage_start(binary, &p->transcript, input)) {
     return 1 + PROVE_BINARY;
   }
-  PASSES(PROVE_BINARY, binary_stage_pass(binary, commit, p->out, &length), 1);
+  PASSES(PROVE_BINARY, BINARY_STAGE_PASSES, binary_stage_pass(binary, commit, p->out, &length),
+         binary->round, 1);
   binary_stage_end(binary, &p->rest.claims.stage.late.binary, &p->transcript);
 
   if (link->pass(link->to, PROVE_PROJECT) ||
@@ -126,7 +152,8 @@ static int stages(prove_t* p, const witness_input_t* input, const prove_seeds_t*
   ring_stage_t* ring = &p->rest.claims.stage.late.stage.ring;
   ring_stage_start(ring, &p->transcript, &p->first.gates, &p->rest.claims.bits,
                    &p->rest.claims.bitz, &p->rest.claims.project);
-  PASSES(PROVE_RING, ring_stage_pass(ring, input, commit, host, p->out, &length), 1);
+  PASSES(PROVE_RING, RING_STAGE_PASSES,
+         ring_stage_pass(ring, input, commit, host, p->out, &length), ring_stage_at(ring), 1);
   ring_stage_end(ring, &p->rest.claims.stage.late.ring, &p->transcript);
 
   // The gate stage's claim is done with, and the packing's takes its place.
@@ -140,12 +167,25 @@ static int stages(prove_t* p, const witness_input_t* input, const prove_seeds_t*
     return 1 + PROVE_TRACE;
   }
 
-  // Every other claim is done with, and the opening takes their place.
+  // Every other claim is done with, and the opening takes their place. Its passes depend on
+  // the rows it opens, so each has to leave it further on than the last did.
   open_stage_start(&p->rest.open, &p->first.trace, p->root, commit->mixer, p->values,
                    seeds->salts, host, seeds->tags);
-  PASSES(PROVE_OPEN, open_stage_pass(&p->rest.open, input, commit, p->out, &length), 1);
+  uint32_t at = 0, before;
+  do {
+    length = 0;
+    if (link->pass(link->to, PROVE_OPEN)) {
+      return 1 + PROVE_OPEN;
+    }
+    before = at;
+    result = open_stage_pass(&p->rest.open, input, commit, p->out, &length);
+    at = open_stage_at(&p->rest.open);
+    if (at <= before || emit(link, 1, p->out, length, &written)) {
+      return 1 + PROVE_OPEN;
+    }
+  } while (result == OPEN_STAGE_MORE);
 #undef PASSES
-  return 0;
+  return result == OPEN_STAGE_DONE ? 0 : 1 + PROVE_OPEN;
 }
 
 int prove_run(prove_t* p, const witness_input_t* input, const prove_seeds_t* seeds,

@@ -6,6 +6,7 @@
 #include "os_utils.h"
 #include "witness_bits.h"
 
+// In the order they run.
 enum {
   PHASE_ABSORB,    // The transcript takes the claim's weights.
   PHASE_FOLD,      // The first level's folds.
@@ -15,10 +16,14 @@ enum {
   PHASE_ROWS,      // The first tree again, for the rows the level opens.
   PHASE_SIBLINGS,  // The hashes beside the opened rows' paths, back from the host.
   PHASE_SALTS,
-  PHASE_BATCH,        // The opened rows join the weights.
-  PHASE_SECOND,       // The second level's folds.
-  PHASE_FINAL,        // The message they leave.
+  PHASE_BATCH,  // The opened rows join the weights.
+  PHASE_BATCH_MESSAGE,
+  PHASE_SECOND,  // The second level's folds.
+  PHASE_FINAL,   // The message they leave.
+  PHASE_FINAL_MESSAGE,
   PHASE_SECOND_ROWS,  // The second tree again.
+  PHASE_SECOND_SIBLINGS,
+  PHASE_SECOND_SALTS,
   PHASE_DONE,
 };
 
@@ -240,7 +245,7 @@ static void absorb_pass(open_stage_t* s, const commit_seeds_t* seeds) {
     s->work.folds.scalars[i] = exchange_draw(&s->stream);
     s->claim = gf_add(s->claim, gf_mul(s->work.folds.scalars[i], s->pins[i]));
   }
-  s->phase = PHASE_FOLD;
+  s->phase++;
   s->window = 0;
 }
 
@@ -384,7 +389,7 @@ static void fold_pass(open_stage_t* s, const witness_input_t* input,
     }
     fold_end(s);
     if (s->fold == OPEN_FOLDS) {
-      s->phase = PHASE_WEIGHTS;
+      s->phase++;
     }
   }
 }
@@ -407,8 +412,7 @@ static void weights_pass(open_stage_t* s, const commit_seeds_t* seeds) {
             s->work.folds.scalars[row]);
   }
   s->failed |= s->work.folds.weights.lost;
-  s->phase = PHASE_MESSAGE;
-  s->next = PHASE_TREE;
+  s->phase++;
 }
 
 // Makes the message the first level's folds leave, 2^9 words, in place of what the phase
@@ -419,7 +423,7 @@ static void message_pass(open_stage_t* s, const witness_input_t* input,
   s->first = 0;
   s->into = s->work.second.message;
   write_message(s, input, seeds, window_add, s);
-  s->phase = s->next;
+  s->phase++;
   s->window = 0;
 }
 
@@ -469,7 +473,7 @@ static void tree_pass(open_stage_t* s) {
     exchange_field(&s->stream, s->pins[i]);
   }
   exchange_grind(&s->stream, OPENING_QUERY_WORK);
-  s->phase = PHASE_ROWS;
+  s->phase++;
   s->window = 0;
   s->level = 0;
 }
@@ -509,7 +513,7 @@ static void rows_end(open_stage_t* s) {
   commit_root_t* tree = level_tree(s);
   s->failed |= tree->lost | (memcmp(commit_root_end(tree), s->root[s->level], 32) != 0);
   s->count = commit_root_siblings(level_opened(s), OPENING_QUERIES[s->level]);
-  s->phase = PHASE_SIBLINGS;
+  s->phase++;
   s->window = 0;
 }
 
@@ -565,7 +569,7 @@ static void siblings_pass(open_stage_t* s) {
     exchange_write(&s->stream, hash, 32);
   }
   if (s->window == s->count) {
-    s->phase = PHASE_SALTS;
+    s->phase++;
     s->window = 0;
   }
 }
@@ -579,7 +583,7 @@ static void salts_pass(open_stage_t* s) {
     exchange_write(&s->stream, salt, 32);
   }
   if (s->window == count) {
-    s->phase = s->level == 0 ? PHASE_BATCH : PHASE_DONE;
+    s->phase++;
   }
 }
 
@@ -603,8 +607,7 @@ static void batch_pass(open_stage_t* s) {
     row_factors(&s->basis, factors, SECOND_LOG, 0, pin ? s->pin_points[i] : point);
     row_add(s->held, factors, SECOND_LOG, scale);
   }
-  s->phase = PHASE_MESSAGE;
-  s->next = PHASE_SECOND;
+  s->phase++;
 }
 
 // A fold of the second level, on the message and the weights where they are.
@@ -649,7 +652,7 @@ static void second_pass(open_stage_t* s) {
   }
   s->second[s->window] = x;
   if (++s->window == OPEN_SECOND_FOLDS) {
-    s->phase = PHASE_FINAL;
+    s->phase++;
     s->window = 0;
   }
   explicit_bzero(sums, sizeof(sums));
@@ -672,8 +675,7 @@ static void final_pass(open_stage_t* s) {
   }
   sum = gf_add(sum, s->claim);
   s->failed |= !gf_is_zero(sum);
-  s->phase = PHASE_MESSAGE;
-  s->next = PHASE_SECOND_ROWS;
+  s->phase++;
 }
 
 // A pass of the second tree's second run: its rows until one that the level opens, which the
@@ -742,6 +744,8 @@ open_stage_result_t open_stage_pass(open_stage_t* s, const witness_input_t* inpu
       weights_pass(s, seeds);
       break;
     case PHASE_MESSAGE:
+    case PHASE_BATCH_MESSAGE:
+    case PHASE_FINAL_MESSAGE:
       message_pass(s, input, seeds);
       break;
     case PHASE_TREE:
@@ -751,9 +755,11 @@ open_stage_result_t open_stage_pass(open_stage_t* s, const witness_input_t* inpu
       rows_pass(s, input, seeds);
       break;
     case PHASE_SIBLINGS:
+    case PHASE_SECOND_SIBLINGS:
       siblings_pass(s);
       break;
     case PHASE_SALTS:
+    case PHASE_SECOND_SALTS:
       salts_pass(s);
       break;
     case PHASE_BATCH:
@@ -776,9 +782,11 @@ open_stage_result_t open_stage_pass(open_stage_t* s, const witness_input_t* inpu
     explicit_bzero(s, sizeof(*s));
     return OPEN_STAGE_FAILED;
   }
-  if (s->phase == PHASE_DONE) {
-    explicit_bzero(s, sizeof(*s));
-    return OPEN_STAGE_DONE;
-  }
-  return OPEN_STAGE_MORE;
+  return s->phase == PHASE_DONE ? OPEN_STAGE_DONE : OPEN_STAGE_MORE;
+}
+
+uint32_t open_stage_at(const open_stage_t* s) {
+  // A pass that writes a row and has another due stays at its window.
+  uint32_t row = s->pending ? s->emitted : 0;
+  return s->phase << 26 | s->fold << 22 | s->window << 10 | row;
 }

@@ -1035,6 +1035,8 @@ What the host does for this prover, all of it public and all of it checked on th
 
 `app/src/prove.c` runs the stages in the proof's order, from a key and a run's seeds (`prove_run`). It hands its caller the proof's bytes, calls it before each pass, and asks it for the host's data.
 
+It also guards against a glitch. A mask hides one value, so a stage that runs a pass again because a skipped instruction left its counter where it was would send a second value under the same mask. `prove.c` counts the passes itself, and before a pass's bytes leave, the stage's own state has to be at that count. For BitZ and the ring switch that includes the round or sweep that picks the masks. The opening's passes depend on the rows it opens, so there each pass has to take the state further on. A run does not start if one of its seeds is all zeros, as it is when the call that draws them is skipped. `hinoki-probe glitch` puts seven of the counters back, one at a time, and checks that nothing more is sent. It takes 12 seconds, and `sim/check.sh` runs it. What it leaves open is under Limits.
+
 The stages' states take turns in one block of memory, 24,520 bytes on the Flex's processor. So do the claims the stages leave, each kept until the last stage that reads it.
 
 | Claim | Bytes | Written by | Last read by |

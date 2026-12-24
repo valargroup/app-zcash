@@ -136,6 +136,10 @@ bitz_stage_result_t bitz_stage_pass(bitz_stage_t* s, const witness_input_t* inpu
                                     const commit_seeds_t* seeds, const host_data_t* host,
                                     uint8_t out[BITZ_STAGE_OUT], uint32_t* length);
 
+// The passes done, by where the stage's own state is, or UINT32_MAX when the rounds, which pick
+// the masks, are not at the same place.
+uint32_t bitz_stage_at(const bitz_stage_t* s);
+
 // Writes the claim once the stage is done, and the transcript of the opening's second stream,
 // which has taken all of this one. Forgets the rest.
 void bitz_stage_end(bitz_stage_t* s, bitz_claim_t* claim, transcript_t* opening);

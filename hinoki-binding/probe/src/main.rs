@@ -17,6 +17,7 @@
 //!   hinoki-probe same [count] [processes]
 //!   hinoki-probe upstream [count] [processes]
 //!   hinoki-probe hostile [processes]
+//!   hinoki-probe glitch
 //!   hinoki-probe bonsai <count>
 //!
 //! `witness` checks the app's witness.c, built both ways, against the statement for that many
@@ -27,7 +28,8 @@
 //! hash_sites.h, and `steps` its cell_steps.h. `gates` writes the app's gate_steps.h and `program`
 //! its gate_program.h. `stages` runs the prover core on this machine for that many made-up keys
 //! and checks the bytes the app's stages after the commitment write against its proofs. `view`
-//! checks that what the app's prove.c shows its host does not follow its secrets. `same` checks
+//! checks that what the app's prove.c shows its host does not follow its secrets. `glitch` checks
+//! that it stops when a stage's counter has not moved, or a seed was not drawn. `same` checks
 //! prove.c's proofs against the core's for that many keys, and `upstream` against the proofs of
 //! halo2's own device prover and prove.c's hashing of its seeds. `hostile` runs prove.c on a host
 //! that lies. `bonsai` checks the Bonsai public key the app's bonsai.c works out against the Zcash
@@ -902,6 +904,66 @@ const STAGES: [&str; 9] = [
     "Opening of the commitment",
 ];
 
+/// The key and the set of seeds of each run that `view` compares: the first, two with other
+/// seeds, two with other keys.
+const VIEW_RUNS: [(usize, u8); 5] = [(0, 0), (0, 1), (0, 2), (1, 0), (2, 0)];
+
+/// A set of their seeds: commit_message.h's, with the mixer's fourth, then prove.h's three.
+fn view_seeds(set: u8) -> [[u8; 32]; 9] {
+    let seed = |i| *blake3::Hasher::new().update(b"a view seed").update(&[set, i as u8]).finalize().as_bytes();
+    let mut seeds: [[u8; 32]; 9] = core::array::from_fn(seed);
+    seeds[3] = [0x3c; 32];
+    seeds
+}
+
+/// Checks that prove.c stops after a glitch that would have it use a mask twice, in the stage
+/// where it happens and before it sends another byte, and that it does not start with a seed
+/// of zeros.
+fn check_glitches() -> bool {
+    let core = core_key();
+    let steps = hinoki::STEPS.get().expect("the step stream");
+    let addresses = core.binary_addresses();
+    let (key, _, _) = made_up().next().expect("a key");
+    let (_, extra, message) = inputs(0);
+    let run = |seeds: &_, glitch| {
+        sdk::app_run(key, extra, message, seeds, &mut sdk::Host::new(steps, &addresses), glitch)
+    };
+    let seeds = view_seeds(0);
+    let honest = run(&seeds, None);
+    let mut good = honest.stopped == 0;
+    // glitch.c's, and the stage of each.
+    let glitches = [
+        ("the column sums' pass again", 2),
+        ("the folds again", 3),
+        ("a round's masks again", 3),
+        ("a layer again", 3),
+        ("a round again", 4),
+        ("a sweep again", 6),
+        ("a fold again", 8),
+    ];
+    for (which, (name, stage)) in (0..).zip(glitches) {
+        let run = run(&seeds, Some(which));
+        let sent = run.head.len() + run.second.len();
+        let stopped = run.stopped == stage + 1
+            && run.glitched == Some(sent)
+            && honest.head.starts_with(&run.head)
+            && honest.second.starts_with(&run.second);
+        let after = run.glitched.map(|before| sent - before);
+        println!("{}, {name}: {} sent after it, {}", STAGES[stage as usize], after.map_or("never came,".into(), |n| format!("{n} bytes")),
+            if stopped { "stopped" } else { "NOT STOPPED" });
+        good &= stopped;
+    }
+    let refused = (0..seeds.len()).filter(|&zero| {
+        let mut seeds = seeds;
+        seeds[zero] = [0; 32];
+        let run = run(&seeds, None);
+        run.stopped == 1 && run.head.is_empty()
+    });
+    let refused = refused.count();
+    println!("a seed of zeros: {refused} of {} refused", seeds.len());
+    good && refused == seeds.len()
+}
+
 /// Checks that what prove.c shows its host does not follow its secrets. Runs the view build,
 /// whose challenges ignore the prover's messages, for one key and set of seeds, for two other
 /// sets of secret seeds and for two other spending keys, with the public inputs and the
@@ -922,18 +984,10 @@ fn check_view(calls: Option<&Path>) -> bool {
     let addresses = core.binary_addresses();
     let keys: Vec<_> = made_up().map(|(key, _, _)| key).take(3).collect();
     let (_, extra, message) = inputs(0);
-    // commit_message.h's seeds, with the mixer's fourth, then prove.h's three.
-    let seeds = |set: u8| -> [[u8; 32]; 9] {
-        let seed = |i| *blake3::Hasher::new().update(b"a view seed").update(&[set, i as u8]).finalize().as_bytes();
-        let mut seeds: [[u8; 32]; 9] = core::array::from_fn(seed);
-        seeds[3] = [0x3c; 32];
-        seeds
-    };
-    // The key and the seeds of each run: the first, two with other seeds, two with other keys.
     // One at a time: the app's witness keeps its state in a static.
-    let runs = [(0, 0), (0, 1), (0, 2), (1, 0), (2, 0)];
+    let runs = VIEW_RUNS;
     let run = |(key, set): (usize, u8)| {
-        sdk::app_view(keys[key], extra, message, &seeds(set), steps, &addresses)
+        sdk::app_view(keys[key], extra, message, &view_seeds(set), steps, &addresses)
     };
     let views: Vec<_> = runs.into_iter().map(run).collect();
     let stopped: Vec<_> = views.iter().filter_map(|view| view.as_ref().err()).collect();
@@ -1739,6 +1793,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("view") => ExitCode::from(u8::from(!check_view(args.get(2).map(Path::new)))),
+        Some("glitch") => ExitCode::from(u8::from(!check_glitches())),
         Some("stages") => {
             let count = args.get(2).map_or(1, |count| count.parse().expect("a count"));
             if check_stages(count) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
@@ -1795,6 +1850,7 @@ fn main() -> ExitCode {
             eprintln!("       hinoki-probe same [count] [processes]");
             eprintln!("       hinoki-probe upstream [count] [processes]");
             eprintln!("       hinoki-probe hostile [processes]");
+            eprintln!("       hinoki-probe glitch");
             eprintln!("       hinoki-probe bonsai <count>");
             ExitCode::from(2)
         }

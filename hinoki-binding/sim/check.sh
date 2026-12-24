@@ -26,6 +26,8 @@ probe/target/release/hinoki-probe bonsai 300
 probe/target/release/hinoki-probe commit 2
 # The app's stages after the commitment, against the bytes of the prover's own proof.
 probe/target/release/hinoki-probe stages 2
+# prove.c after a glitch that would have a stage use a mask twice.
+probe/target/release/hinoki-probe glitch
 probe/target/release/hinoki-probe gates | cmp - app/src/gate_steps.h && echo "gate_steps.h: up to date"
 probe/target/release/hinoki-probe program | cmp - app/src/gate_program.h && echo "gate_program.h: up to date"
 probe/target/release/hinoki-probe layout | cmp - app/src/commit_layout.h && echo "commit_layout.h: up to date"

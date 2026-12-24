@@ -132,6 +132,10 @@ ring_stage_result_t ring_stage_pass(ring_stage_t* s, const witness_input_t* inpu
                                     const commit_seeds_t* seeds, const host_data_t* host,
                                     uint8_t out[RING_STAGE_OUT], uint32_t* length);
 
+// The passes done, or UINT32_MAX when the sweeps, which pick the masks, are not at the same
+// place.
+uint32_t ring_stage_at(const ring_stage_t* s);
+
 // Writes the claim once the stage is done, and the stream's transcript. Forgets the rest.
 void ring_stage_end(ring_stage_t* s, ring_claim_t* claim, transcript_t* opening);
 

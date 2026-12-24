@@ -979,10 +979,16 @@ struct Link {
 /// What a run of prove.c hands over: the proof's bytes before the opening's second stream,
 /// that stream's, and the passes each stage took.
 #[derive(Default)]
-struct Run {
-    head: Vec<u8>,
-    second: Vec<u8>,
-    passes: [u32; 9],
+pub struct Run {
+    pub head: Vec<u8>,
+    pub second: Vec<u8>,
+    pub passes: [u32; 9],
+    /// What `prove_run` returned.
+    pub stopped: i32,
+    /// The bytes handed over before the run's glitch, once it has come.
+    pub glitched: Option<usize>,
+    /// Which of ../glitch.c's glitches to do, and the run's memory.
+    glitch: Option<(u32, *mut c_void)>,
 }
 
 /// Keeps the proof's next bytes.
@@ -994,14 +1000,22 @@ extern "C" fn run_proof(to: *mut c_void, second: i32, bytes: *const u8, length: 
     0
 }
 
-/// Counts a stage's pass.
+/// Counts a stage's pass, and does the run's glitch if this is its place.
 extern "C" fn run_pass(to: *mut c_void, stage: u32) -> i32 {
-    // SAFETY: the app passes the run it was given.
-    unsafe { (*to.cast::<Run>()).passes[stage as usize] += 1 };
+    // SAFETY: the app passes the run it was given, whose memory is the app's.
+    unsafe {
+        let run = &mut *to.cast::<Run>();
+        run.passes[stage as usize] += 1;
+        if run.glitched.is_none() && run.glitch.is_some_and(|(which, memory)| glitch(memory, stage, which) != 0) {
+            run.glitched = Some(run.head.len() + run.second.len());
+        }
+    }
     0
 }
 
 extern "C" {
+    /// ../glitch.c's.
+    fn glitch(memory: *mut c_void, stage: u32, which: u32) -> i32;
     /// Returns 0, or one more than the stage that stopped.
     fn prove_run(memory: *mut c_void, input: *const Input, seeds: *const [[u8; 32]; 9], link: *const Link) -> i32;
     /// Makes a run's seeds of what was drawn for them, in place.
@@ -1022,9 +1036,36 @@ pub fn app_seeds(
     seeds
 }
 
+/// A run of the app's prove.c for a key, with one of ../glitch.c's glitches or none. `seeds`
+/// are prove.h's `prove_seeds_t`: commit_message.h's six, the seed of the second tree's salts,
+/// the point of the weights' check and the key of the tags.
+pub fn app_run(
+    key: [u8; 32],
+    extra: [u8; 36],
+    signed_message: [u8; 32],
+    seeds: &[[u8; 32]; 9],
+    host: &mut Host,
+    glitch: Option<u32>,
+) -> Run {
+    let input = Input::new(key, extra, signed_message);
+    // More room than prove.h's `prove_t`, aligned as it is.
+    let mut memory = vec![0u64; 8192];
+    let memory = memory.as_mut_ptr().cast();
+    let mut run = Run { glitch: glitch.map(|which| (which, memory)), ..Run::default() };
+    let link = Link {
+        host: HostData::new(host),
+        proof: run_proof,
+        pass: run_pass,
+        to: (&mut run as *mut Run).cast(),
+    };
+    // SAFETY: the memory has room, and the input, the seeds and the link are laid out as the
+    // app's.
+    run.stopped = unsafe { prove_run(memory, &input, seeds, &link) };
+    run
+}
+
 /// The proof the app's prove.c writes for a key, and the passes each of its stages took, or
-/// `None` when it stops. `seeds` are prove.h's `prove_seeds_t`: commit_message.h's six, the
-/// seed of the second tree's salts, the point of the weights' check and the key of the tags.
+/// `None` when it stops. The arguments are `app_run`'s.
 pub fn app_prove(
     key: [u8; 32],
     extra: [u8; 36],
@@ -1032,20 +1073,8 @@ pub fn app_prove(
     seeds: &[[u8; 32]; 9],
     host: &mut Host,
 ) -> Option<(Vec<u8>, [u32; 9])> {
-    let input = Input::new(key, extra, signed_message);
-    let mut run = Run::default();
-    let link = Link {
-        host: HostData::new(host),
-        proof: run_proof,
-        pass: run_pass,
-        to: (&mut run as *mut Run).cast(),
-    };
-    // More room than prove.h's `prove_t`, aligned as it is.
-    let mut memory = vec![0u64; 8192];
-    // SAFETY: the memory has room, and the input, the seeds and the link are laid out as the
-    // app's.
-    let stopped = unsafe { prove_run(memory.as_mut_ptr().cast(), &input, seeds, &link) };
-    let Run { mut head, second, passes } = run;
+    let Run { mut head, second, passes, stopped, .. } =
+        app_run(key, extra, signed_message, seeds, host, None);
     head.extend((second.len() as u32).to_le_bytes());
     head.extend(second);
     (stopped == 0).then_some((head, passes))

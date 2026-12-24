@@ -460,6 +460,10 @@ ring_stage_result_t ring_stage_pass(ring_stage_t* s, const witness_input_t* inpu
   return s->failed ? RING_STAGE_FAILED : s->sweep == RING_SWEEPS ? RING_STAGE_DONE : RING_STAGE_MORE;
 }
 
+uint32_t ring_stage_at(const ring_stage_t* s) {
+  return s->sweep == s->pass / RING_WINDOWS ? s->pass : UINT32_MAX;
+}
+
 void ring_stage_end(ring_stage_t* s, ring_claim_t* claim, transcript_t* opening) {
   *claim = s->claim;
   *opening = s->stream.transcript;
