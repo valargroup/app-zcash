@@ -7,8 +7,9 @@
 # Needs both apps built for the model, the Zcash app by `cargo ledger build <model>` in the
 # repository's root, and data/ from probe/build.sh. The emulated device has Speculos's published
 # test seed. host/approve.py approves on its screen, which a touch model needs to have.
-# TAMPER=steps spoils a byte of the schedule, which the app must notice. REJECT=<pair, review or run>
-# says no to the pairing, or to the key switch in the Zcash app's review, or stops the proof.
+# TAMPER=steps spoils a byte of the schedule, which the app must notice. REJECT=<pair, prepare, review
+# or run> says no to the pairing, or to preparing a key switch, or to the key switch in the Zcash
+# app's review, or stops the proof.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 model=${1:-flex}

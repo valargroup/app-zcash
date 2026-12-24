@@ -7,6 +7,11 @@ import time
 # The Zcash app's class byte and its command for a wallet's request, which comes in pieces.
 ZCASH_CLA, KEY_SWITCH = 0xE0, 0x5A
 NAME = b"Zcash"
+# Its command for normal pairing, which here asks for the Orchard viewing key of the account
+# m/32'/133'/0'.
+EXPORT_VIEWING_KEY = struct.pack(">6B3I", ZCASH_CLA, 0x50, 0, 1, 13, 3, *(1 << 31 | i for i in (32, 133, 0)))
+# The demo wallet's request to pair, and what the answer it expects starts with.
+PAIR, PAIRED = b"HWKS\x05\x01", b"HWKS\x05\x02"
 
 # The proof app's, from app/src/session.h.
 CLA, START, CONTINUE, REPEAT = 0xD8, 0x10, 0x11, 0x12
@@ -65,9 +70,10 @@ class Commands:
         return data, status
 
     def unlocked(self, apdu, patience=ANSWER_IN):
-        """As `command`, again until the user has unlocked the device."""
+        """As `command`, again until the user has unlocked the device, and while the Zcash app shows
+        that a pairing is done, when it takes no command."""
         data, status = self.command(apdu, patience=patience)
-        while status == LOCKED:
+        while status in (LOCKED, BUSY):
             time.sleep(1)
             data, status = self.command(apdu, patience=patience)
         return data, status
@@ -163,13 +169,22 @@ def open_zcash(link):
 def hand_off(link, request, response):
     """Have the Zcash app answer the wallet's request in the file `request`. Returns once the user
     approved a key switch there and the proof app is up. Ends the script when the app refuses, and
-    when the request was a pairing, whose answer goes to the file `response`."""
+    when the request was a pairing, whose answer goes to the file `response`. The demo wallet wants
+    everything in one answer: the viewing key, which the app only gives in a normal pairing, and
+    what the key switch needs beside it."""
     wanted = open(request, "rb").read()
     pieces = [wanted[at : at + 255] for at in range(0, len(wanted), 255)]
+    commands = [
+        bytes([ZCASH_CLA, KEY_SWITCH, 0x80 if i else 0, i == len(pieces) - 1, len(piece)]) + piece
+        for i, piece in enumerate(pieces)
+    ]
+    if wanted == PAIR:
+        commands.insert(0, EXPORT_VIEWING_KEY)
+    answer = b""
     try:
-        for i, piece in enumerate(pieces):
-            head = bytes([ZCASH_CLA, KEY_SWITCH, 0x80 if i else 0, i == len(pieces) - 1, len(piece)])
-            data, status = link.unlocked(head + piece, patience=USER_ANSWERS_IN)
+        for command in commands:
+            data, status = link.unlocked(command, patience=USER_ANSWERS_IN)
+            answer += data
             if status != OK:
                 break
     except OSError as error:
@@ -179,9 +194,9 @@ def hand_off(link, request, response):
         sys.exit(3)
     if status != OK:
         sys.exit(f"the Zcash app stopped with status {status:04x}")
-    if data:
-        open(response, "wb").write(data)
-        print(f"paired, response {len(data)} bytes")
+    if wanted == PAIR:
+        open(response, "wb").write(PAIRED + answer)
+        print(f"paired, {len(answer)} bytes")
         sys.exit(0)
     print("the user approved the key switch in the Zcash app, and the proof app takes over", flush=True)
     # A command sent before the proof app is up is lost. Ledger's wallet waits three seconds before

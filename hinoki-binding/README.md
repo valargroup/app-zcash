@@ -69,7 +69,7 @@ The checks and the demo wallet need Rust 1.97.1. This one also writes `data/`, w
 probe/build.sh
 ```
 
-For a whole key switch in the emulator, first build the Zcash app in the repository's root, with `cargo ledger build flex` in the same Docker image. Then this pairs the demo wallet, sends nine key switches that the Zcash app has to refuse, and makes the real one. It takes about ten minutes.
+For a whole key switch in the emulator, first build the Zcash app in the repository's root, with `cargo ledger build flex` in the same Docker image. Then this pairs the demo wallet through the Zcash app's normal viewing key export, has the app prepare a key switch, sends nine key switches that the Zcash app has to refuse, and makes the real one. It takes about ten minutes.
 
 ```bash
 host/speculos.sh flex

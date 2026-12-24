@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Loads the proof app and the Zcash app onto a Ledger on this machine's USB, pairs it with the demo
 # wallet (phone/) and makes a key switch. Someone at the device unlocks it, approves both installs,
-# opens the Zcash app, and then approves the pairing and the key switch. Until the app that is due is
-# open, host/wait_for.py closes any other one.
+# opens the Zcash app, and then approves the pairing, preparing a key switch and the key switch.
+# Until the app that is due is open, host/wait_for.py closes any other one.
 #
 #   host/device.sh <proof app> <Zcash app> <name for the outputs in build/>
 #

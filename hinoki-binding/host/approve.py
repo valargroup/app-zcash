@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Play the user of an emulated touch Ledger: read each screen and approve what it asks.
 
-    approve.py <folder for screenshots> [--reject=pair | --reject=review | --reject=run]
+    approve.py <folder for screenshots> [--reject=pair | --reject=prepare | --reject=review | --reject=run]
 
 Talks to Speculos's API. Prints the text of every new screen, and saves a picture of each one the
 app waits on. It touches only what the screen offers: it swipes through a review and holds its last
-button, and taps the button of a question. With --reject it says no to the pairing, or to the key
-switch in the Zcash app's review, or stops the proof app's run.
+button, and taps the button of a question. With --reject it says no to the pairing, or to preparing
+a key switch, or to the key switch in the Zcash app's review, or stops the proof app's run.
 """
 import json
 import sys
@@ -59,14 +59,16 @@ def main():
         def find(word):
             return next(((x, y) for text, x, y in screen if text.startswith(word)), None)
 
-        hold, sure, no = find("Hold to"), find("Yes, reject"), find("Reject")
+        # Only the pairing's screens have a button to cancel.
+        cancel = find("Cancel")
+        hold, sure, no = find("Hold to"), find("Yes, reject"), find("Reject") or cancel
         if not (hold or sure or no):
             continue
         with open(f"{folder}/screen-{pictures:02}.png", "wb") as picture:
             picture.write(call("/screenshot"))
         pictures += 1
-        yes = next(((x, y) for text, x, y in screen if text == "Share"), None)
-        stage = "pair" if yes else "review"
+        yes = next(((x, y) for text, x, y in screen if text in ("Confirm", "Share")), None)
+        stage = "pair" if cancel else "prepare" if yes else "review"
         if sure or reject == f"--reject={stage}":
             touch(*(sure or no))
         elif yes:
