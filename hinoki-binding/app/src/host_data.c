@@ -70,7 +70,7 @@ int host_record_get(const host_data_t* host, const uint8_t key[32], host_stream_
     return 1;
   }
   record_tag(&r, key, stream, index, length, tag);
-  if (memcmp(tag, r.bytes + length, HOST_TAG) != 0) {
+  if (os_secure_memcmp(tag, r.bytes + length, HOST_TAG) != 0) {
     return 1;
   }
   memcpy(data, r.bytes, length);
