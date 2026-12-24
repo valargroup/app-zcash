@@ -7,13 +7,16 @@ use std::{env, fs, path::PathBuf, process::Command};
 fn main() {
     println!("cargo:rerun-if-changed=../app/src");
     println!("cargo:rerun-if-changed=../app/curve_table.py");
+    println!("cargo:rerun-if-changed=../app/bitz_table.py");
     println!("cargo:rerun-if-changed=../app/gf_tables.py");
     println!("cargo:rerun-if-changed=sdk");
     println!("cargo:rerun-if-changed=../host/weights.c");
     let out = PathBuf::from(env::var("OUT_DIR").expect("cargo sets it"));
-    let table = Command::new("../app/curve_table.py").output().expect("python3");
-    assert!(table.status.success(), "curve_table.py failed");
-    fs::write(out.join("curve_table.h"), table.stdout).expect("the table is written");
+    for (script, header) in [("curve_table.py", "curve_table.h"), ("bitz_table.py", "bitz_powers.h")] {
+        let table = Command::new("python3").arg(format!("../app/{script}")).output().expect("python3");
+        assert!(table.status.success(), "{script} failed");
+        fs::write(out.join(header), table.stdout).expect("the table is written");
+    }
     let powers =
         Command::new("python3").arg("../app/gf_tables.py").arg(out.join("gf_powers.h")).status().expect("python3");
     assert!(powers.success(), "gf_tables.py failed");

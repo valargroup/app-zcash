@@ -13,8 +13,6 @@
 // beside their paths. So the level's tree is made a second time. The tree meets those hashes
 // in another order than the proof lists them, and there are too many to hold, so the host
 // keeps them under tags until the proof takes them. They are part of the proof.
-//
-// `hinoki-probe stages` checks the bytes against the prover's proof.
 
 #ifndef OPEN_STAGE_H
 #define OPEN_STAGE_H

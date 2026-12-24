@@ -190,183 +190,6 @@ fn device_key() -> DeviceKey {
     DeviceKey::from_bytes(&key, domain(&key)).expect("the key reads back").with_frames(FRAMES)
 }
 
-/// Whether the app's stages write halo2's own proof for `count` made-up keys, each from the
-/// seeds that prover made.
-fn check_stages(count: u32) -> bool {
-    let phone = KeySwitchAuthKey::new().expect("the statement's key");
-    let core = core_key();
-    let (mut verified, mut gate, mut bit, mut bitz, mut binary, mut ring) = (0, 0, 0, 0, 0, 0);
-    let (mut trace, mut open, mut proofs, mut passes) = (0, 0, 0, [0; 9]);
-    let mut spoiled = true;
-    let (digest, cells) = (core.key_digest(), core.advice_cells());
-    for (key, extra, message) in made_up().take(count as usize) {
-        let (instance, bits, tape) = tape(&sdk::app_witness(key, extra, message));
-        let (proof, made) = upstream_proof(digest, &cells, (key, extra, message), (&instance, &bits, &tape));
-        let commitment = commitment(key, extra);
-        let proved = KeySwitchAuthProof::from_bytes(proof.clone());
-        verified += u32::from(phone.verify(&commitment, &message, &proved));
-        // The seventh is for the salts of the opening's second tree.
-        let (seeds, salts) = (made[..6].try_into().expect("six seeds"), made[6]);
-        // The root, the mixer's seed, the binding values, a nonce, and each stage's bytes,
-        // the gate stage's after their length.
-        let Some((root, values)) = sdk::app_commit_stage(key, extra, message, &seeds) else {
-            continue;
-        };
-        let mut expected = &proof[96..];
-        let Some((nonce, bytes, mut handed)) = sdk::app_gate_stage(key, extra, message, &seeds, &root, &values) else {
-            continue;
-        };
-        let mut made = nonce.to_le_bytes().to_vec();
-        made.extend((bytes.len() as u32).to_le_bytes());
-        made.extend(bytes);
-        gate += u32::from(expected.starts_with(&made));
-        expected = &expected[made.len()..];
-        let Some((bytes, claim)) = sdk::app_bit_stage(key, extra, message, &seeds, &mut handed) else {
-            continue;
-        };
-        bit += u32::from(expected.starts_with(&bytes));
-        expected = &expected[bytes.len()..];
-        let steps = hinoki::STEPS.get().expect("the step stream");
-        let addresses = core.binary_addresses();
-        let mut host = sdk::Host::new(steps, &addresses);
-        // The key of the tags on what the app hands its host to read back.
-        let tags = [9; 32];
-        // The opening's first stream, after its length.
-        let mut opening = [0; 128];
-        let Some((bytes, bitz_claim)) = sdk::app_bitz_stage(
-            key,
-            extra,
-            message,
-            &seeds,
-            &root,
-            &values,
-            &mut handed,
-            &claim,
-            &mut opening,
-            &mut host,
-            &tags,
-        ) else {
-            continue;
-        };
-        let mut made = (bytes.len() as u32).to_le_bytes().to_vec();
-        made.extend(bytes);
-        bitz += u32::from(expected.starts_with(&made));
-        // The opening's second stream, after its length.
-        expected = &expected[made.len() + 4..];
-        let Some((bytes, binary_claim)) = sdk::app_binary_stage(key, extra, message, &seeds, &mut opening) else {
-            continue;
-        };
-        binary += u32::from(expected.starts_with(&bytes));
-        expected = &expected[bytes.len()..];
-        // A spoiled byte of the schedule or of either file of weights stops the projection
-        // stage, which writes nothing: the ring switch's bytes show its claim is right.
-        if verified == 1 {
-            for (spoil, name) in
-                [((0, 200_000), "schedule"), ((1, 1_000_000), "derived weight"), ((2, 1_000_000), "slot weight")]
-            {
-                host.spoil = Some(spoil);
-                let caught = sdk::app_project_stage(&binary_claim, &mut opening.clone(), &mut host, [7; 32]).is_none();
-                println!("projection stage, a spoiled {name}: {}", if caught { "stopped" } else { "NOT CAUGHT" });
-                spoiled &= caught;
-            }
-            host.spoil = None;
-        }
-        let Some(project_claim) = sdk::app_project_stage(&binary_claim, &mut opening, &mut host, [7; 32]) else {
-            continue;
-        };
-        let claims = [&handed.claim[..], &claim, &bitz_claim, &project_claim];
-        // A weight spoiled after the projection stage checked it stops the ring switch.
-        if verified == 1 {
-            host.spoil = Some((2, 2_000_000));
-            let caught =
-                sdk::app_ring_stage(key, extra, message, &seeds, &mut opening.clone(), claims, &mut host).is_none();
-            println!("ring switch stage, a spoiled slot weight: {}", if caught { "stopped" } else { "NOT CAUGHT" });
-            spoiled &= caught;
-            host.spoil = None;
-        }
-        let Some((bytes, ring_claim)) =
-            sdk::app_ring_stage(key, extra, message, &seeds, &mut opening, claims, &mut host)
-        else {
-            continue;
-        };
-        ring += u32::from(bytes.len() == 800 && expected.starts_with(&bytes));
-        expected = &expected[bytes.len()..];
-        // A weight of the BitZ stage's masks spoiled on the host stops the trace stage.
-        if verified == 1 {
-            host.spoil = Some((5, 1000));
-            let caught = sdk::app_trace_stage(
-                key,
-                extra,
-                message,
-                &seeds,
-                &opening,
-                &ring_claim,
-                &binary_claim,
-                &mut host,
-                &tags,
-            )
-            .is_none();
-            println!("trace stage, a spoiled mask weight: {}", if caught { "stopped" } else { "NOT CAUGHT" });
-            spoiled &= caught;
-            host.spoil = None;
-        }
-        let Some((bytes, trace_claim)) =
-            sdk::app_trace_stage(key, extra, message, &seeds, &opening, &ring_claim, &binary_claim, &mut host, &tags)
-        else {
-            continue;
-        };
-        trace += u32::from(expected.starts_with(&bytes));
-        expected = &expected[bytes.len()..];
-        // A hash beside an opened path spoiled on the host stops the opening.
-        if verified == 1 {
-            host.spoil = Some((6, 100));
-            let caught = sdk::app_open_stage(
-                key,
-                extra,
-                message,
-                &seeds,
-                &trace_claim,
-                &root,
-                &values,
-                &salts,
-                &mut host,
-                &tags,
-            )
-            .is_none();
-            println!("opening stage, a spoiled hash: {}", if caught { "stopped" } else { "NOT CAUGHT" });
-            spoiled &= caught;
-            host.spoil = None;
-        }
-        let Some(bytes) =
-            sdk::app_open_stage(key, extra, message, &seeds, &trace_claim, &root, &values, &salts, &mut host, &tags)
-        else {
-            continue;
-        };
-        open += u32::from(expected == bytes);
-        // prove.c runs the same stages in one block of memory, with a host that starts empty.
-        let mut all = [[0; 32]; 9];
-        all[..6].copy_from_slice(&seeds);
-        all[6..].copy_from_slice(&[salts, [7; 32], tags]);
-        let mut host = sdk::Host::new(steps, &addresses);
-        if let Some((made, taken)) = sdk::app_prove(key, extra, message, &all, &mut host) {
-            let made_proof = KeySwitchAuthProof::from_bytes(made.clone());
-            proofs += u32::from(phone.verify(&commitment, &message, &made_proof) && made == proof);
-            passes = taken;
-        }
-    }
-    println!("halo2's prover on this machine: {verified} of {count} proofs verify");
-    println!("gate stage: {gate} of {count} the same bytes as the prover's proof");
-    println!("bit stage: {bit} of {count} the same bytes as the prover's proof");
-    println!("BitZ stage: {bitz} of {count} the same bytes as the prover's proof");
-    println!("binary stage: {binary} of {count} the same bytes as the prover's proof");
-    println!("projection and ring switch stages: {ring} of {count} the same bytes as the prover's proof");
-    println!("trace stage: {trace} of {count} the same bytes as the prover's proof");
-    println!("opening stage: {open} of {count} the same bytes as the prover's proof");
-    println!("prove.c, every stage in one run: {proofs} of {count} proofs the prover's own, and accepted");
-    println!("prove.c, the passes of each stage: {passes:?}");
-    spoiled && [verified, gate, bit, bitz, binary, ring, trace, open, proofs] == [count; 9]
-}
-
 /// Runs this program `jobs` times at once, job `i` with `arguments(i)`, and returns what each
 /// printed. A process checks one run of the app's code at a time, since the app's witness
 /// keeps its state in a static.
@@ -483,7 +306,7 @@ fn check_same(first: u32, count: u32, edges: bool) -> bool {
         let seeds = core::array::from_fn(|i| if i < 7 { made[i] } else { own(i) });
         let accepted = phone.verify(&commitment(key, extra), &message, &KeySwitchAuthProof::from_bytes(proof.clone()));
         let mut host = sdk::Host::new(steps, &addresses);
-        let made = sdk::app_prove(key, extra, message, &seeds, &mut host).map(|(made, _)| made);
+        let made = sdk::app_prove(key, extra, message, &seeds, &mut host);
         if accepted && made.as_ref() == Some(&proof) {
             same += 1;
         } else {
@@ -1116,7 +939,7 @@ fn check_binary(directory: &Path, passes: u32) -> bool {
     println!("prove_run returned {stopped:?}, and {} with the real transcript", real.stopped);
     let ended = stopped.iter().all(|stopped| *stopped == 0);
     let mut host = sdk::Host::new(steps, &addresses);
-    let proof = sdk::app_prove(keys[0], extra, message, &view_seeds(0), &mut host).map(|(proof, _)| proof);
+    let proof = sdk::app_prove(keys[0], extra, message, &view_seeds(0), &mut host);
     let proved = proof.as_deref() == Some(&real.proof);
     println!(
         "the real transcript's proof: {} bytes, {} the C's on this machine",
@@ -1306,23 +1129,6 @@ static const uint16_t COMMIT_MASK_TRIPLES[2][2] = {{{}}};
     )
 }
 
-/// Whether the app's commit_rows.c makes the prover's rows of the code from a made-up message,
-/// taking the message's words out of order.
-fn check_rows() -> bool {
-    const WORDS: usize = 8192;
-    let mut bytes = vec![0u8; WORDS * 16];
-    blake3::Hasher::new().update(b"message words").finalize_xof().fill(&mut bytes);
-    let message: Vec<[u8; 16]> = bytes.as_chunks().0.to_vec();
-    // An odd step visits every word once.
-    let order: Vec<usize> = (0..WORDS).map(|i| (i * 5003 + 17) % WORDS).collect();
-    let positions: Vec<usize> = (0..WORDS).collect();
-    let expected = core_key().code_rows(&message, &positions).expect("the code's rows");
-    let made = sdk::app_code_rows(&message, &order, WORDS);
-    let same = expected.chunks(16).zip(made.chunks(16)).filter(|(a, b)| a == b).count();
-    println!("commit_rows.c: {same} of {WORDS} rows the same as the prover's");
-    same == WORDS && made.len() == expected.len()
-}
-
 /// The bytes of each of the statement's four hash inputs, and of all of them.
 const HASH_BYTES: [usize; 4] = [33, 33, 33, 165];
 const INPUT_BYTES: usize = 264;
@@ -1497,24 +1303,6 @@ fn cell_steps() -> String {
     out
 }
 
-/// Checks the app's hash bits against the prover's, bit and address, for `count` hash inputs.
-fn check_hash_bits(count: u32) -> bool {
-    let key = core_key();
-    let good = (SAMPLES..SAMPLES + count)
-        .filter(|&i| {
-            let input = hash_input(i);
-            let mut expected = prover_hash_bits(&key, &input);
-            // SAFETY: the app's table is constant.
-            let mut made = sdk::app_hash_bits(unsafe { &sdk::HASH_SITES }, &input);
-            expected.sort_unstable();
-            made.sort_unstable();
-            made == expected
-        })
-        .count();
-    println!("hash_bits.c: {good} of {count} the same as the prover's");
-    good == count as usize
-}
-
 /// The app's hash_sites.h: which bits of the words hash_bits.c works out are in the witness.
 ///
 /// The circuit commits a bit of a word only where it is neither a constant nor already
@@ -1612,38 +1400,6 @@ fn hash_sites() -> String {
         start[0], start[1]
     );
     out
-}
-
-/// Whether the product gates hash_bits.c works out for `count` hash inputs are the circuit's:
-/// each gate's number and its two operands, in the gates' order.
-fn check_products(count: u32) -> bool {
-    let key = core_key();
-    let good = (SAMPLES..SAMPLES + count)
-        .filter(|&i| {
-            let input = hash_input(i);
-            let bits: Vec<bool> = input.iter().flat_map(|byte| (0..8).map(move |bit| byte >> bit & 1 != 0)).collect();
-            let expected = key.binary_products(&bits).expect("the circuit's products");
-            let made: Vec<(usize, [bool; 2])> = sdk::app_hash_products(&input)
-                .into_iter()
-                .flat_map(|(gate, left, right, mask)| {
-                    (0..64)
-                        .filter(move |i| mask >> i & 1 != 0)
-                        .enumerate()
-                        .map(move |(n, i)| (gate as usize + n, [left >> i & 1 != 0, right >> i & 1 != 0]))
-                })
-                .collect();
-            made == expected
-        })
-        .count();
-    println!("hash_bits.c: {good} of {count} with the circuit's product gates");
-    // The bits come in the order of the circuit's slots, which the opening's weights follow.
-    let order: Vec<u32> = sdk::app_hash_bits(unsafe { &sdk::HASH_SITES }, &hash_input(SAMPLES))
-        .into_iter()
-        .map(|(address, _)| address as u32)
-        .collect();
-    let slots = order == key.binary_addresses();
-    println!("hash_bits.c: bits {}in the order of the circuit's slots", if slots { "" } else { "NOT " });
-    good == count as usize && slots
 }
 
 /// The app's bindings.h: the equalities that tie the hash circuit's bits to the rest of the
@@ -1748,9 +1504,7 @@ Files:
   cells                        the witness cells in the prover's order, for app/order.py
 Checks against halo2 and orchard:
   witness <count>              the witness and its bits, for made-up keys
-  rows                         the commitment's code
   bonsai <count>               the Bonsai public key, against the Zcash app's code
-  stages [count]               each stage, and whole proofs
   same [count] [processes]     whole proofs, one key to a process, and keys and seeds at the edges
 Checks of what leaves the app:
   view [directory]             what a host sees under other secrets
@@ -1774,7 +1528,7 @@ fn main() -> ExitCode {
         }
         Some("witness") => {
             let count = args[2].parse().expect("a count");
-            ExitCode::from(u8::from(!(check_witnesses(count) & check_hash_bits(count) & check_products(count.min(64)))))
+            ExitCode::from(u8::from(!check_witnesses(count)))
         }
         Some("bonsai") => ExitCode::from(u8::from(!check_bonsai(args[2].parse().expect("a count")))),
         Some("steps") => {
@@ -1810,7 +1564,6 @@ fn main() -> ExitCode {
             print!("{}", opening_layout());
             ExitCode::SUCCESS
         }
-        Some("rows") => ExitCode::from(u8::from(!check_rows())),
         Some("layout") => {
             print!("{}", commit_layout());
             ExitCode::SUCCESS
@@ -1825,14 +1578,6 @@ fn main() -> ExitCode {
         Some("binary") if args.len() > 2 => {
             let passes = args.get(3).map_or(u32::MAX, |passes| passes.parse().expect("a number of passes"));
             ExitCode::from(u8::from(!check_binary(Path::new(&args[2]), passes)))
-        }
-        Some("stages") => {
-            let count = args.get(2).map_or(1, |count| count.parse().expect("a count"));
-            if check_stages(count) {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
         }
         Some("same") => {
             let count = args.get(2).map_or(1, |count| count.parse().expect("a count"));

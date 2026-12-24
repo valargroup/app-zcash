@@ -454,7 +454,7 @@ index 70660e0..96eb651 100644
      pub(in crate::plonk::hinoki) fn for_each_forward(&self, mut visit: impl FnMut(&Steps, Step)) {
          let mut scratch = Scratch::default();
 diff --git a/crates/halo2_proofs/src/plonk/hinoki/lowmem/mod.rs b/crates/halo2_proofs/src/plonk/hinoki/lowmem/mod.rs
-index 10a95aa..b7c0eaf 100644
+index 10a95aa..2d4022c 100644
 --- a/crates/halo2_proofs/src/plonk/hinoki/lowmem/mod.rs
 +++ b/crates/halo2_proofs/src/plonk/hinoki/lowmem/mod.rs
 @@ -24,6 +24,7 @@ use crate::plonk::Circuit;
@@ -498,7 +498,7 @@ index 10a95aa..b7c0eaf 100644
  /// The prover's key in device form.
  pub struct DeviceKey {
      key: HinokiKey,
-@@ -400,6 +427,200 @@ impl DeviceKey {
+@@ -400,6 +427,182 @@ impl DeviceKey {
              .expect("the key serializes")
      }
  
@@ -565,12 +565,6 @@ index 10a95aa..b7c0eaf 100644
 +            tape[next.get() - 1]
 +        })?;
 +        Ok(packed.words)
-+    }
-+
-+    /// Ledger: rows of the commitment's code for a message, for `hinoki-probe`. See
-+    /// `Policy::code_rows`.
-+    pub fn code_rows(&self, message: &[[u8; 16]], positions: &[usize]) -> Option<Vec<[u8; 16]>> {
-+        self.key.beep.code_rows(message, positions)
 +    }
 +
 +    /// Ledger: where the commitment's message holds what. See `CommitLayout`.
@@ -671,18 +665,6 @@ index 10a95aa..b7c0eaf 100644
 +            .collect()
 +    }
 +
-+    /// The binary circuit's product gates for `inputs`, in order: each gate's number and its
-+    /// two operands.
-+    ///
-+    /// Ledger: `hinoki-probe` checks the app's `hash_bits.c` against these.
-+    pub fn binary_products(&self, inputs: &[bool]) -> Result<Vec<(usize, [bool; 2])>, &'static str> {
-+        let binary = &self.key.relation.binary;
-+        let compact = binary.compact.as_ref().ok_or("the key's schedule is not compact")?;
-+        let mut operands = Vec::with_capacity(compact.products);
-+        binary.evaluate_recording_products(inputs, |pair| operands.push(pair))?;
-+        Ok(compact.product_gates().zip(operands).collect())
-+    }
-+
 +    /// Whether a [`DeviceKey::prove_with_tape`] with these values would prove a true statement.
 +    ///
 +    /// Ledger: for checking the tape the app writes.
@@ -712,7 +694,7 @@ index 8a3d8f9..b861aa0 100644
  pub use lowmem::{Device, DeviceAdvice};
  pub use proof::{HinokiKey, HinokiProof, OpeningProfile};
 diff --git a/crates/halo2_proofs/src/plonk/hinoki/pcs/beep/mod.rs b/crates/halo2_proofs/src/plonk/hinoki/pcs/beep/mod.rs
-index d18ecbc..0322fc6 100644
+index d18ecbc..9baab7c 100644
 --- a/crates/halo2_proofs/src/plonk/hinoki/pcs/beep/mod.rs
 +++ b/crates/halo2_proofs/src/plonk/hinoki/pcs/beep/mod.rs
 @@ -62,6 +62,20 @@ pub(in crate::plonk::hinoki) struct Policy {
@@ -736,7 +718,7 @@ index d18ecbc..0322fc6 100644
  struct Security {
      positions: usize,
      list: usize,
-@@ -202,10 +216,66 @@ impl Policy {
+@@ -202,6 +216,44 @@ impl Policy {
          }
      }
  
@@ -781,28 +763,6 @@ index d18ecbc..0322fc6 100644
      pub(super) fn initial_params(&self) -> Code {
          self.params(0, self.packed_log)
      }
- 
-+    /// Ledger: the rows of the first code at `positions` for a message of field words, as the
-+    /// prover encodes them. `hinoki-probe` checks the app's commit_rows.c against these.
-+    pub(in crate::plonk::hinoki) fn code_rows(
-+        &self,
-+        message: &[[u8; 16]],
-+        positions: &[usize],
-+    ) -> Option<Vec<[u8; 16]>> {
-+        let code = self.initial_params();
-+        if message.len() != 1 << code.message_log
-+            || positions.iter().any(|&position| position >= code.positions())
-+        {
-+            return None;
-+        }
-+        let message: Vec<F> = message.iter().map(|&word| F::from_bytes(word)).collect();
-+        let rows = code.evaluate_rows(&message, positions);
-+        Some(rows.into_iter().map(F::to_bytes).collect())
-+    }
-+
-     pub(in crate::plonk::hinoki) fn final_log(&self) -> usize {
-         self.packed_log
-             - self
 diff --git a/crates/halo2_proofs/src/plonk/hinoki/pcs/bitz/mod.rs b/crates/halo2_proofs/src/plonk/hinoki/pcs/bitz/mod.rs
 index 63fe82b..60d6371 100644
 --- a/crates/halo2_proofs/src/plonk/hinoki/pcs/bitz/mod.rs
@@ -830,19 +790,6 @@ index 63fe82b..60d6371 100644
      pub(in crate::plonk::hinoki) fn pad(self, data: &Packed) -> Option<Padding> {
          let mut witness = Packed {
              words: data.words.clone(),
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/pcs/commitment.rs b/crates/halo2_proofs/src/plonk/hinoki/pcs/commitment.rs
-index f081d67..ae22061 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/pcs/commitment.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/pcs/commitment.rs
-@@ -151,7 +151,7 @@ impl Code {
-         }
-     }
- 
--    fn evaluate_rows(self, message: &[F], positions: &[usize]) -> Vec<F> {
-+    pub(super) fn evaluate_rows(self, message: &[F], positions: &[usize]) -> Vec<F> {
-         let lanes = self.lanes();
-         let log = self.message_log - self.lanes_log;
-         let basis = NovelBasis::new(log);
 diff --git a/crates/halo2_proofs/src/plonk/hinoki/pcs/gkr/transcript_masks.rs b/crates/halo2_proofs/src/plonk/hinoki/pcs/gkr/transcript_masks.rs
 index 550d0ee..41ed298 100644
 --- a/crates/halo2_proofs/src/plonk/hinoki/pcs/gkr/transcript_masks.rs
@@ -903,7 +850,7 @@ index 5a3347e..b2c0f69 100644
  const LANES: usize = 1 << PACKING_LOG;
  
 diff --git a/crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/trace_packing.rs b/crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/trace_packing.rs
-index 57b2937..11d0237 100644
+index 57b2937..7812a84 100644
 --- a/crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/trace_packing.rs
 +++ b/crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/trace_packing.rs
 @@ -68,6 +68,12 @@ impl TraceBasis {

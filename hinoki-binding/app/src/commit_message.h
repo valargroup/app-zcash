@@ -5,8 +5,6 @@
 // draws the pads and masks from keyed streams. This hands the same words on one at a time,
 // each from its place in its stream, and keeps none. The witness's bits come from witness.c
 // and the two generators through commit_message_bits.
-//
-// `hinoki-probe stages` checks the root and binding values these give against the prover's.
 
 #ifndef COMMIT_MESSAGE_H
 #define COMMIT_MESSAGE_H

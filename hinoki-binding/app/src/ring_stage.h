@@ -16,8 +16,6 @@
 // The pads' come from its trees' leaves. The hash circuit's come from the host, and each sweep
 // checks them against the projection stage's digests before it sends a round. The
 // equalities' come from their seed.
-//
-// `hinoki-probe stages` checks the bytes this writes against the prover's proof.
 
 #ifndef RING_STAGE_H
 #define RING_STAGE_H

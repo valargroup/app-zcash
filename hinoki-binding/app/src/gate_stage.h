@@ -8,8 +8,6 @@
 // four folds the products' sums as the witness's values come, in the order gate_program.h
 // gives, and after one more pass the sums that are left, 128 pairs, are held and folded as the
 // prover does. The masks are the Pallas pads the commitment holds, each from its seed.
-//
-// `hinoki-probe stages` checks the bytes this writes against the prover's proof.
 
 #ifndef GATE_STAGE_H
 #define GATE_STAGE_H

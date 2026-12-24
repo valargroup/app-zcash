@@ -8,8 +8,6 @@
 //
 // The prover lists every factor, megabytes of them. Here a factor is worked out from its place
 // in its tree whenever a pass reads it, and the pads come from their seed.
-//
-// `hinoki-probe stages` checks the bytes these give against the prover's proof.
 
 #ifndef BITZ_CHECKS_H
 #define BITZ_CHECKS_H

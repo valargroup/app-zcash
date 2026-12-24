@@ -8,8 +8,7 @@
 // one read of the schedule and of the weights, takes the constant from the same read, and
 // keeps a digest of the slots' weights that every later read of them must match.
 //
-// Nothing here reads the witness. `hinoki-probe stages` checks the claim through the bytes
-// the next stage writes.
+// Nothing here reads the witness.
 
 #ifndef PROJECT_STAGE_H
 #define PROJECT_STAGE_H
