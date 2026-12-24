@@ -476,7 +476,8 @@ that says so. A rejection there or in the review returns `Deny`. A key switch on
 "Hinoki binding" app returns `ProofAppNotInstalled` before any question. One that is not the one
 its notes make, or that registers another key, returns `IncorrectData`. Every request draws on the
 same per-run derivation cap as `INS_GET_SHIELD_ADDR`. A next piece with no first one returns
-`BadState`. Under swap the command returns `InsNotSupported`.
+`BadState`. Under swap, and always on a Nano X, whose RAM is too small for the proof, the command
+returns `InsNotSupported`.
 
 After it answers `0x9000` for a key switch, the app calls the "Hinoki binding" app
 (`hinoki-binding/app/src/call.h`), which asks the user once more and takes over the link with a

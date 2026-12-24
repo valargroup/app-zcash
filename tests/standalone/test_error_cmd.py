@@ -6,6 +6,7 @@ from application_client.zcash_command_sender import (
     Errors,
     InsType,
 )
+from ledgered.devices import DeviceType
 from ragger.error import ExceptionRAPDU
 
 
@@ -32,6 +33,15 @@ def test_bad_ins(backend, p1, p2):
         with pytest.raises(ExceptionRAPDU) as e:
             backend.exchange(cla=CLA, ins=ins, p1=p1, p2=p2)
         assert e.value.status == Errors.SW_INS_NOT_SUPPORTED
+
+
+# The proof of a key switch does not fit in a Nano X's RAM, so the app refuses the command there before
+# it reads the request. Elsewhere it reads it, and this one is cut short.
+def test_key_switch_refused_on_nanox(backend, device):
+    with pytest.raises(ExceptionRAPDU) as e:
+        backend.exchange(cla=CLA, ins=InsType.KEY_SWITCH, p1=P1.P1_FIRST, p2=0x01, data=b"HWKS")
+    is_nanox = device.type == DeviceType.NANOX
+    assert e.value.status == (Errors.SW_INS_NOT_SUPPORTED if is_nanox else Errors.SW_INVALID_TRANSACTION)
 
 
 # Ensure the app returns an error when a bad P1 or P2 is used on an instruction it does route.

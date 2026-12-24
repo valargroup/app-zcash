@@ -33,8 +33,9 @@ pub fn handler_key_switch<'a>(
     first: bool,
     last: bool,
 ) -> Result<CommandResponse<'a>, AppSW> {
-    // The Exchange app approved a payment, not this.
-    if ctx.swap_params.is_some() {
+    // The proof needs more RAM than a Nano X has, so there is no second app for it. And under swap
+    // the Exchange app approved a payment, not this.
+    if cfg!(ledger_device = "nanox") || ctx.swap_params.is_some() {
         return Err(AppSW::InsNotSupported);
     }
     let state = &mut ctx.key_switch;
