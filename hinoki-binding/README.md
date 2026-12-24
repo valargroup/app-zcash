@@ -518,7 +518,6 @@ Its first run found the work of two stages differing, BitZ and the ring switch. 
 This is a test, not a proof, and it covers these five runs.
 
 - **It runs the C, not the device's binary.** The view build has no optimization, which keeps every branch the source has. What a compiler makes of a choice between two values differs by level, and the device's products in the binary field are in assembly.
-- **It counts branches, not addresses.** A read whose address followed a secret would not show.
 - **The operating system's calls are stand-ins here**: BLAKE2b, the multiplications on the curve and the inverses modulo a prime. On a device they take secrets, and how long they take is the operating system's.
 - **The session's last report is not in it**: the result, the stack's depth and the number of requests, which `app/src/prove_session.c` sends on a device. All three follow the branches taken.
 - **With the real transcript the challenges follow the proof**, and so do the calls and the work: which rows the opening reads, and how long a proof of work takes.
@@ -792,7 +791,7 @@ A prover that keeps nothing on its host makes the witness again for each pass, s
 
 **`app/src/field.c`** adds, subtracts and multiplies in Pallas's base field. The multiplication is Montgomery's, on 32-bit words, twice over so that values stay as they are written. `cell_bits.c` multiplies with it, and makes no SDK call now. It also takes 64 bytes as a value of the field, which the commit stage's Pallas pads are drawn as.
 
-**`witness.c` built with `WITNESS_TABLE`** takes the curve points from a table. ak = ask G is worked out 4 bits of ask at a time, and the witness has each window's own multiple of G and the sum so far, 127 points. The default build multiplies for each, 161 ms a time on a Flex. This build multiplies once, for ak, and then:
+**`witness.c` built with `WITNESS_TABLE`** takes the curve points from a table. ak = ask G is worked out 4 bits of ask at a time, and the witness has each window's own multiple of G and the sum so far, 127 points. The default build multiplies for each, 161 ms a time on a Flex. This build multiplies once, for ak, in `witness_start` before a run's first witness. The input keeps the x of ak and 1 / its y, 64 bytes, for all the witnesses of the run. ak is a viewing key and can't spend. Then:
 
 - A window's multiple comes from `curve_table.h`, which `app/curve_table.py` writes: 64 windows of 16 points, 64 KB. Below the last window a point is (digit + 2) 16^window G. The last window's is (digit 16^63 - 2 (16^63 - 1) / 15) G, which takes the twos back off, so it needs no multiplication either. The C reads all 16 points of a window and keeps one under a mask, so that no address depends on a digit.
 - A sum is the sum before it plus the window's multiple, by the formula for two points with different x: one division, which is the SDK's at 5.6 ms on a Flex, and three multiplications of `field.c`. The sum before a window is a smaller multiple of G than the window's own, so the two never have the same x below the last window. At the last they could for about one ask in 2^250, which the statement's own addition does not take either.
@@ -812,7 +811,7 @@ On a Flex, in the app that only times them (measured on 22 December):
 | `witness.c` with the table | 604 ms |
 | A whole witness, through `hash_bits.c` and `cell_bits.c` | 734 ms |
 
-Of the 734 ms, 361 are the 64 divisions and 160 the one multiplication for ak. Every answer was the one this machine gave.
+Of the 734 ms, 361 are the 64 divisions and 160 the one multiplication for ak. Every answer was the one this machine gave. That was before `witness_start` took the multiplication and one division out of each witness, which should leave about 568 ms, and take 2 minutes 18 seconds off a run (estimated from the same times).
 
 ### The commitment's rows from the message's words
 
@@ -1073,7 +1072,7 @@ That is 73,247 requests, with 17.1 MB to the device and 0.8 MB from it. The page
 
 Two more runs there went as they should, one each. With `REJECT=proof` the user says no at the proof app's question, and the host reports that and gets no proof. With `TAMPER=steps` the host serves a schedule with one byte spoiled, and the app stops in the weights stage, where it reads the schedule and checks its hash.
 
-The app was 377,443 bytes of flash, of which 198 KB are the gate stage's tables and the witness's curve table. Its data take 29,464 of the Flex's 36,864 bytes of RAM, which leaves a stack of 7,400. The run used 6,624 of it, with the Zcash app's share (measured in the emulator).
+The app was 377,443 bytes of flash, of which 198 KB are the gate stage's tables and the witness's curve table. Its data take 29,464 of the Flex's 36,864 bytes of RAM, which leaves a stack of 7,400. The run used 6,624 of it, with the Zcash app's share (measured in the emulator). What `witness_start` keeps has since taken 64 bytes of the stack, which leaves 7,336.
 
 The BitZ leaves' arithmetic has since lost its branches (see What the staged prover shows its host). The build with that change is the same size and ran there once more: a proof of 59,414 bytes in 73,237 requests, which the demo's chain accepted, on the same 6,624 bytes of stack (measured, one run on 23 December).
 
@@ -1160,7 +1159,9 @@ A second review with the same two models went on 20 December, while the timed ru
 ## Limits
 
 - **The handover between the two apps is not reliable.** A Flex has finished a proof with them, but it asks for the PIN again as one app hands over to the other, and the USB link can go quiet after that until the host resets it (see The two apps on a Flex). That was before the proof app checked its caller and the call took its present form. A missing proof app has been tried only in the emulator (see Calls that are refused). No other device has run the two, nor has the emulator run any but the Flex's.
-- **The build with `STAGES=1` has run with the Zcash app on one Flex, once** (see The stages as an app). It has 736 bytes of stack to spare there, with the Zcash app's share on it. That was the build before the BitZ leaves' arithmetic lost its branches, before the proof app checked its caller and before the commitment's rows were masked. No Flex has run any of these. The masked rows are 0.3% more instructions in the passes that make them and no more RAM.
+- **The build with `STAGES=1` has run with the Zcash app on one Flex, once** (see The stages as an app). It has 736 bytes of stack to spare there, with the Zcash app's share on it. That was the build before the BitZ leaves' arithmetic lost its branches, before the proof app checked its caller, before the commitment's rows were masked, before ak was kept for a run, before the guards against a skipped instruction and before the seeds were hashed. No Flex has run any of these.
+- **A run with `STAGES=1` makes the witness from the spending key 833 times**, where the paged prover does it once. The same steps on the same key let an attacker who measures the device average the noise away. Only the operating system's multiplication by ask is made once. The app's own arithmetic in the rest has no protection against that.
+- **`prove.c`'s guards against a skipped instruction do not cover the mask of a single value.** They stop the skips found that bared a whole message: the 25 column sums of the bit sumcheck, half the folds' bits in BitZ, and the opening's first fold without its pads. A skip where one value takes its mask still gets through. Three were tried on the ARM code, in an interpreter (23 December). A skipped `commit_mask` call sent one 16-byte value of a BitZ round bare, another put one mask on two values, and a skipped XOR sent the mask in place of half a column sum. That was not a search, so there can be others. Two glitches in one run are not covered either, and nor is a stuck bit.
 - **Nothing shows the caller that the proof app is this one.** It calls whatever app has the name "Hinoki binding", which gets the Zcash app's RAM and maybe its path permission. The SDK has no way to name an app's hash or its signer, so this rests on Ledger's review of what it signs, and on the user for an app that Ledger didn't sign.
 - **The paged build doesn't work out the Bonsai public key.** It checks the call's tag, and has 1,957 bytes of flash left.
 - **The proof app has 260 bytes of stack to spare** on the Flex, with the Zcash app's share on it (measured in the emulator). The call's present form takes 96 of what was spare.
