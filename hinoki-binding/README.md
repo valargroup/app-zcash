@@ -105,7 +105,7 @@ It lists two kinds of finds and does not fail on them. In 273 runs a mask left w
 
 ## Measured
 
-On a Flex over USB, with test funds on the demo's chain, which accepted the transaction. This was on 24 December. The prover here is the one that ran. What has changed since is how often the app looks at the screen, that a quit command wipes it, and what the Zcash app says and refuses.
+On a Flex over USB, with test funds on the demo's chain, which accepted the transaction. This was on 24 December. The prover here is the one that ran. What has changed since is how often the app looks at the screen, that a quit command wipes it, and what the Zcash app says and refuses. Two short runs on the Flex that day tried these: the Zcash app refused all nine bad requests, a quit command closed the proof app, and its button stopped a run. That the RAM is wiped was only seen in the emulator.
 
 | Stage | Passes | Requests | Time |
 | --- | ---: | ---: | ---: |
@@ -133,6 +133,6 @@ The app takes 373,867 of the 409,600 bytes of flash it may have on a Flex, and u
 - **Faults are only partly covered.** `skips` leaves out one instruction a run, for one key and in one pass of each kind. Two in one run, a stuck bit, and a value changed by chance are not searched, and nothing was tried on a real chip.
 - **Power analysis is not covered.** The witness is made from the spending key 833 times in a run. Only the multiplication that gives the public key is the operating system's. The rest is this app's own arithmetic, with no protection beyond a random word added in the commitment's rows.
 - **Timing is checked as branches, addresses and divisions, not with a clock.** The checks replace the operating system's calls, and Arm does not publish that this core's long multiplication always takes the same time.
-- **The app keeps the device awake and unlocked for the hour**, with `BOLOS_UX_DELAY_LOCK`. Holding the button on its screen stops it, within about five seconds in most stages by their times on a Flex. That was only tried in the emulator.
+- **The app keeps the device awake and unlocked for the hour**, with `BOLOS_UX_DELAY_LOCK`. Holding the button on its screen stops it. On a Flex the button's bar showed about a second after the finger, early in the commitment, the only stage tried. By the stages' times it takes up to about five seconds in most of the others.
 - **Nothing shows the Zcash app that the proof app is this one.** It calls the app of that name, which gets the Zcash app's RAM. That rests on Ledger's review of the apps it signs.
 - **The transaction format is the demo chain's, not Zcash's.**
