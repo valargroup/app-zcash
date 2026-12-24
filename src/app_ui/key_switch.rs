@@ -48,7 +48,6 @@ pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, Ap
         let name = match output.payee {
             Payee::Change => "Keep",
             Payee::Own => "Pay yourself",
-            Payee::Other => "Send",
         };
         rows.push((
             try_format(format_args!("{} (output {})", name, i + 1))?,

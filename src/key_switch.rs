@@ -54,6 +54,8 @@ const BRANCH_ID: u32 = 0x4a53_0001;
 /// The type and variant of the JoinSplit and the fee bundles, each a compactSize.
 const JOINSPLIT_BUNDLE: &[u8] = &[4, 3];
 const FEE_BUNDLE: &[u8] = &[5, 0];
+/// The highest fee a key switch may pay, in zatoshis: 0.001 ZEC, ten times what the demo pays.
+const MAX_FEE: u64 = 100_000;
 /// The JoinSplit bundle's flags for a key switch by a hardware wallet.
 const KEY_SWITCH_FLAGS: u8 = 3;
 
@@ -286,7 +288,6 @@ pub enum Payee {
     Change,
     /// An external address of the account.
     Own,
-    Other,
 }
 
 /// An output with value.
@@ -317,8 +318,9 @@ struct EffectHashers {
 /// Checks a key switch against `keys` and works out its SigHash.
 ///
 /// Refuses anything but the one encoding of a transaction that registers this device's key and
-/// whose JoinSplits are the ones `notes` make, spend only the account's notes, each once, and
-/// release exactly the fee. Calls `stay_responsive` before each note.
+/// whose JoinSplits are the ones `notes` make, spend only the account's notes, each once, pay only
+/// the account, and release exactly the fee, of [`MAX_FEE`] at most. Calls `stay_responsive` before
+/// each note.
 #[inline(never)]
 pub fn check(
     keys: &Keys,
@@ -429,8 +431,8 @@ fn parse_deltas(transaction: &mut Reader<'_>) -> Result<(u64, [u8; 32]), AppSW> 
             transaction.expect(FEE_BUNDLE)?;
             let fee = u64::try_from(released)
                 .ok()
-                .filter(|fee| *fee != 0)
-                .ok_or_else(|| refused("the JoinSplits release nothing"))?;
+                .filter(|fee| (1..=MAX_FEE).contains(fee))
+                .ok_or_else(|| refused("no fee, or too large a fee"))?;
             transaction.expect(&(-released).to_le_bytes())?;
             fee
         }
@@ -520,7 +522,7 @@ fn check_joinsplit<'a>(
             let payee = match recipient(ivks, address)? {
                 Some((_, Scope::Internal)) => Payee::Change,
                 Some((_, Scope::External)) => Payee::Own,
-                None => Payee::Other,
+                None => return Err(refused("an output pays someone else")),
             };
             review.outputs.push(ReviewedOutput {
                 address: *address,

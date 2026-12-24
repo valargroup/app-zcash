@@ -475,8 +475,9 @@ for the first key switch of a run. The first derivation of a run also works out
 the Bonsai public key, under a screen that says "Checking the request". A
 rejection there or in the review returns `Deny`. A key switch on a device
 without the "Hinoki binding" app returns `ProofAppNotInstalled` before any
-question. One that is not the one its notes make, or that registers another key,
-returns `IncorrectData`. Every request draws on the same per-run derivation cap
+question. One that is not the one its notes make, that registers another key,
+that pays anyone but the account, or whose fee is over 0.001 ZEC returns
+`IncorrectData`. Every request draws on the same per-run derivation cap
 as `INS_GET_SHIELD_ADDR`. A next piece with no first one returns `BadState`.
 Under swap, in the testnet app, and always on a Nano X, whose RAM is too small
 for the proof, the command returns `InsNotSupported`. The transaction's tree
