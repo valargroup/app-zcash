@@ -518,9 +518,11 @@ static void rows_end(open_stage_t* s) {
 // them, or one of them that the level opens. The host takes the hashes beside the paths.
 static void rows_pass(open_stage_t* s, const witness_input_t* input,
                       const commit_seeds_t* seeds) {
-  commit_rows_t* rows = &s->work.rows.rows;
+  enum { ROWS = 1 << OPEN_CODE_ROWS_LOG };
+  commit_rows_t* code = &s->work.rows.code;
+  gf_t (*made)[COMMIT_LANES] = s->work.rows.made;
   commit_root_t* tree = &s->work.rows.tree;
-  uint32_t first = s->window << COMMIT_ROWS_LOG;
+  uint32_t first = s->window << OPEN_CODE_ROWS_LOG;
   if (first == 0 && !s->pending) {
     explicit_bzero(&s->work, sizeof(s->work));
     positions(s, s->work.rows.opened, OPENING_QUERIES[0]);
@@ -529,16 +531,16 @@ static void rows_pass(open_stage_t* s, const witness_input_t* input,
     s->emitted = 0;
   }
   if (!s->pending) {
-    commit_rows_start(rows, &s->basis, first);
-    write_message(s, input, seeds, commit_rows_add, rows);
-    const gf_t* made = commit_rows_end(rows);
-    for (uint32_t row = 0; row < COMMIT_ROWS; row++) {
-      commit_root_row(tree, made + row * COMMIT_LANES);
+    commit_rows_start(code, &s->basis, made, OPEN_CODE_ROWS_LOG, first);
+    write_message(s, input, seeds, commit_rows_add, code);
+    commit_rows_end(code);
+    for (uint32_t row = 0; row < ROWS; row++) {
+      commit_root_row(tree, made[row]);
     }
     s->pending = 1;
   }
-  if (row_due(s, first, COMMIT_ROWS)) {
-    const gf_t* row = rows->rows[s->work.rows.opened[s->emitted] - first];
+  if (row_due(s, first, ROWS)) {
+    const gf_t* row = made[s->work.rows.opened[s->emitted] - first];
     gf_t folded = {0, 0};
     for (uint32_t lane = 0; lane < COMMIT_LANES; lane++) {
       exchange_field(&s->stream, row[lane]);
@@ -546,9 +548,9 @@ static void rows_pass(open_stage_t* s, const witness_input_t* input,
     }
     s->work.rows.folded[s->emitted++] = folded;
   }
-  if (!row_due(s, first, COMMIT_ROWS)) {
+  if (!row_due(s, first, ROWS)) {
     s->pending = 0;
-    if (++s->window == 1u << (OPEN_LOG - COMMIT_ROWS_LOG)) {
+    if (++s->window == 1u << (OPEN_LOG - OPEN_CODE_ROWS_LOG)) {
       rows_end(s);
     }
   }

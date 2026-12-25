@@ -99,9 +99,17 @@ static inline uint32_t bitz_leaves(uint32_t tree) {
 gf_t bitz_leaf_image(const bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* bits,
                      uint32_t tree, uint32_t index, uint32_t* at);
 
-// Leaf `index` of tree `tree`. No branch or address follows a pad's bit.
-gf_t bitz_leaf(const bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* bits,
-               uint32_t tree, uint32_t index);
+// Adds `value` to a sum of two words where `bit` is one, with no branch on it.
+static inline void bitz_sum_add(uint64_t sum[2], uint64_t value, uint64_t bit) {
+  value &= 0 - bit;
+  sum[0] += value;
+  sum[1] += sum[0] < value;
+}
+
+// The product of the leaves of tree `tree` from `first` on, each `step` after the one before. No
+// branch or address follows a pad's bit.
+gf_t bitz_node(const bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* bits,
+               uint32_t tree, uint32_t first, uint32_t step);
 
 // The weights of the bit sumcheck's point over a row's bits 0 to 4, 5 to 9 and 10 to 13, as
 // the prover's `eq_table`. A row's weight is the product of an entry of each.

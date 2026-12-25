@@ -415,6 +415,11 @@ void ring_stage_start(ring_stage_t* s, const transcript_t* opening, const gate_c
   gf_equality(s->folds, bitz->point + 6, 2);
 }
 
+// Whether the host's weights read in this sweep are not the ones their digest must be of.
+static int digest_differs(const ring_stage_t* s) {
+  return !gf_is_zero(gf_add(slot_digest_value(&s->digest), s->expected));
+}
+
 ring_stage_result_t ring_stage_pass(ring_stage_t* s, const witness_input_t* input,
                                     const commit_seeds_t* seeds, const host_data_t* host,
                                     uint8_t out[RING_STAGE_OUT], uint32_t* length) {
@@ -469,20 +474,24 @@ ring_stage_result_t ring_stage_pass(ring_stage_t* s, const witness_input_t* inpu
   s->pass++;
 
   if (last) {
-    // The host's weights must be the ones the projection stage checked, folded, before a
-    // round that follows from them is sent.
-    s->failed |= !gf_is_zero(gf_add(slot_digest_value(&s->digest), s->expected));
+    // Before a round that follows from the host's weights is sent, they must sum to what the
+    // projection stage's equations need, which ends its check, and then be those folded.
+    s->failed |= digest_differs(s);
     if (!s->failed) {
       if (s->sweep == LAST_SWEEP) {
         held_rounds(s, seeds);
       } else {
         table_rounds(s, seeds);
-        s->expected = slot_digest_folded(&s->digest, s->eq[s->sweep]);
       }
+      // Compared again before the rounds leave, since what the next sweep's digest must be
+      // follows from this one's: a glitch that skips one comparison meets the other.
+      s->failed |= digest_differs(s);
     }
     explicit_bzero(&s->table, sizeof(s->table));
-    s->sweep++;
-    slot_digest_start(&s->digest, s->project->key, s->sweep);
+    if (++s->sweep < RING_SWEEPS) {
+      s->expected = slot_digest_folded(&s->digest, s->eq[s->sweep - 1]);
+      slot_digest_start(&s->digest, s->project->key, s->sweep);
+    }
   }
   *length = s->stream.length;
   s->failed |= s->stream.bare;

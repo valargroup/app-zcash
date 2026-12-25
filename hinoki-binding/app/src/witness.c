@@ -58,6 +58,7 @@ typedef struct {
   uint64_t multiple[8];
   uint64_t total[8];
   uint8_t point[65];
+  const uint64_t (*slopes)[4];  // The input's.
   int failed;
 } witness_t;
 
@@ -184,45 +185,75 @@ static void curve_multiple(witness_t* w, uint32_t digit) {
   show(w, w->multiple);
 }
 
-// Adds the window's multiple to the sum so far. The two have different x for every ask the
-// statement's own addition takes, so one division gives the slope of the line through them.
-static void curve_sum(witness_t* w) {
-  uint64_t slope[4], run[4], x[4];
-  uint8_t divisor[32], inverse[32], modulus[32];
-  memcpy(run, w->multiple, sizeof(run));
+// Sets `run` and `rise` to the window's multiple less the sum so far, x and y.
+static void curve_line(const witness_t* w, uint64_t run[4], uint64_t rise[4]) {
+  memcpy(run, w->multiple, 4 * sizeof(uint64_t));
   field_sub(run, w->total);
+  memcpy(rise, w->multiple + 4, 4 * sizeof(uint64_t));
+  field_sub(rise, w->total + 4);
+}
+
+// Sets `slope` to 2^256 times the slope of the line through the window's multiple and the sum so
+// far. The two have different x for every ask the statement's own addition takes.
+static void curve_slope(witness_t* w, uint64_t slope[4]) {
+  uint64_t run[4];
+  uint8_t divisor[32], inverse[32], modulus[32];
+  curve_line(w, run, slope);
   reverse(divisor, (const uint8_t*)run);
   reverse(modulus, (const uint8_t*)BASE_MODULUS);
   w->failed |= cx_math_invprimem_no_throw(inverse, divisor, modulus, sizeof(inverse));
   reverse((uint8_t*)run, inverse);
-  memcpy(slope, w->multiple + 4, sizeof(slope));
-  field_sub(slope, w->total + 4);
   field_mul(slope, run);
-  // x = slope^2 - x1 - x2, and y = slope (x1 - x) - y1.
-  memcpy(x, slope, sizeof(x));
-  field_mul(x, slope);
-  field_sub(x, w->total);
-  field_sub(x, w->multiple);
-  memcpy(run, w->total, sizeof(run));
-  field_sub(run, x);
-  field_mul(run, slope);
-  field_sub(run, w->total + 4);
-  memcpy(w->total, x, sizeof(x));
-  memcpy(w->total + 4, run, sizeof(run));
-  show(w, w->total);
-  explicit_bzero(slope, sizeof(slope));
+  field_product(slope, FIELD_SQUARE);
   explicit_bzero(run, sizeof(run));
-  explicit_bzero(x, sizeof(x));
   explicit_bzero(divisor, sizeof(divisor));
   explicit_bzero(inverse, sizeof(inverse));
 }
 
+// Adds the window's multiple to the sum so far, on the line that curve_slope gave `slope` of. Fails
+// unless the line goes through both and they are not one point, which any slope would fit.
+static void curve_sum(witness_t* w, const uint64_t slope[4]) {
+  static const uint64_t one[4] = {1};
+  uint64_t run[4], rise[4], x[4];
+  uint64_t apart = 0, off = 0;
+  curve_line(w, run, rise);
+  for (uint32_t i = 0; i < 4; i++) {
+    apart |= run[i];
+  }
+  field_product(run, slope);
+  for (uint32_t i = 0; i < 4; i++) {
+    off |= run[i] ^ rise[i];
+  }
+  w->failed |= (apart == 0) | (off != 0);
+  // x = slope^2 - x1 - x2, and y = slope (x1 - x) - y1. A product with `slope` is one with the
+  // slope itself.
+  memcpy(x, slope, sizeof(x));
+  field_product(x, one);
+  field_product(x, slope);
+  field_sub(x, w->total);
+  field_sub(x, w->multiple);
+  memcpy(run, w->total, sizeof(run));
+  field_sub(run, x);
+  field_product(run, slope);
+  field_sub(run, w->total + 4);
+  memcpy(w->total, x, sizeof(x));
+  memcpy(w->total + 4, run, sizeof(run));
+  show(w, w->total);
+  explicit_bzero(run, sizeof(run));
+  explicit_bzero(rise, sizeof(rise));
+  explicit_bzero(x, sizeof(x));
+}
+
+// The window's four bits of ask.
+static uint32_t curve_digit(const witness_t* w) {
+  return w->word[REMAINDER + w->window / 16] >> (w->window % 16 * 4) & 15;
+}
 
 // Writes the multiplication's next cell. A window has its multiple's x, the digit's four bits and
 // the multiple's y, then the sum's x and y. The first window has no sum, and the last has three
 // zeros before it.
 static void put_curve(witness_t* w) {
-  uint32_t digit = w->word[REMAINDER + w->window / 16] >> (w->window % 16 * 4) & 15;
+  uint32_t digit = curve_digit(w);
   uint32_t cell = w->cell++;
   if (cell == 0) {
     curve_multiple(w, digit);
@@ -234,7 +265,7 @@ static void put_curve(witness_t* w) {
   } else if (w->window == 63 && cell < 9) {
     put_word(w, 0, 0);
   } else if (cell == (w->window == 63 ? 9 : 6)) {
-    curve_sum(w);
+    curve_sum(w, w->slopes[w->window - 1]);
     put_coordinate(w, w->point + 1);
   } else {
     put_coordinate(w, w->point + 33);
@@ -319,6 +350,15 @@ int witness_start(witness_input_t* input) {
   memcpy(input->ak[0], w.point + 1, 32);
   reverse(modulus, (const uint8_t*)BASE_MODULUS);
   w.failed |= cx_math_invprimem_no_throw(input->ak[1], w.point + 33, modulus, 32);
+  for (; w.window <= WITNESS_SLOPES; w.window++) {
+    curve_multiple(&w, curve_digit(&w));
+    if (w.window > 0) {
+      curve_slope(&w, input->slopes[w.window - 1]);
+      curve_sum(&w, input->slopes[w.window - 1]);
+    }
+  }
+  // The additions end at the point the SDK's multiplication gave.
+  w.failed |= os_secure_memcmp(w.point + 1, input->ak[0], sizeof(input->ak[0]));
   int failed = w.failed != CX_OK;
   explicit_bzero(&w, sizeof(w));
   return failed;
@@ -331,6 +371,7 @@ int witness_write(const witness_input_t* input,
   uint8_t hash[64];
   memset(&w, 0, sizeof(w));
   w.put = put;
+  w.slopes = input->slopes;
   memcpy(w.bytes[0], input->key, 32);
   memcpy(w.bytes[2], input->extra, WITNESS_EXTRA);
   w.failed |= prf_expand(input->key, 0xfd, NULL, 0, hash);

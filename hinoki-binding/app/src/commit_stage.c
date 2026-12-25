@@ -14,14 +14,16 @@ commit_stage_result_t commit_stage_pass(commit_stage_t* s, const witness_input_t
                                         const commit_seeds_t* seeds) {
   int failed = 0;
   if (s->pass < COMMIT_STAGE_ROW_PASSES) {
-    commit_rows_start(&s->held.rows, &s->basis, s->pass << COMMIT_ROWS_LOG);
-    if (commit_message_write(seeds, commit_rows_add, &s->held.rows)) {
+    commit_rows_t* code = &s->held.made.code;
+    commit_rows_start(code, &s->basis, s->held.made.rows, COMMIT_STAGE_ROWS_LOG,
+                      s->pass << COMMIT_STAGE_ROWS_LOG);
+    if (commit_message_write(seeds, commit_rows_add, code)) {
       return COMMIT_STAGE_SEEDS;
     }
-    failed = commit_message_witness(input, commit_rows_add, &s->held.rows);
-    const gf_t* rows = commit_rows_end(&s->held.rows);
-    for (uint32_t row = 0; row < COMMIT_ROWS; row++) {
-      commit_root_row(&s->root, rows + row * COMMIT_LANES);
+    failed = commit_message_witness(input, commit_rows_add, code);
+    commit_rows_end(code);
+    for (uint32_t row = 0; row < 1u << COMMIT_STAGE_ROWS_LOG; row++) {
+      commit_root_row(&s->root, s->held.made.rows[row]);
     }
   } else {
     uint32_t first = (s->pass - COMMIT_STAGE_ROW_PASSES) * COMMIT_BIND_WORDS;

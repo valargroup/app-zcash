@@ -6,13 +6,33 @@
 #include "hash_bits.h"
 #include "os_utils.h"
 
+// The wire a slot is in the check: its address less the first slot's, so that the weights
+// times their numbers sum to the ring switch's digest of them. The schedule numbers the slots
+// in hash_bits.c's order.
+static uint32_t place(const project_stage_t* s, uint32_t slot) {
+  uint32_t low = 0, high = PROJECT_SPANS;
+  while (high - low > 1) {
+    uint32_t middle = (low + high) / 2;
+    if (s->spans[middle].slot <= slot) {
+      low = middle;
+    } else {
+      high = middle;
+    }
+  }
+  const project_span_t* span = &s->spans[low];
+  uint32_t at = slot - span->slot, words = span[1].words - span->words;
+  uint32_t rest = PROJECT_REST - PROJECT_FIRST + span->slot - span->words;
+  // A schedule that is not the one whose hash is checked at its end can name any slot.
+  return (at < words ? span->words + at : rest + at - words) & (WEIGHT_DERIVED - 1);
+}
+
 // Adds `coefficient` times the number of each wire of a form, and returns the coefficient if
 // the form adds one.
 static gf_t spread(project_stage_t* s, const uint32_t* wires, uint32_t form, gf_t coefficient) {
   for (uint32_t i = 0; i < form >> 1; i++) {
     uint32_t wire = wires[i];
     weight_sum_add(&s->sum, wire & STEPS_DERIVED_WIRE ? (wire & ~STEPS_DERIVED_WIRE) | WEIGHT_DERIVED
-                                                      : wire, coefficient);
+                                                      : place(s, wire), coefficient);
   }
   return gf_keep(coefficient, form & 1);
 }
@@ -29,19 +49,22 @@ static gf_t entry(project_stage_t* s, uint32_t products, uint32_t index) {
 }
 
 // Takes the slots that hash_bits.c writes next, as a `hash_bits_put_t`: it writes them in the
-// slots' order and gives their addresses. Reads each one's weight.
+// slots' order and gives their addresses. Notes where each span starts.
 static void slots(void* to, uint32_t address, uint64_t bits, uint32_t count) {
   project_stage_t* s = to;
   uint32_t rest = address >= PROJECT_REST;
   (void)bits;
   // Each of the two runs of addresses is written from its first address on.
   s->failed |= address != s->next[rest];
-  s->next[rest] += count;
-  for (uint32_t i = 0; i < count; i++) {
-    gf_t value = host_weights_next(&s->weights[rest], s->host, &s->failed);
-    weight_sum_add(&s->sum, s->slot++, value);
-    slot_digest_add(&s->digests[rest], address + i, value);
+  if (rest < s->rest) {
+    // The word additions' slots after the rest's: a span starts.
+    s->failed |= s->span == PROJECT_SPANS;
+    s->span -= s->span == PROJECT_SPANS;
+    s->spans[s->span++] = (project_span_t){s->slot, s->next[0] - PROJECT_FIRST};
   }
+  s->rest = rest;
+  s->next[rest] += count;
+  s->slot += count;
 }
 
 void slot_digest_start(slot_digest_t* d, gf_t key, uint32_t level) {
@@ -107,20 +130,28 @@ int project_stage_run(project_stage_t* s, project_claim_t* claim, transcript_t* 
   transcript_absorb(opening, BINDINGS_DOMAIN, sizeof(BINDINGS_DOMAIN) - 1);
   transcript_sample(opening, claim->seed, sizeof(claim->seed));
 
-  // The secret point, and after its coordinates the digests' number.
+  // The check's secret key.
   blake3_chunk_t mode;
-  weight_point_fill(&s->point, random);
   blake3_chunk_keyed(&mode, random);
-  blake3_chunk_output(&mode, NULL, 0, 16 * (WEIGHT_WIRES_LOG + 1), (uint8_t*)&claim->key,
-                      sizeof(claim->key));
+  blake3_chunk_output(&mode, NULL, 0, 0, (uint8_t*)&claim->key, sizeof(claim->key));
   explicit_bzero(&mode, sizeof(mode));
+  weight_point_fill(&s->point, claim->key);
+
+  // Where the slots are. hash_bits.c gives each slot's address whatever it hashes.
+  uint8_t nothing[HASH_BITS_INPUT] = {0};
+  s->rest = 1;
+  s->next[0] = PROJECT_FIRST;
+  s->next[1] = PROJECT_REST;
+  hash_bits_write(&HASH_SITES, nothing, slots, s);
+  s->failed |= s->span != PROJECT_SPANS || s->slot != STEPS_SLOTS || s->next[0] != PROJECT_WORDS_END;
+  s->spans[PROJECT_SPANS] = (project_span_t){STEPS_SLOTS, PROJECT_WORDS};
 
   // What the weights follow from: the two points' sizes, the circuit's, the points and eta.
   uint8_t request[10 + 16 * (BINARY_GATE_LOG + BINARY_ROUNDS + 1)] = {BINARY_GATE_LOG, BINARY_ROUNDS};
   uint32_t counts[2] = {STEPS_SLOTS, STEPS_DERIVED};
   memcpy(request + 2, counts, sizeof(counts));
   memcpy(request + 10, binary->gates, sizeof(request) - 10);
-  s->failed = host->ask(host->to, request, sizeof(request)) != 0;
+  s->failed |= host->ask(host->to, request, sizeof(request)) != 0;
   for (uint32_t part = 0; part < 3; part++) {
     gf_equality(s->gates[part], binary->gates + 6 * part, 6);
     gf_equality(s->products[part], binary->products + 6 * part,
@@ -131,17 +162,17 @@ int project_stage_run(project_stage_t* s, project_claim_t* claim, transcript_t* 
   gf_t constant = binary->target;
   const step_t* step;
   steps_start(&s->steps, host);
-  host_weights_start(&s->weights[0], HOST_DERIVED, 0, STEPS_DERIVED);
+  host_weights_start(&s->weights, HOST_DERIVED, 0, STEPS_DERIVED);
   weight_sum_start(&s->sum, &s->point);
   for (uint32_t kind; (kind = steps_next(&s->steps, &step)) != 0;) {
     if (kind == STEP_DERIVATION) {
-      gf_t value = host_weights_next(&s->weights[0], host, &s->failed);
+      gf_t value = host_weights_next(&s->weights, host, &s->failed);
       weight_sum_add(&s->sum, step->index | WEIGHT_DERIVED, value);
       constant = gf_add(constant, spread(s, step->wires, step->forms[0], value));
       continue;
     }
     gf_t gate = entry(s, 0, step->index);
-    weight_sum_add(&s->sum, step->output, gate);
+    weight_sum_add(&s->sum, place(s, step->output), gate);
     constant = gf_add(constant, spread(s, step->wires, step->forms[0], gate));
     if (kind == STEP_PRODUCT) {
       // Both factors weigh eta times the product's weight, the right one times the gate's too.
@@ -152,22 +183,10 @@ int project_stage_run(project_stage_t* s, project_claim_t* claim, transcript_t* 
       constant = gf_add(constant, spread(s, wires + (step->forms[1] >> 1), step->forms[2], right));
     }
   }
-  gf_t equations = weight_sum_end(&s->sum);
-  s->failed |= !steps_end(&s->steps) || !host_weights_done(&s->weights[0]);
-
-  // The slots' weights. hash_bits.c gives each slot's address whatever it hashes.
-  uint8_t nothing[HASH_BITS_INPUT] = {0};
-  s->next[0] = PROJECT_FIRST;
-  s->next[1] = PROJECT_REST;
-  host_weights_start(&s->weights[0], HOST_SLOTS, 0, PROJECT_WORDS);
-  host_weights_start(&s->weights[1], HOST_SLOTS, PROJECT_WORDS, STEPS_SLOTS - PROJECT_WORDS);
-  slot_digest_start(&s->digests[0], claim->key, 0);
-  slot_digest_start(&s->digests[1], claim->key, 0);
-  weight_sum_start(&s->sum, &s->point);
-  hash_bits_write(&HASH_SITES, nothing, slots, s);
-  s->failed |= !host_weights_done(&s->weights[0]) || !host_weights_done(&s->weights[1]);
-  s->failed |= !gf_is_zero(gf_add(equations, weight_sum_end(&s->sum)));
-  claim->digest = gf_add(slot_digest_value(&s->digests[0]), slot_digest_value(&s->digests[1]));
+  s->failed |= !steps_end(&s->steps) || !host_weights_done(&s->weights);
+  // The equations hold if the slots' weights times their numbers sum to the rest. A slot's
+  // number is the key to the power of its address less the first.
+  claim->digest = gf_mul(weight_sum_end(&s->sum), project_power(claim->key, PROJECT_FIRST));
 
   // The equalities that tie a slot to a constant add the weight of each bit that is one.
   uint32_t bit = 0;

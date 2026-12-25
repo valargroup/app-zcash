@@ -24,8 +24,7 @@ static void join(transcript_t* t, const uint32_t chunk[8]) {
   memcpy(pair + 8, chunk, 8 * sizeof(uint32_t));
   for (uint32_t total = t->chunks + 1; (total & 1) == 0; total >>= 1) {
     memcpy(pair, t->subtrees[--t->height], 8 * sizeof(uint32_t));
-    blake3_compress(words, t->mode.key, (const uint8_t*)pair, 64, 0,
-                    t->mode.flags | BLAKE3_PARENT);
+    blake3_compress(words, t->mode.key, pair, 64, 0, t->mode.flags | BLAKE3_PARENT);
     memcpy(pair + 8, words, 8 * sizeof(uint32_t));
   }
   memcpy(t->subtrees[t->height++], pair + 8, 8 * sizeof(uint32_t));
@@ -53,7 +52,7 @@ static void update(transcript_t* t, const uint8_t* bytes, uint32_t length) {
       t->filled = 0;
     }
     uint32_t take = 64 - t->filled < length ? 64 - t->filled : length;
-    memcpy(t->block + t->filled, bytes, take);
+    memcpy((uint8_t*)t->block + t->filled, bytes, take);
     t->filled += take;
     bytes += take;
     length -= take;
@@ -70,7 +69,7 @@ static void output(const transcript_t* t, uint8_t* out, uint32_t length) {
   memcpy(pair, t->block, sizeof(pair));
   // The chunk being filled is the tree's right edge: join it to each subtree up to the root.
   for (uint32_t height = t->height; height > 0; height--) {
-    blake3_compress(words, chain, (const uint8_t*)pair, block_length, counter, flags);
+    blake3_compress(words, chain, pair, block_length, counter, flags);
     memcpy(pair, t->subtrees[height - 1], 8 * sizeof(uint32_t));
     memcpy(pair + 8, words, 8 * sizeof(uint32_t));
     memcpy(chain, t->mode.key, sizeof(chain));
@@ -80,7 +79,7 @@ static void output(const transcript_t* t, uint8_t* out, uint32_t length) {
   }
   for (uint64_t at = 0; length > 0; at++) {
     uint32_t take = length < 64 ? length : 64;
-    blake3_compress(words, chain, (const uint8_t*)pair, block_length, at, flags | BLAKE3_ROOT);
+    blake3_compress(words, chain, pair, block_length, at, flags | BLAKE3_ROOT);
     memcpy(out, words, take);
     out += take;
     length -= take;

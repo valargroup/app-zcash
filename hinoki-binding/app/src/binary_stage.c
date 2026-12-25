@@ -5,7 +5,6 @@
 #include "os_utils.h"
 #include "witness_bits.h"
 
-
 // What a sweep holds besides the stage.
 typedef struct {
   binary_stage_t* s;
@@ -15,9 +14,12 @@ typedef struct {
   gf_t entry[2];
   gf_t even[2];
   gf_t sums[3];         // Over the pairs of entries: a0 b0, (a0 + a1)(b0 + b1) and a1 b1.
-  gf_t place;           // The part of an entry's weights that 64 gates in a row share,
-  gf_t block;           // and of the gates' weights. The block of gates it is for:
+  // The entry's gates since the block of 64 gates or of 64 places last changed, summed without the
+  // part of their weights that they share. That part, and the two blocks:
+  gf_t run[2];
+  gf_t shared[2];
   uint32_t gates;
+  uint32_t places;
 } sweep_t;
 
 // The stage's first mask. Its masks end with the six of a product, which are the commitment's
@@ -36,8 +38,18 @@ static gf_t send(binary_stage_t* s, const commit_seeds_t* seeds, uint32_t index,
   return exchange_masked(&s->stream, seeds, first_mask() + index, value);
 }
 
+// Adds the run of gates to the entry, times the weights they share.
+static void settle(sweep_t* w) {
+  // Six rounds or fewer leave a place no weight to share.
+  gf_t left = w->s->round > 6 ? gf_mul(w->run[0], w->shared[0]) : w->run[0];
+  w->entry[0] = gf_add(w->entry[0], left);
+  w->entry[1] = gf_add(w->entry[1], gf_mul(w->run[1], w->shared[1]));
+  memset(w->run, 0, sizeof(w->run));
+}
+
 // Takes a whole entry: the second of a pair goes into the sums with the first.
 static void close(sweep_t* w) {
+  settle(w);
   uint32_t entries = (w->product - 1) >> w->s->round;
   if (entries & 1) {
     w->sums[0] = gf_add(w->sums[0], gf_mul(w->even[0], w->even[1]));
@@ -59,25 +71,26 @@ static void gates(void* to, uint32_t gate, uint64_t left, uint64_t right, uint64
   for (; named != 0; named &= named - 1, gate++) {
     uint32_t bit = (uint32_t)__builtin_ctzll(named);
     uint32_t place = w->product++ & ((1u << s->round) - 1);
-    if (gate >> 6 != w->gates) {
+    if (gate >> 6 != w->gates || place >> 6 != w->places) {
+      settle(w);
       w->gates = gate >> 6;
-      w->block = gf_mul(s->weights[1][gate >> 6 & 63], s->weights[2][gate >> 12]);
-    }
-    gf_t value = gf_mul(s->weights[0][gate & 63], w->block);
-    // The weight of the gate's place in its entry. A part of no coordinates is one.
-    gf_t at = s->bound[0][place & 63];
-    if (s->round > 6) {
-      if ((place & 63) == 0) {
-        w->place = s->round > 12 ? gf_mul(s->bound[1][place >> 6 & 63], s->bound[2][place >> 12])
-                                 : s->bound[1][place >> 6];
+      w->places = place >> 6;
+      w->shared[1] = gf_mul(s->weights[1][gate >> 6 & 63], s->weights[2][gate >> 12]);
+      if (s->round > 6) {
+        w->shared[0] = s->round > 12
+                           ? gf_mul(s->bound[1][place >> 6 & 63], s->bound[2][place >> 12])
+                           : s->bound[1][place >> 6];
+        w->shared[1] = gf_mul(w->shared[1], w->shared[0]);
       }
-      at = gf_mul(at, w->place);
     }
+    // The weight of the gate's place in its entry, and its own.
+    gf_t at = s->bound[0][place & 63];
+    gf_t value = s->weights[0][gate & 63];
     if (s->round > 0) {
       value = gf_mul(value, at);
     }
-    w->entry[0] = gf_add(w->entry[0], gf_keep(at, left >> bit & 1));
-    w->entry[1] = gf_add(w->entry[1], gf_keep(value, right >> bit & 1));
+    w->run[0] = gf_add(w->run[0], gf_keep(at, left >> bit & 1));
+    w->run[1] = gf_add(w->run[1], gf_keep(value, right >> bit & 1));
     if (place + 1 == 1u << s->round) {
       close(w);
     }

@@ -31,9 +31,9 @@ static inline gf_t gf_join(gf_t low, gf_t high, gf_t x) {
   return gf_add(low, gf_mul(x, gf_add(low, high)));
 }
 
-// Entry `index` of a table of `count` values, a power of two. It reads every entry, so no
-// address follows the index.
-gf_t gf_select(const gf_t* table, uint32_t count, uint32_t index);
+// Entry `index` of a table of `count` values, a power of two, that are `stride` apart. It reads
+// every entry, so no address follows the index.
+gf_t gf_select(const gf_t* table, uint32_t stride, uint32_t count, uint32_t index);
 
 // Fills `table` with the weights of a point of `count` coordinates, as the prover's
 // `equality_table`: entry `i` is the product, over the coordinates, of the coordinate where

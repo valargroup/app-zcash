@@ -1,7 +1,10 @@
 #include "gf.h"
 
-// The powers of x that gf_power multiplies, a row for each GF_WINDOW bits of the exponent. Written
-// by gf_tables.py.
+#include "gf_ops.h"
+#include "wipe.h"
+
+// The powers of x that gf_power multiplies, a row for each GF_WINDOW bits of the exponent from bit
+// GF_SHIFTED up. The last row takes the bits that are left. Written by gf_tables.py.
 #include "gf_powers.h"
 
 #if defined(__thumb2__)
@@ -60,15 +63,8 @@ static void clmul64(uint64_t a, uint64_t b, uint64_t out[2]) {
   out[1] = high ^ (middle >> 32);
 }
 
-gf_t gf_mul(gf_t a, gf_t b) {
-  uint64_t low[2], middle[2], high[2];
-  clmul64(a.lo, b.lo, low);
-  clmul64(a.hi, b.hi, high);
-  clmul64(a.lo ^ a.hi, b.lo ^ b.hi, middle);
-  middle[0] ^= low[0] ^ high[0];
-  middle[1] ^= low[1] ^ high[1];
-  // The 256-bit product is p3:p2:p1:p0. Fold p3:p2 down by x^128 = x^7 + x^2 + x + 1.
-  uint64_t p0 = low[0], p1 = low[1] ^ middle[0], p2 = high[0] ^ middle[1], p3 = high[1];
+// The element that the 256 bits p3:p2:p1:p0 are, p3:p2 folded down by x^128 = x^7 + x^2 + x + 1.
+static inline gf_t reduce(uint64_t p0, uint64_t p1, uint64_t p2, uint64_t p3) {
   uint64_t spill = (p3 >> 63) ^ (p3 >> 62) ^ (p3 >> 57);
   gf_t r;
   r.lo = p0 ^ p2 ^ (p2 << 1) ^ (p2 << 2) ^ (p2 << 7) ^ spill ^ (spill << 1) ^ (spill << 2) ^
@@ -77,12 +73,52 @@ gf_t gf_mul(gf_t a, gf_t b) {
   return r;
 }
 
+gf_t gf_mul(gf_t a, gf_t b) {
+  uint64_t low[2], middle[2], high[2];
+  clmul64(a.lo, b.lo, low);
+  clmul64(a.hi, b.hi, high);
+  clmul64(a.lo ^ a.hi, b.lo ^ b.hi, middle);
+  middle[0] ^= low[0] ^ high[0];
+  middle[1] ^= low[1] ^ high[1];
+  return reduce(low[0], low[1] ^ middle[0], high[0] ^ middle[1], high[1]);
+}
+
 gf_t gf_power(uint64_t exponent) {
-  const uint32_t mask = (1u << GF_WINDOW) - 1;
-  gf_t r = GF_POWERS[exponent & mask];
-  for (uint32_t i = 1; i < GF_ROWS; i++) {
-    r = gf_mul(r, GF_POWERS[(i << GF_WINDOW) + ((exponent >> (GF_WINDOW * i)) & mask)]);
+  uint64_t rest = exponent >> GF_SHIFTED;
+  gf_t r = GF_POWERS[((GF_ROWS - 1) << GF_WINDOW) + (rest >> ((GF_ROWS - 1) * GF_WINDOW))];
+  for (uint32_t i = 0; i < GF_ROWS - 1; i++, rest >>= GF_WINDOW) {
+    r = gf_mul(r, GF_POWERS[(i << GF_WINDOW) + (rest & ((1u << GF_WINDOW) - 1))]);
   }
+  // Times x to the exponent's low bits, which moves the element's bits up.
+  uint32_t words = exponent >> 6 & 1, bits = exponent & 63;
+  uint64_t p[4] = {0};
+  p[words] = r.lo << bits;
+  p[words + 1] = r.hi << bits | r.lo >> 1 >> (63 - bits);
+  p[words + 2] = r.hi >> 1 >> (63 - bits);
+  return reduce(p[0], p[1], p[2], p[3]);
+}
+
+gf_t gf_power_secret(uint64_t lo, uint64_t hi, uint32_t bits) {
+  // x to the exponent's low 7 bits is an element of one bit.
+  uint32_t words[4];
+  for (uint32_t i = 0; i < 4; i++) {
+    words[i] = (uint32_t)1 << (lo & 31) & (0 - (((i ^ (uint32_t)(lo >> 5 & 3)) - 1) >> 31));
+  }
+  gf_t r = {(uint64_t)words[1] << 32 | words[0], (uint64_t)words[3] << 32 | words[2]};
+  lo = lo >> GF_SHIFTED | hi << (64 - GF_SHIFTED);
+  hi >>= GF_SHIFTED;
+  for (uint32_t bit = GF_SHIFTED; bit < bits; bit += 4) {
+    uint32_t row = (bit - GF_SHIFTED) / GF_WINDOW, stride = 1u << (bit - GF_SHIFTED) % GF_WINDOW;
+    const gf_t* table = &GF_POWERS[row << GF_WINDOW];
+    if (bit >= GF_HIGH) {
+      table = &GF_POWERS_HIGH[4 * (bit - GF_HIGH)];
+      stride = 1;
+    }
+    r = gf_mul(r, gf_select(table, stride, 16, lo & 15));
+    lo = lo >> 4 | hi << 60;
+    hi >>= 4;
+  }
+  wipe_words(words, sizeof(words));
   return r;
 }
 

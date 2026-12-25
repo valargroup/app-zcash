@@ -25,6 +25,7 @@
 enum {
   OPEN_LOG = COMMIT_ROOT_LEVELS,  // The message is 2^13 words.
   OPEN_WINDOW = 512,
+  OPEN_CODE_ROWS_LOG = COMMIT_ROWS_LEAST_LOG,  // The first code's rows a pass, as a power of two.
   OPEN_FOLDS = COMMIT_LANES_LOG,  // The first level's folds: a row of its code is 2^4 words.
   OPEN_DEEP = OPENING_FOLD_SAMPLES,
   // The rows of weights the first level adds: the two that bind the message, and each fold's.
@@ -90,7 +91,8 @@ typedef struct {
     } folds;
     // The first tree again, for the rows the level opens.
     struct {
-      commit_rows_t rows;
+      commit_rows_t code;
+      gf_t made[1 << OPEN_CODE_ROWS_LOG][COMMIT_LANES];
       commit_root_t tree;
       uint16_t opened[OPEN_QUERIES];
       gf_t folded[OPEN_QUERIES];  // The opened rows under the folds' weights.
