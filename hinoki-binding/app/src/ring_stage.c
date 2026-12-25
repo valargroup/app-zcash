@@ -12,6 +12,16 @@ enum {
   LAST_SWEEP = RING_SWEEPS - 1,
 };
 
+// A sweep's digest of the host's weights (slot_digest_t) adds each weight once, by its place,
+// so a place read twice would let both reads be changed and the digest stay as it was. No place
+// may lie in two windows or in both runs of slots, at any level: the windows start at multiples
+// of the largest place, and the two runs lie in different ones.
+_Static_assert(4 * LAST_SWEEP <= RING_QUARTER_LOG && PROJECT_REST % QUARTER == 0 &&
+                   RING_SPLIT % QUARTER == 0 && RING_LAST % QUARTER == 0,
+               "a place of the folded weights in two windows");
+_Static_assert((PROJECT_WORDS_END - 1) >> (4 * LAST_SWEEP) < PROJECT_REST >> (4 * LAST_SWEEP),
+               "a place of the folded weights in both runs of slots");
+
 static const gf_t ZERO = {0, 0};
 
 // Whether the window holds the bit at `address`.
