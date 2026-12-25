@@ -32,7 +32,7 @@ A wrong answer stops the run.
 - **One set of seeds makes one transcript.** A mask used for two values would show their difference. A run can only stop, or go on to the same bytes. There is no way back to an earlier step and no resuming after the app closes.
 - **The host's view follows no secret.** The requests, their order and sizes, and the branches between them are the same for every key, given the proof's public challenges.
 - **A repeated pass is stopped.** `prove.c` counts the passes apart from the stages.
-- **A lost mask is stopped.** Up to the opening, a value with a mask of its own is compared, in the buffer it leaves from, with the value under a second read of that mask. A copy that goes into a record for the host is compared with that buffer. Most second reads take the mask's number from a count of its own. In the opening, each value is a sum over thousands of pads, so there is no one mask to lose.
+- **A lost mask is stopped.** Up to the opening, a value with a mask of its own is compared, in the buffer it leaves from, with the value under a second read of that mask. A copy that goes into a record for the host is compared with that buffer. Most second reads take the mask's number from a count of its own. Two reads that were both cleared would agree, so a mask of zero is refused. In the opening, each value is a sum over thousands of pads, so there is no one mask to lose.
 - **A wrong value is stopped before the proof shows how far off it was.** That distance follows from secrets. BitZ's equations, the trace packing's values and the opening's last message are each checked before they leave, and between them they cover every stage that reads the witness.
 - **Seeds.** The eight secret seeds are hashed under a key made from the spending key and the request, as in halo2's device prover. A random generator that repeats itself then does not publish the masks' seeds with the ninth, which the proof carries.
 
@@ -90,8 +90,8 @@ host/speculos.sh flex
 | `hinoki-probe view` | A host sees the same calls, and the C takes the same branches, under other keys and seeds | The same in all nine stages |
 | `hinoki-probe glitch` | Eight passes that a skipped store would repeat, and a value worked out wrong in each of seven stages, are stopped in time | All stopped |
 | `hinoki-probe hostile` | A host that answers one request wrongly learns nothing: the run stops, having sent only the start of an honest run | 707 lies, all stopped |
-| `hinoki-probe binary app/build/flex` | The same as `view` on the Flex app's own machine code, with addresses and divisions, and a list of every instruction that a secret steers | 11 branches follow a secret. Each only asks whether a check held, or whether the seeds have to be drawn again, about once in 2^52 runs. No division does |
-| `hinoki-probe skips app/build/flex` | Leaves out instructions of the Flex app's machine code, one a run, and looks in the proof and the host's records for a value without its mask or under another value's | 4 million instructions left out, no such value |
+| `hinoki-probe binary app/build/flex` | The same as `view` on the Flex app's own machine code, with addresses and divisions, and a list of every instruction that a secret steers | 17 branches follow a secret. Each only asks whether a check held, or whether the seeds have to be drawn again, about once in 2^52 runs. No address and no division does |
+| `hinoki-probe skips app/build/flex` | Leaves out instructions of the Flex app's machine code, one a run, and looks in the proof and the host's records for a value without its mask or under another value's. The prover's object code is the same in all four builds | 4 million instructions left out, no such value |
 | `host/lies.py build/run-flex` | A lying host against the Flex app in the emulator, through its session | 73 lies, all stopped. A repeated request, which is allowed, went on |
 | `caller/check.sh` | Calls from an app without the path, with a wrong tag, and for another key are refused. These, and a run that the host has quit, leave no secret in RAM | All as expected |
 | `probe/fuzz/run.sh` | Fuzzes the prover's code that reads the host's bytes before they are checked | 6,100 runs in two minutes, no crash |
@@ -100,11 +100,11 @@ host/speculos.sh flex
 
 **What `skips` covers.** One pass of each kind in the seven stages with masks, with fixed challenges. It leaves out every instruction from a pass's first mask to its end. In a pass of over 300,000 instructions it does so only around each message.
 
-It lists two kinds of finds and does not fail on them. In 273 runs a mask left without its value, which by itself shows nothing of the value. In 138,000 runs a message changed in a way that ties to no mask, such as a wrong value under its own mask. Stopping those is up to the checks on wrong values, which `glitch` tries. The search does not see a value that is multiplied or hashed into something else before it leaves.
+It lists two kinds of finds and does not fail on them. In 670 runs a mask left without its value, which by itself shows nothing of the value. In 128,000 runs a message changed in a way that ties to no mask, such as a wrong value under its own mask. Stopping those is up to the checks on wrong values, which `glitch` tries. The search does not see a value that is multiplied or hashed into something else before it leaves.
 
 ## Measured
 
-On a Flex over USB, with test funds on the demo's chain, which accepted the transaction. This was on 24 December. The prover here is the one that ran. What has changed since is how often the app looks at the screen, that a quit command wipes it, and what the Zcash app says and refuses. Two short runs on the Flex that day tried these: the Zcash app refused all nine bad requests, a quit command closed the proof app, and its button stopped a run. That the RAM is wiped was only seen in the emulator.
+On a Flex over USB, with test funds on the demo's chain, which accepted the transaction. This was on 24 December. What has changed in the prover since is what it checks after a fault: six masks in BitZ are read a second time from the seeds instead of from RAM, and a mask that was cleared stops the run. The proof is the same. What has changed around it is how often the app looks at the screen, that a quit command wipes it, and what the Zcash app says and refuses. Two short runs on the Flex that day tried these: the Zcash app refused all nine bad requests, a quit command closed the proof app, and its button stopped a run. That the RAM is wiped was only seen in the emulator.
 
 | Stage | Passes | Requests | Time |
 | --- | ---: | ---: | ---: |
@@ -122,7 +122,7 @@ On a Flex over USB, with test funds on the demo's chain, which accepted the tran
 
 The proof was 59,734 bytes. A run moves 17.1 MB to the device and 0.8 MB from it. The device did not lock, and asked for no PIN as one app handed over to the other. A proof's size and its last stage's passes change a little with the rows it opens.
 
-The app takes 373,867 of the 409,600 bytes of flash it may have on a Flex, and used 6,544 of its 8,956 bytes of stack. The other three builds are within 600 bytes of that flash. Stax has the same stack, and the Apex P and the Nano S Plus have 4 KB more.
+The app takes 373,819 of the 409,600 bytes of flash it may have on a Flex, and used 6,544 of its 8,956 bytes of stack. The other three builds are within 1,000 bytes of that flash. Stax has the same stack, and the Apex P and the Nano S Plus have 4 KB more.
 
 ## Limits
 
