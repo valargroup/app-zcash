@@ -4,4 +4,4 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tables=$(mktemp -d)
 python3 app/gf_tables.py "$tables/gf_powers.h"
-cc -O2 -I app/src -I "$tables" -DWEIGHTS_MAIN host/weights.c app/src/gf.c -o "${1:-build/weights}"
+cc -O2 -I app/src -I "$tables" -DWEIGHTS_MAIN host/weights.c app/src/gf.c app/src/gf_ops.c -o "${1:-build/weights}"
