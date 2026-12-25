@@ -3,13 +3,13 @@
 
     gf_tables.py <output>
 
-The exponent is taken 6 bits at a time. Row i of GF_POWERS holds x^(j * 2^(6 i)) for each j a window
-can hold, so a power is the product of one entry from each row.
+The exponent is taken 8 bits at a time. Row i of GF_POWERS holds x^(j * 2^(8 i)) for each j a window
+can hold, so a power is the product of one entry from each row: 7 products, for 32 KB of flash.
 """
 import sys
 
 MODULUS = (1 << 128) | 0x87
-WINDOW = 6
+WINDOW = 8
 
 
 def mul(a, b):
@@ -27,7 +27,7 @@ def mul(a, b):
 
 powers, base = [], 2
 for bit in range(0, 64, WINDOW):
-    # The last row is short: the windows do not divide the word.
+    # A last row is short when the windows do not divide the word.
     value = 1
     for _ in range(1 << min(WINDOW, 64 - bit)):
         powers.append(value)
