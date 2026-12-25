@@ -2,19 +2,20 @@
 
 #include <string.h>
 
-#include "blake3_chunk.h"
-#include "os_utils.h"
+// Writes the first `count` powers of `base`, and returns the next.
+static gf_t powers(gf_t* table, uint32_t count, gf_t base) {
+  gf_t power = GF_ONE;
+  for (uint32_t i = 0; i < count; i++) {
+    table[i] = power;
+    power = gf_mul(power, base);
+  }
+  return power;
+}
 
-void weight_point_fill(weight_point_t* point, const uint8_t random[32]) {
-  blake3_chunk_t mode;
-  gf_t coordinates[WEIGHT_WIRES_LOG + 1];
-  blake3_chunk_keyed(&mode, random);
-  blake3_chunk_output(&mode, NULL, 0, 0, (uint8_t*)coordinates, sizeof(coordinates));
-  gf_equality(point->low, coordinates, 6);
-  gf_equality(point->middle, coordinates + 6, 6);
-  gf_equality(point->high, coordinates + 12, WEIGHT_WIRES_LOG + 1 - 12);
-  explicit_bzero(coordinates, sizeof(coordinates));
-  explicit_bzero(&mode, sizeof(mode));
+void weight_point_fill(weight_point_t* point, gf_t key) {
+  gf_t step = powers(point->low, 64, key);
+  step = powers(point->middle, 64, step);
+  powers(point->high, sizeof(point->high) / sizeof(gf_t), step);
 }
 
 void weight_sum_start(weight_sum_t* s, const weight_point_t* point) {

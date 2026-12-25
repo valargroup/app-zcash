@@ -469,8 +469,8 @@ ring_stage_result_t ring_stage_pass(ring_stage_t* s, const witness_input_t* inpu
   s->pass++;
 
   if (last) {
-    // The host's weights must be the ones the projection stage checked, folded, before a
-    // round that follows from them is sent.
+    // Before a round that follows from the host's weights is sent, they must sum to what the
+    // projection stage's equations need, which ends its check, and then be those folded.
     s->failed |= !gf_is_zero(gf_add(slot_digest_value(&s->digest), s->expected));
     if (!s->failed) {
       if (s->sweep == LAST_SWEEP) {
