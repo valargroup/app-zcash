@@ -1150,7 +1150,10 @@ impl<const TAINT: bool> Machine<'_, '_, TAINT> {
                         }
                     }
                 }
-                Op::Movt => self.r[rd] = self.r[rd] & 0xffff | i.imm << 16,
+                Op::Movt => {
+                    self.r[rd] = self.r[rd] & 0xffff | i.imm << 16;
+                    self.rt[rd] |= under;
+                }
                 Op::Mul | Op::Mla | Op::Mls | Op::Umull | Op::Umlal | Op::Smull | Op::Smlal => {
                     let (a, b) = (self.r[rn], self.r[rm]);
                     let both = u64::from(self.r[ra]) << 32 | u64::from(self.r[rd]);
@@ -1306,17 +1309,21 @@ impl<const TAINT: bool> Machine<'_, '_, TAINT> {
                 }
                 Op::B => next = app.index(i.imm),
                 Op::Bl => {
-                    self.r[LR] = FLASH + MOVED + 2 * next as u32 + 1;
+                    (self.r[LR], self.rt[LR]) = (FLASH + MOVED + 2 * next as u32 + 1, false);
                     next = app.index(i.imm);
                     if app.masks.contains(&next) {
                         self.masked.push(self.ran);
                     }
                 }
                 Op::Blx => {
+                    Self::note(&mut self.run.tainted.condition, at, self.rt[rn], stage);
                     target = Some(self.r[rn]);
-                    self.r[LR] = FLASH + MOVED + 2 * next as u32 + 1;
+                    (self.r[LR], self.rt[LR]) = (FLASH + MOVED + 2 * next as u32 + 1, false);
                 }
-                Op::Bx => target = Some(self.r[rn]),
+                Op::Bx => {
+                    Self::note(&mut self.run.tainted.condition, at, self.rt[rn], stage);
+                    target = Some(self.r[rn])
+                }
                 Op::Cbz | Op::Cbnz => {
                     let goes = (self.r[rn] == 0) == (i.op == Op::Cbz);
                     self.see(at, u32::from(goes));

@@ -970,7 +970,8 @@ fn check_binary(directory: &Path, passes: u32) -> bool {
     }
     let products = real.tainted.product.iter().filter(|stages| **stages != 0).count();
     println!("multiplications that take one: {products}");
-    ended && same && proved
+    let none = |list: &[u16]| list.iter().all(|stages| *stages == 0);
+    ended && same && proved && none(&real.tainted.address) && none(&real.tainted.division)
 }
 
 /// Searches the ARM code for a skipped instruction that lets a value out without its mask, in the
