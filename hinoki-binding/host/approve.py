@@ -76,7 +76,7 @@ def main():
         elif hold:
             touch(*hold, held=2.5)
         else:
-            touch(400, 300, to=(60, 300))
+            touch(280, 300, to=(40, 300))
 
 
 if __name__ == "__main__":

@@ -44,7 +44,8 @@ DEFINES += NDEBUG
 # RAM. src/main.c answers the SDK's commands instead.
 DEFINES += HAVE_BOLOS_NO_DEFAULT_APDU
 
-APP_STACK_MIN_SIZE = 6000
+# A run goes 6,544 bytes deep on a Flex.
+APP_STACK_MIN_SIZE = 7000
 
 # Three tables, which are too long to read and quick to make.
 TABLES := $(shell mkdir -p src/gen; \
