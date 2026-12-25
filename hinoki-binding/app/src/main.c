@@ -18,7 +18,7 @@
 #include "session.h"
 
 // How long a run takes on a Flex or a Stax, for the progress screen.
-#define RUN_TAKES "an hour"
+#define RUN_TAKES "half an hour"
 
 // Whether another app called this one.
 static bool called;
