@@ -1,5 +1,8 @@
 #include "gf.h"
 
+#include "gf_ops.h"
+#include "wipe.h"
+
 // The powers of x that gf_power multiplies, a row for each GF_WINDOW bits of the exponent from bit
 // GF_SHIFTED up. The last row takes the bits that are left. Written by gf_tables.py.
 #include "gf_powers.h"
@@ -93,6 +96,30 @@ gf_t gf_power(uint64_t exponent) {
   p[words + 1] = r.hi << bits | r.lo >> 1 >> (63 - bits);
   p[words + 2] = r.hi >> 1 >> (63 - bits);
   return reduce(p[0], p[1], p[2], p[3]);
+}
+
+gf_t gf_power_secret(uint64_t lo, uint64_t hi, uint32_t bits) {
+  // x to the exponent's low 7 bits is an element of one bit.
+  uint32_t words[4];
+  for (uint32_t i = 0; i < 4; i++) {
+    words[i] = (uint32_t)1 << (lo & 31) & (0 - (((i ^ (uint32_t)(lo >> 5 & 3)) - 1) >> 31));
+  }
+  gf_t r = {(uint64_t)words[1] << 32 | words[0], (uint64_t)words[3] << 32 | words[2]};
+  lo = lo >> GF_SHIFTED | hi << (64 - GF_SHIFTED);
+  hi >>= GF_SHIFTED;
+  for (uint32_t bit = GF_SHIFTED; bit < bits; bit += 4) {
+    uint32_t row = (bit - GF_SHIFTED) / GF_WINDOW, stride = 1u << (bit - GF_SHIFTED) % GF_WINDOW;
+    const gf_t* table = &GF_POWERS[row << GF_WINDOW];
+    if (bit >= GF_HIGH) {
+      table = &GF_POWERS_HIGH[4 * (bit - GF_HIGH)];
+      stride = 1;
+    }
+    r = gf_mul(r, gf_select(table, stride, 16, lo & 15));
+    lo = lo >> 4 | hi << 60;
+    hi >>= 4;
+  }
+  wipe_words(words, sizeof(words));
+  return r;
 }
 
 // The 128-bit product of two words. Returns the lower half and writes the upper to `top`.
