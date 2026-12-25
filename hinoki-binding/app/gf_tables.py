@@ -3,13 +3,16 @@
 
     gf_tables.py <output>
 
-The exponent is taken 8 bits at a time. Row i of GF_POWERS holds x^(j * 2^(8 i)) for each j a window
-can hold, so a power is the product of one entry from each row: 7 products, for 32 KB of flash.
+gf_power takes the exponent's low 7 bits with a shift, and the rest 8 bits at a time. Row i of
+GF_POWERS holds x^(j * 2^(7 + 8 i)) for each j its bits can hold. The last row takes the 9 bits that
+are left. So a power is one entry from each row and a shift: 6 products, for 32 KB of flash.
 """
 import sys
 
 MODULUS = (1 << 128) | 0x87
+SHIFTED = 7
 WINDOW = 8
+ROWS = (64 - SHIFTED) // WINDOW
 
 
 def mul(a, b):
@@ -25,11 +28,11 @@ def mul(a, b):
     return r
 
 
-powers, base = [], 2
-for bit in range(0, 64, WINDOW):
-    # A last row is short when the windows do not divide the word.
+powers, base = [], 1 << (1 << SHIFTED - 1)
+base = mul(base, base)
+for row in range(ROWS):
     value = 1
-    for _ in range(1 << min(WINDOW, 64 - bit)):
+    for _ in range(1 << (WINDOW if row < ROWS - 1 else 64 - SHIFTED - WINDOW * row)):
         powers.append(value)
         value = mul(value, base)
     for _ in range(WINDOW):
@@ -37,8 +40,9 @@ for bit in range(0, 64, WINDOW):
 cells = [f"{{0x{v & (1 << 64) - 1:016x}ull, 0x{v >> 64:016x}ull}}" for v in powers]
 lines = [
     "// Written by gf_tables.py. Do not edit.",
+    f"#define GF_SHIFTED {SHIFTED}",
     f"#define GF_WINDOW {WINDOW}",
-    f"#define GF_ROWS {-(-64 // WINDOW)}",
+    f"#define GF_ROWS {ROWS}",
     f"static const gf_t GF_POWERS[{len(powers)}] = {{",
     *(f"  {', '.join(cells[at : at + 4])}," for at in range(0, len(cells), 4)),
     "};",
