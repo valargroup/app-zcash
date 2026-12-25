@@ -79,7 +79,7 @@ host/speculos.sh flex
 
 ## Checks
 
-`probe/check.sh` runs the first five, in a few minutes. All ran on the version here, on 25 December.
+`probe/check.sh` runs the first five, in a few minutes. All ran on 25 December, with the prover as it is here.
 
 | Check | What it shows | Result |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ It lists two kinds of finds and does not fail on them. In 660 runs a mask left w
 
 ## Measured
 
-On a Flex over USB, with test funds on the demo's chain, which accepted the transaction. This was on 25 December, with the app as it is here. The Zcash app refused all nine bad requests first. Two short runs of an earlier build, on 24 December, tried the rest: a quit command closed the proof app, and its button stopped a run. That the RAM is wiped was only seen in the emulator.
+On a Flex over USB, with test funds on the demo's chain, which accepted the transaction. This was on 25 December, with the app as it is here except for what its progress screen says. The Zcash app refused all nine bad requests first. Two short runs of an earlier build, on 24 December, tried the rest: a quit command closed the proof app, and its button stopped a run. That the RAM is wiped was only seen in the emulator.
 
 | Stage | Passes | Requests | Time |
 | --- | ---: | ---: | ---: |
