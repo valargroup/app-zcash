@@ -1,7 +1,7 @@
 // A fuzz target for the code that reads a host's bytes before any check of them has passed:
-// the projection stage, which reads the schedule (steps.c) and the weights (host_data.c) and
-// sums them (weight_check.c), and the read of a tagged record. None of it reads the witness.
-// run.sh builds it with libFuzzer and the sanitizers and runs it.
+// the projection stage, which reads the schedule (steps.c) and the derived wires' weights
+// (host_data.c) and sums them (weight_check.c), and the read of a tagged record. None of it reads
+// the witness. run.sh builds it with libFuzzer and the sanitizers and runs it.
 //
 // An input is a byte that says how many reads the host answers, a list of patches to the
 // schedule, and the bytes the host answers every other read with.
@@ -34,8 +34,7 @@ static int fuzz_read(void* to, host_stream_t stream, uint32_t offset, uint8_t* o
                      uint32_t length) {
   fuzz_host_t* host = to;
   uint32_t size = stream == HOST_STEPS ? STEPS_LENGTH
-                : stream == HOST_DERIVED ? 16 * STEPS_DERIVED
-                : stream == HOST_SLOTS ? 16 * STEPS_SLOTS : UINT32_MAX;
+                : stream == HOST_DERIVED ? 16 * STEPS_DERIVED : UINT32_MAX;
   if (length > HOST_BUFFER + HOST_TAG || offset > size || length > size - offset) {
     abort();
   }
@@ -104,8 +103,9 @@ int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   memset(random, 0xa5, sizeof(random));
   transcript_start(&opening, "fuzz");
   int failed = project_stage_run(&stage, &claim, &opening, &binary, &host, random);
-  // Only the app's schedule with its own weights passes, and these weights are not them.
-  if (!failed) {
+  // Only the app's schedule passes. Wrong weights leave a wrong digest, which the ring switch
+  // checks when it reads the slots' weights.
+  if (!failed && memcmp(patched, schedule, sizeof(schedule)) != 0) {
     abort();
   }
 
