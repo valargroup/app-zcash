@@ -19,7 +19,7 @@ GET_VERSION, QUIT = bytes([0xB0, 0x01, 0, 0, 0]), bytes([0xB0, 0xA7, 0, 0, 0])
 # The request at which the host has the app quit. The run has the account's key by then.
 QUIT_AT = 5
 # app/src/session.h's statuses and app/src/call.h's domain.
-FAILED_KEY, REFUSED_CALLER, REFUSED_KEY = 0x6F06, 0x6F08, 0x6F09
+FAILED_KEY, REFUSED_CALLER = 0x6F06, 0x6F08
 CALL_TAG_DOMAIN = 0xF2
 # Speculos's published test phrase, as host/speculos.sh has it.
 PHRASE = (
@@ -97,7 +97,6 @@ def main():
     cases = [
         ("no leave to derive the keys", "other", tag, FAILED_KEY),
         ("a wrong tag", "account", bytes([tag[0] ^ 1]) + tag[1:], REFUSED_CALLER),
-        ("another Bonsai public key", "account", tag, REFUSED_KEY),
         ("a host that has it quit", "account", tag, OK),
     ]
     good = True

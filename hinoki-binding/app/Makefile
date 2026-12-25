@@ -60,7 +60,7 @@ CFLAGS += -Oz
 FAST = gf blake3_chunk field witness witness_bits witness_window hash_bits cell_bits \
     commit_message commit_rows commit_root commit_bind commit_stage transcript exchange gf_ops \
     gate_key gate_stage bit_stage bitz_checks bitz_stage binary_stage host_data steps \
-    weight_check project_stage ring_stage trace_stage open_weights open_stage bonsai
+    weight_check project_stage ring_stage trace_stage open_weights open_stage
 $(addprefix %,$(addsuffix .o,$(FAST))): CFLAGS += -O2
 # The SDK's code has a variable that only its answers to its own commands use.
 %os_io_legacy.o: CFLAGS += -Wno-unused-variable

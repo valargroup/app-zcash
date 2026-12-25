@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Has a hostile app call the proof app in Speculos: without leave to derive the account's keys, with
-# a wrong tag, and with a good tag on another Bonsai public key. The proof app must refuse each, and
-# leave no secret in the RAM they share, which it must not either when the host has it quit.
+# Has a hostile app call the proof app in Speculos: without leave to derive the account's keys, and
+# with a wrong tag. The proof app must refuse both, and leave no secret in the RAM they share, which
+# it must not either when the host has it quit.
 #
 #   caller/check.sh [proof app ELF]
 #

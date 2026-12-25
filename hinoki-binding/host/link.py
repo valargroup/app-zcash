@@ -23,7 +23,6 @@ REFUSALS = {
     FAILED_CHECKS: "the request failed the Zcash app's checks",
     0x6A82: "the proof app is not installed",
     0x6F08: "the call's tag is not one the Zcash app makes for this account",
-    0x6F09: "the call's Bonsai public key is not this account's",
 }
 # Milliseconds to wait for an answer, and for one that the user has to give.
 ANSWER_IN, USER_ANSWERS_IN = 60_000, 900_000

@@ -11,7 +11,7 @@ No secret leaves the device, encrypted or not. The proof takes about an hour on 
 3. The proof app checks the call, draws its random seeds and makes the proof. The host talks to it over the same link (`app/src/session.h`).
 4. It wipes its RAM, which it shares with the caller, and returns. The host puts the response together for the wallet.
 
-**The tag.** A proof is as good as a signature on the SigHash, and an app cannot tell which app called it. So the caller has to show a tag that takes the account's spending key to make. An app that can make one is allowed to derive that key already, and gains nothing here. The proof app also works out the account's Bonsai public key and refuses a call with another one.
+**The tag.** A proof is as good as a signature on the SigHash, and an app cannot tell which app called it. So the caller has to show a tag that takes the account's spending key to make. An app that can make one is allowed to derive that key already, and gains nothing here.
 
 **The prover.** halo2's prover holds megabytes: the witness, the commitment's rows, and tables that it folds in place. A Flex app has 36 KB of RAM. The app here goes through the witness again for each part of the proof and keeps only the sums that part needs. That is about 1,300 passes in nine stages (`app/src/prove.c`), and each stage's header says how it differs from halo2's.
 
@@ -47,7 +47,7 @@ A wrong answer stops the run.
 
 | Folder | |
 | --- | --- |
-| `app/` | The proof app, in C. `main.c` and `prove_session.c` are the app around the prover, `call.c` and `bonsai.c` check a call, and `prove.c` and the files under it are the prover |
+| `app/` | The proof app, in C. `main.c` and `prove_session.c` are the app around the prover, `call.c` checks a call, and `prove.c` and the files under it are the prover |
 | `host/` | The host's side: `serve.py` carries a request and serves a run, and `weights.c` works out the circuit's weights. `speculos.sh` runs both apps in Ledger's emulator, and `device.sh` on a Ledger |
 | `phone/` | A demo wallet and chain, Vizor's, which take the two apps for a Keystone |
 | `caller/` | An app that makes calls the proof app has to refuse |
@@ -79,13 +79,12 @@ host/speculos.sh flex
 
 ## Checks
 
-`probe/check.sh` runs the first six, in a few minutes. All ran on the version here, on 23 and 24 December.
+`probe/check.sh` runs the first five, in a few minutes. All ran on the version here, on 23 and 24 December.
 
 | Check | What it shows | Result |
 | --- | --- | --- |
 | Tables | Each generated table is what the relation gives | All the same |
 | `hinoki-probe witness 300` | The app's witness is orchard's, for made-up keys | 300 of 300 |
-| `hinoki-probe bonsai 300` | Its Bonsai public key is the Zcash app's | 300 of 300 |
 | `hinoki-probe same` | Whole proofs are the bytes of halo2's device prover, each with its own key and seeds | 28 of 28 |
 | `hinoki-probe view` | A host sees the same calls, and the C takes the same branches, under other keys and seeds | The same in all nine stages |
 | `hinoki-probe glitch` | Eight passes that a skipped store would repeat, and a value worked out wrong in each of seven stages, are stopped in time | All stopped |
@@ -93,7 +92,7 @@ host/speculos.sh flex
 | `hinoki-probe binary app/build/flex` | The same as `view` on the Flex app's own machine code, with addresses and divisions, and a list of every instruction that a secret steers | 17 branches follow a secret. Each only asks whether a check held, or whether the seeds have to be drawn again, about once in 2^52 runs. No address and no division does |
 | `hinoki-probe skips app/build/flex` | Leaves out instructions of the Flex app's machine code, one a run, and looks in the proof and the host's records for a value without its mask or under another value's. The prover's object code is the same in all four builds | 4 million instructions left out, no such value |
 | `host/lies.py build/run-flex` | A lying host against the Flex app in the emulator, through its session | 73 lies, all stopped. A repeated request, which is allowed, went on |
-| `caller/check.sh` | Calls from an app without the path, with a wrong tag, and for another key are refused. These, and a run that the host has quit, leave no secret in RAM | All as expected |
+| `caller/check.sh` | Calls from an app without the path, or with a wrong tag, are refused. These, and a run that the host has quit, leave no secret in RAM | All as expected |
 | `probe/fuzz/run.sh` | Fuzzes the prover's code that reads the host's bytes before they are checked | 6,100 runs in two minutes, no crash |
 
 `HINOKI_SANITIZE=1` before `cargo build` in `probe/` builds the C with the address and undefined behavior sanitizers, for `hostile`.
@@ -108,7 +107,6 @@ On a Flex over USB, with test funds on the demo's chain, which accepted the tran
 
 | Stage | Passes | Requests | Time |
 | --- | ---: | ---: | ---: |
-| Bonsai key | 64 | 64 | 19 s |
 | Commitment | 272 | 275 | 6 min 10 s |
 | Pallas gates | 9 | 15 | 9 s |
 | Bit sumcheck | 61 | 83 | 1 min 39 s |
@@ -122,7 +120,9 @@ On a Flex over USB, with test funds on the demo's chain, which accepted the tran
 
 The proof was 59,734 bytes. A run moves 17.1 MB to the device and 0.8 MB from it. The device did not lock, and asked for no PIN as one app handed over to the other. A proof's size and its last stage's passes change a little with the rows it opens.
 
-The app takes 373,819 of the 409,600 bytes of flash it may have on a Flex, and used 6,544 of its 8,956 bytes of stack. The other three builds are within 1,000 bytes of that flash. Stax has the same stack, and the Apex P and the Nano S Plus have 4 KB more.
+The whole proof has 19 s and 64 requests in it that the app no longer makes, for working out the Bonsai public key a second time.
+
+The app takes 370,795 of the 409,600 bytes of flash it may have on a Flex, and used 6,544 of its 8,956 bytes of stack. The other three builds are within 1,000 bytes of that flash. Stax has the same stack, and the Apex P and the Nano S Plus have 4 KB more.
 
 ## Limits
 
