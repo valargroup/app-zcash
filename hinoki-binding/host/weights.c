@@ -13,6 +13,13 @@
 // product point (a byte each), the number of slots and of derived wires (u32 each), then the
 // two points and eta as field elements. The answer is the slots' weights and then the derived
 // wires', 16 bytes each. Everything is little-endian.
+//
+//   weights --fold <first place> <end>  < challenges and weights  > weights
+//
+// The ring switch binds the weights' addresses four rounds a sweep, and a sweep after the first
+// takes the weights folded at the rounds before it. The device sends those rounds' four
+// challenges, and the host folds the table it has, 16 places to one. The device knows what the
+// folded table must sum to at a secret number, from its own read of the table before.
 
 #include "weights.h"
 
@@ -264,6 +271,24 @@ uint8_t* weights_compute(const uint8_t* steps, size_t steps_len, const uint8_t* 
   return out;
 }
 
+uint8_t* weights_fold(const uint8_t* weights, uint32_t first, uint32_t end,
+                      const uint8_t* challenges, size_t* out_len) {
+  gf_t point[4];
+  memcpy(point, challenges, sizeof(point));
+  gf_t* eq = eq_table(point, 4);
+  uint32_t groups = ((end - 1) >> 4) - (first >> 4) + 1;
+  gf_t* folded = calloc(groups, sizeof(gf_t));
+  for (uint32_t place = first; place < end; place++) {
+    gf_t weight;
+    memcpy(&weight, weights + 16 * (size_t)(place - first), sizeof(weight));
+    gf_t* group = &folded[(place >> 4) - (first >> 4)];
+    *group = add(*group, gf_mul(weight, eq[place & 15]));
+  }
+  free(eq);
+  *out_len = groups * sizeof(gf_t);
+  return (uint8_t*)folded;
+}
+
 #ifdef WEIGHTS_MAIN
 // Reads all of `file` into a new buffer.
 static uint8_t* slurp(FILE* file, size_t* len) {
@@ -280,12 +305,22 @@ static uint8_t* slurp(FILE* file, size_t* len) {
 }
 
 int main(int argc, char** argv) {
+  size_t steps_len, request_len, out_len;
+  if (argc == 4 && strcmp(argv[1], "--fold") == 0) {
+    uint32_t first = (uint32_t)strtoul(argv[2], NULL, 10), end = (uint32_t)strtoul(argv[3], NULL, 10);
+    uint8_t* request = slurp(stdin, &request_len);
+    if (first >= end || request_len != 64 + 16 * (size_t)(end - first)) {
+      fprintf(stderr, "the weights are not those of the places\n");
+      return 1;
+    }
+    uint8_t* out = weights_fold(request + 64, first, end, request, &out_len);
+    return fwrite(out, 1, out_len, stdout) == out_len ? 0 : 1;
+  }
   FILE* file = argc == 2 ? fopen(argv[1], "rb") : NULL;
   if (!file) {
     fprintf(stderr, "usage: weights <step stream>  < request  > weights\n");
     return 2;
   }
-  size_t steps_len, request_len, out_len;
   uint8_t* steps = slurp(file, &steps_len);
   uint8_t* request = slurp(stdin, &request_len);
   uint8_t* out = weights_compute(steps, steps_len, request, request_len, &out_len);
