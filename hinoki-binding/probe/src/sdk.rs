@@ -23,12 +23,13 @@ struct Input {
     extra: [u8; 36],
     signed_message: [u8; 32],
     ak: [[u8; 32]; 2],
+    slopes: [[u64; 4]; 63],
 }
 
 impl Input {
     /// An input as the app has it when a run starts.
     fn new(key: [u8; 32], extra: [u8; 36], signed_message: [u8; 32]) -> Self {
-        let mut input = Self { key, extra, signed_message, ak: [[0; 32]; 2] };
+        let mut input = Self { key, extra, signed_message, ak: [[0; 32]; 2], slopes: [[0; 4]; 63] };
         // SAFETY: the input is laid out as witness.h's.
         assert_eq!(unsafe { witness_start(&mut input) }, 0, "the calls below do not fail");
         input
@@ -445,7 +446,7 @@ extern "C" {
 
 /// The seeds that prove.c's `prove_seeds` makes of `drawn` for a key: prove.h's nine.
 pub fn app_seeds(key: [u8; 32], extra: [u8; 36], signed_message: [u8; 32], drawn: &[[u8; 32]; 9]) -> [[u8; 32]; 9] {
-    let input = Input { key, extra, signed_message, ak: [[0; 32]; 2] };
+    let input = Input { key, extra, signed_message, ak: [[0; 32]; 2], slopes: [[0; 4]; 63] };
     let mut seeds = *drawn;
     // SAFETY: the input and the seeds are laid out as the app's.
     unsafe { prove_seeds(&input, &mut seeds) };
