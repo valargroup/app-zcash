@@ -64,30 +64,33 @@ void commit_code_end(gf_t* rows, const commit_basis_t* basis, uint32_t first, ui
   }
 }
 
-void commit_rows_start(commit_rows_t* g, const commit_basis_t* basis, uint32_t first) {
+void commit_rows_start(commit_rows_t* g, const commit_basis_t* basis, gf_t (*rows)[COMMIT_LANES],
+                       uint32_t rows_log, uint32_t first) {
   memset(g, 0, sizeof(*g));
+  memset(rows, 0, sizeof(*rows) << rows_log);
   g->basis = basis;
+  g->rows = rows;
+  g->rows_log = rows_log;
   g->first = first;
-  commit_code_start(g->multipliers, basis, first, COMMIT_ROWS_LOG, COMMIT_BLOCKS_LOG);
+  commit_code_start(g->multipliers, basis, first, rows_log, COMMIT_BLOCKS_LOG);
   cx_trng_get_random_data((uint8_t*)&g->mask, sizeof(g->mask));
-  for (uint32_t i = 0; i < sizeof(g->masked) / sizeof(gf_t); i++) {
+  for (uint32_t i = 0; i < 1u << (COMMIT_BLOCKS_LOG - rows_log); i++) {
     g->masked[i] = gf_mul(g->mask, g->multipliers[i]);
   }
 }
 
 void commit_rows_add(void* rows, uint32_t at, gf_t word) {
   commit_rows_t* g = rows;
-  uint32_t block = at / COMMIT_LANES, run = block >> COMMIT_ROWS_LOG;
+  uint32_t block = at / COMMIT_LANES, run = block >> g->rows_log;
   word.lo ^= g->mask.lo;
   word.hi ^= g->mask.hi;
   gf_t product = gf_mul(word, g->multipliers[run]);
-  gf_t* sum = &g->rows[block % COMMIT_ROWS][at % COMMIT_LANES];
+  gf_t* sum = &g->rows[block & ((1u << g->rows_log) - 1)][at % COMMIT_LANES];
   // The sum hides the product before the mask's own comes off: it starts from pads.
   sum->lo = (sum->lo ^ product.lo) ^ g->masked[run].lo;
   sum->hi = (sum->hi ^ product.hi) ^ g->masked[run].hi;
 }
 
-const gf_t* commit_rows_end(commit_rows_t* g) {
-  commit_code_end(&g->rows[0][0], g->basis, g->first, COMMIT_ROWS_LOG, COMMIT_LANES);
-  return &g->rows[0][0];
+void commit_rows_end(commit_rows_t* g) {
+  commit_code_end(&g->rows[0][0], g->basis, g->first, g->rows_log, COMMIT_LANES);
 }

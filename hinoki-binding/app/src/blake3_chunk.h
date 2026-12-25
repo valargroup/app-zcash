@@ -32,7 +32,7 @@ void blake3_chunk_derived(blake3_chunk_t* mode, const char* context);
 
 // BLAKE3's compression: 16 words from a chaining value, a block of `length` bytes padded with
 // zeros, a counter and the flags.
-void blake3_compress(uint32_t out[16], const uint32_t chain[8], const uint8_t block[64],
+void blake3_compress(uint32_t out[16], const uint32_t chain[8], const uint32_t block[16],
                      uint32_t length, uint64_t counter, uint32_t flags);
 
 // Writes `length` bytes of the output for `input`, from byte `at` of it on.

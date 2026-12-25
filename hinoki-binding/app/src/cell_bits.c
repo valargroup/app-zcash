@@ -5,6 +5,7 @@
 #include "cell_steps.h"
 #include "field.h"
 #include "os_utils.h"
+#include "wipe.h"
 
 enum { SEEK, READ, PUBLIC, VALUE };
 
@@ -128,10 +129,10 @@ void cell_bits_cell(cell_bits_t* g, const uint8_t cell[32]) {
     g->failed = 1;
     return;
   }
-  memcpy(value, cell, sizeof(value));
+  copy_words(value, cell, sizeof(value));
   g->run--;
   write(g, value, g->width, g->keep);
-  explicit_bzero(value, sizeof(value));
+  wipe_words(value, sizeof(value));
   advance(g);
 }
 

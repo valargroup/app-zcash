@@ -1,12 +1,12 @@
 #include "gf_ops.h"
 
-gf_t gf_select(const gf_t* table, uint32_t count, uint32_t index) {
+gf_t gf_select(const gf_t* table, uint32_t stride, uint32_t count, uint32_t index) {
   gf_t r = {0, 0};
-  for (uint32_t i = 0; i < count; i++) {
+  for (uint32_t i = 0; i < count; i++, table += stride) {
     // All ones where the index is this entry's.
     uint64_t keep = 0 - (((uint64_t)(i ^ index) - 1) >> 63);
-    r.lo |= table[i].lo & keep;
-    r.hi |= table[i].hi & keep;
+    r.lo |= table->lo & keep;
+    r.hi |= table->hi & keep;
   }
   return r;
 }

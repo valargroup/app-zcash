@@ -4,9 +4,11 @@
 // The binary stage leaves a claim about the circuit's gates. The ring switch needs it as a sum
 // over the witness's bits: a weight for each of the circuit's slots, a constant, and weights
 // for the equalities that tie the circuit's bits to the rest of the witness. The slots'
-// weights are public and the host works them out (weight_check.h). This stage checks them in
-// one read of the schedule and of the weights, takes the constant from the same read, and
-// keeps a digest of the slots' weights that every later read of them must match.
+// weights are public and the host works them out (weight_check.h). This stage sums their
+// equations in one read of the schedule and of the derived wires' weights, and takes the
+// constant from the same read. It does not read the slots' weights: it leaves what they must
+// sum to, each times its number, and the ring switch ends the check with the read it makes
+// of them anyway. Until then nothing that follows from the host's weights leaves the device.
 //
 // Nothing here reads the witness.
 
@@ -18,16 +20,17 @@
 #include "steps.h"
 #include "weight_check.h"
 
-// The slots' addresses are schedule.h's.
-enum { PROJECT_WORDS = PROJECT_WORDS_END - PROJECT_FIRST };
+// The slots' addresses are schedule.h's. hash_bits.c writes the slots in spans: a run of the
+// word additions' addresses and then a run of the rest's.
+enum { PROJECT_WORDS = PROJECT_WORDS_END - PROJECT_FIRST, PROJECT_SPANS = 432 };
 
 // What the stage leaves. The target and the seed are public.
 typedef struct {
   gf_t target;       // The binary stage's target with the forms' constants and the bindings'.
   uint8_t seed[32];  // The key of the bindings' weights.
-  // A secret number, and the sum of each slot's weight times the number to the power of the
-  // slot's address. The ring switch's read of the weights must sum to the same: see
-  // slot_digest_t.
+  // The check's secret key, and what the slots' weights must sum to, each times the key to
+  // the power of the slot's address, for the equations to hold. The ring switch's first read
+  // of the weights must sum to it: see slot_digest_t.
   gf_t key;
   gf_t digest;
 } project_claim_t;
@@ -61,6 +64,12 @@ gf_t slot_digest_value(const slot_digest_t* d);
 // The digest of the next level's weights: each the sum of a group's, times `eq` by place.
 gf_t slot_digest_folded(const slot_digest_t* d, const gf_t eq[16]);
 
+// Where a span's slots are.
+typedef struct {
+  uint32_t slot;   // The span's first slot,
+  uint32_t words;  // and how many of the slots before it are word additions'.
+} project_span_t;
+
 typedef struct {
   steps_t steps;
   weight_point_t point;
@@ -69,10 +78,12 @@ typedef struct {
   // The weights of the gates' point and of the products', six coordinates a table.
   gf_t gates[3][64];
   gf_t products[3][64];
-  // The derived wires' weights, then the slots': the word additions' and the rest.
-  host_weights_t weights[2];
-  slot_digest_t digests[2];
-  uint32_t slot;     // The next slot,
+  host_weights_t weights;  // The derived wires' weights.
+  // The spans, and after them where the slots end.
+  project_span_t spans[PROJECT_SPANS + 1];
+  uint32_t span;     // The spans so far,
+  uint32_t rest;     // whether the last slots were the rest's,
+  uint32_t slot;     // the next slot,
   uint32_t next[2];  // and the next address of the word additions' and of the rest.
   // The block of 64 gates, and of 64 products, that the last weight was in, and the part of
   // their weights the block shares.

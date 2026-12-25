@@ -310,16 +310,15 @@ static void write_quotient(const bitz_pads_t* p, const commit_seeds_t* seeds, ui
 static int congruence(bitz_checks_t* c, const bitz_pads_t* p, const commit_seeds_t* seeds,
                       const bit_claim_t* bits, uint32_t check, uint64_t target,
                       uint64_t modulus, int strict, exchange_t* stream) {
-  wide_t sum = {0, 0};
+  uint64_t total[2] = {0, 0};
   int failed = 0;
   for (uint32_t i = 0; i < check_terms(check); i++) {
     uint32_t at;
     uint64_t coefficient = check_term(c, p, bits, check, i, &at);
     failed |= strict && coefficient == 0;
-    coefficient &= 0 - bitz_pad_bit(p, at);
-    sum.lo += coefficient;
-    sum.hi += sum.lo < coefficient;
+    bitz_sum_add(total, coefficient, bitz_pad_bit(p, at));
   }
+  wide_t sum = {total[0], total[1]};
   // The sum is below 2^78 and the modulus 2^63 or more: the quotient has 16 bits.
   uint64_t quotient = 0, borrow;
   for (uint32_t bit = 16; bit-- > 0;) {
@@ -487,8 +486,9 @@ gf_t bitz_leaf_image(const bitz_checks_t* c, const bitz_pads_t* p, const bit_cla
   return gf_power_steady(exponent.lo ^ flip, exponent.hi ^ flip);
 }
 
-gf_t bitz_leaf(const bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* bits,
-               uint32_t tree, uint32_t index) {
+// Leaf `index` of tree `tree`. No branch or address follows a pad's bit.
+static gf_t leaf_value(const bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* bits,
+                       uint32_t tree, uint32_t index) {
   uint32_t at;
   gf_t image = bitz_leaf_image(c, p, bits, tree, index, &at);
   if (at == BITZ_PAD_BITS) {
@@ -498,6 +498,32 @@ gf_t bitz_leaf(const bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* 
   uint64_t mask = 0 - bitz_pad_bit(p, at);
   gf_t leaf = {1 ^ ((image.lo ^ 1) & mask), image.hi & mask};
   return leaf;
+}
+
+gf_t bitz_node(const bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* bits,
+               uint32_t tree, uint32_t first, uint32_t step) {
+  uint32_t count = bitz_leaves(tree);
+  // A check's terms are the generator to words that a pass works out anyway. For four or more to a
+  // node, summing the exponents and raising once takes fewer products than multiplying the leaves.
+  int summed = tree < BITZ_CHECKS && step <= BITZ_PRIME_LEAVES / 4;
+  uint64_t sum[2] = {0, 0};
+  gf_t product = GF_ONE;
+  for (uint32_t index = first; index < count; index += step) {
+    if (summed && index != 0 && index - 1 < check_terms(tree)) {
+      uint32_t at;
+      uint64_t exponent = check_term(c, p, bits, tree, index - 1, &at);
+      bitz_sum_add(sum, exponent, bitz_pad_bit(p, at));
+    } else {
+      product = gf_mul(product, leaf_value(c, p, bits, tree, index));
+    }
+  }
+  if (summed) {
+    // The sum of up to 2^n words has n bits more than one.
+    uint32_t bits_more = 32 - (uint32_t)__builtin_clz(count / step);
+    product = gf_mul(product, gf_power_secret(sum[0], sum[1], 64 + bits_more));
+    explicit_bzero(sum, sizeof(sum));
+  }
+  return product;
 }
 
 // Fills `table` with the weights of a point of the 64-bit field, as the prover's `eq_table`.

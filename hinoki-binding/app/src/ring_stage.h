@@ -16,8 +16,8 @@
 // The pads' come from its trees' leaves. The hash circuit's come from the host. The equalities'
 // come from their seed.
 //
-// The first sweep reads the hash circuit's weights and checks them against the projection
-// stage's digest. A later sweep needs them folded at the rounds before it, one for each run of
+// The first sweep reads the hash circuit's weights, and its digest of them ends the projection
+// stage's check. A later sweep needs them folded at the rounds before it, one for each run of
 // 16, 256 or 4,096 addresses. The host folds them: each sweep starts by sending it the last
 // four challenges, which the proof's bytes already gave it. The device knows what the folded
 // table's digest must be from its own read of the table before, and checks that before it
@@ -58,8 +58,8 @@ enum {
 typedef enum {
   RING_STAGE_MORE,    // Passes remain.
   RING_STAGE_DONE,    // The claim is ready.
-  RING_STAGE_FAILED,  // A cryptographic call failed, or the host's weights are not the ones
-                      // the projection stage checked, folded. Nothing of the sweep was sent.
+  RING_STAGE_FAILED,  // A cryptographic call failed, or the host's weights fail the projection
+                      // stage's check or are not those folded. Nothing of the sweep was sent.
 } ring_stage_result_t;
 
 // What the verifier is left with: the padded witness's value at `point`, times `weight`, is

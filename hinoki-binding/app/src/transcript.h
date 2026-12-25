@@ -17,12 +17,12 @@ enum { TRANSCRIPT_LEVELS = 12 };  // Room for 2^12 chunks, 4 MB.
 
 typedef struct {
   blake3_chunk_t mode;
-  uint32_t chain[8];  // The chaining value of the chunk being filled.
-  uint8_t block[64];  // The chunk's last block, with zeros after its bytes.
-  uint32_t filled;    // The bytes in the block.
-  uint32_t blocks;    // The chunk's blocks before it.
-  uint32_t chunks;    // The chunks before this one.
-  uint32_t height;    // The subtrees kept, one for each one bit of `chunks`.
+  uint32_t chain[8];   // The chaining value of the chunk being filled.
+  uint32_t block[16];  // The chunk's last block, with zeros after its bytes.
+  uint32_t filled;     // The bytes in the block.
+  uint32_t blocks;     // The chunk's blocks before it.
+  uint32_t chunks;     // The chunks before this one.
+  uint32_t height;     // The subtrees kept, one for each one bit of `chunks`.
   uint32_t subtrees[TRANSCRIPT_LEVELS][8];
 } transcript_t;
 

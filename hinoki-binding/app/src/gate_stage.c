@@ -234,7 +234,9 @@ static void add_scaled(uint64_t sum[4], const uint64_t value[4], const uint64_t 
 // messages: every check the verifier makes, each under a power of `mix`, added to the first
 // message's sum and the products' two sums under `eta`. `tau` is the challenge that checks the
 // last product. All scaled.
-static void claim(gate_stage_t* s, const uint64_t tau[4], const uint64_t mix[4]) {
+// Kept out of the pass's frame: its tables are 2 KB, and the witness is not made under them.
+static __attribute__((noinline)) void claim(gate_stage_t* s, const uint64_t tau[4],
+                                            const uint64_t mix[4]) {
   // A value the verifier knows and a weight for each pad: `rounds` is the sumcheck's claim,
   // and `sum` the claim left.
   uint64_t rounds[1 + COMMIT_PALLAS_COUNT][4] = {{0}}, sum[1 + COMMIT_PALLAS_COUNT][4] = {{0}};

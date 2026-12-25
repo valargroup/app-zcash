@@ -40,7 +40,7 @@ typedef enum {
 typedef struct {
   commit_seeds_t commit;
   uint8_t salts[32];  // The seed of the salts of the opening's second tree.
-  uint8_t check[32];  // The point of the check of the host's weights.
+  uint8_t check[32];  // The key of the check of the host's weights.
   uint8_t tags[32];   // The key of the tags on what the host keeps.
 } prove_seeds_t;
 

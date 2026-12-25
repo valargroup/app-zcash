@@ -12,6 +12,7 @@ enum {
   // hold those of each fold of each block: 16 * 4 * 2 values a side.
   HELD_COLUMNS = BITZ_COLUMNS,
   HELD = HELD_COLUMNS * 4 * 2,
+  SUMMED = 32,  // The fewest leaves of a node that are summed as exponents.
 };
 
 _Static_assert(BITZ_COLUMNS * ROWS == WITNESS_ROWS_BITS, "the window holds the columns");
@@ -176,15 +177,48 @@ static void cases(gf_t* table, const gf_t* images, uint32_t rows, const gf_t* sc
   }
 }
 
+// As `node`, for many leaves: a leaf is the generator to its row's weight or to zero, so their
+// product is the generator to the sum of the weights where the lane has a one. The bits are secret,
+// and so are the sums.
+static __attribute__((noinline)) void node_summed(const bitz_stage_t* s, uint32_t row,
+                                                  uint32_t step, uint32_t count,
+                                                  const gf_t* scale,
+                                                  gf_t values[2][BITZ_COLUMNS]) {
+  uint64_t sums[2][BITZ_COLUMNS][2];
+  memset(sums, 0, sizeof(sums));
+  for (uint32_t i = 0; i < count; i++) {
+    uint32_t at = row + i * step;
+    uint64_t weight[2];
+    bitz_row_weight(s->rows, at, weight);
+    for (uint32_t column = 0; column < BITZ_COLUMNS; column++) {
+      uint64_t bit = witness_rows_bit(&s->work.window, column * ROWS + at);
+      bitz_sum_add(sums[0][column], weight[0], bit);
+      bitz_sum_add(sums[1][column], weight[1], bit);
+    }
+  }
+  for (uint32_t fold = 0; fold < 2; fold++) {
+    for (uint32_t column = 0; column < BITZ_COLUMNS; column++) {
+      const uint64_t* sum = sums[fold][column];
+      gf_t value = gf_power_secret(sum[0], sum[1], 64 + log_of(count));
+      values[fold][column] = scale != NULL ? gf_mul(value, *scale) : value;
+    }
+  }
+  explicit_bzero(sums, sizeof(sums));
+}
+
 // Sets `values` to each witness lane's node: the product of its leaves at `row` and every
 // `step` rows after it, `count` of them, times `scale` if there is one. A leaf is one, or the
 // row's image where the witness's bit is set.
 //
-// The leaves are taken four rows at a time. A fold's 16 lanes have the same four images, so
-// their products are 16 cases, and each lane takes its own by its four bits, which are secret:
-// every case is read.
+// Where there are too few leaves for node_summed to be faster, they are taken four rows at a time.
+// A fold's 16 lanes have the same four images, so their products are 16 cases, and each lane takes
+// its own by its four bits, which are secret: every case is read.
 static void node(const bitz_stage_t* s, uint32_t row, uint32_t step, uint32_t count,
                  const gf_t* scale, gf_t values[2][BITZ_COLUMNS]) {
+  if (count >= SUMMED) {
+    node_summed(s, row, step, count, scale, values);
+    return;
+  }
   const witness_rows_t* w = &s->work.window;
   gf_t table[16], images[2][4];
   uint32_t bits[BITZ_COLUMNS];
@@ -204,7 +238,7 @@ static void node(const bitz_stage_t* s, uint32_t row, uint32_t step, uint32_t co
     for (uint32_t fold = 0; fold < 2; fold++) {
       cases(table, images[fold], rows, first == 0 ? scale : NULL);
       for (uint32_t column = 0; column < BITZ_COLUMNS; column++) {
-        gf_t value = gf_select(table, 1u << rows, bits[column]);
+        gf_t value = gf_select(table, 1, 1u << rows, bits[column]);
         values[fold][column] = first == 0 ? value : gf_mul(values[fold][column], value);
       }
     }
@@ -304,11 +338,7 @@ static void tree_sweep(bitz_stage_t* s, uint32_t tree) {
       uint32_t side = p.rows < 2 ? 0 : at / (p.rows / 2);
       uint32_t within = p.rows < 2 ? 0 : at % (p.rows / 2);
       uint32_t place = p.half == 0 ? 0 : within % p.half / p.stride;
-      gf_t product = GF_ONE;
-      for (uint32_t leaf = at; leaf < count; leaf += p.rows) {
-        product = gf_mul(product, bitz_leaf(&s->checks, pads, s->bits, tree, leaf));
-      }
-      product = gf_add(product, GF_ONE);
+      gf_t product = gf_add(bitz_node(&s->checks, pads, s->bits, tree, at, p.rows), GF_ONE);
       if (s->bound != 0) {
         product = gf_mul(product, bound_weight(s, within / p.half));
       }
@@ -617,12 +647,9 @@ static void fold_window(bitz_stage_t* s) {
     uint64_t weight[2];
     bitz_row_weight(s->rows, row, weight);
     for (uint32_t column = 0; column < BITZ_COLUMNS; column++) {
-      uint64_t mask = 0 - witness_rows_bit(w, column * ROWS + row);
+      uint64_t bit = witness_rows_bit(w, column * ROWS + row);
       for (uint32_t i = 0; i < 2; i++) {
-        uint64_t* sum = s->checks.folds[i * BITZ_COLUMNS + column];
-        uint64_t add = weight[i] & mask;
-        sum[0] += add;
-        sum[1] += sum[0] < add;
+        bitz_sum_add(s->checks.folds[i * BITZ_COLUMNS + column], weight[i], bit);
       }
     }
   }

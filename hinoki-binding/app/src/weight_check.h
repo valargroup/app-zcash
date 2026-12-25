@@ -8,9 +8,11 @@
 // schedule backwards. The device checks every equation at once, in one forward read of the
 // schedule: it multiplies each by a secret random number and sums them.
 //
-// The number of wire `n` is entry `n` of the weights of a secret point, the derived wires
-// numbered after the slots. Wrong weights pass for at most one point in 2^128 over the
-// point's 19 coordinates. The host never sees the point: a caller stops if the check fails.
+// The number of wire `n` is a secret key to the power of `n`, the derived wires numbered
+// after the slots. Wrong weights pass for at most 2^19 keys in 2^128, a wire's number being
+// below 2^19. The host never sees the key: a caller stops if the check fails. The prover's
+// own check takes the weights of a secret point for the numbers. Powers of a key let the
+// ring switch end the check as it reads the slots' weights: see project_stage.h.
 
 #ifndef WEIGHT_CHECK_H
 #define WEIGHT_CHECK_H
@@ -22,7 +24,7 @@ enum {
   WEIGHT_DERIVED = 1u << WEIGHT_WIRES_LOG,  // What a derived wire's number is added to.
 };
 
-// The secret point's weights: of its low six coordinates, the next six and the rest.
+// The key's powers: to a wire's low six bits, to its next six and to the rest.
 typedef struct {
   gf_t low[64];
   gf_t middle[64];
@@ -39,8 +41,8 @@ typedef struct {
   gf_t total;
 } weight_sum_t;
 
-// Makes the point from 32 random bytes that nothing else learns.
-void weight_point_fill(weight_point_t* point, const uint8_t random[32]);
+// Makes the powers of `key`, a random number that nothing else learns.
+void weight_point_fill(weight_point_t* point, gf_t key);
 
 void weight_sum_start(weight_sum_t* s, const weight_point_t* point);
 

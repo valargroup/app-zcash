@@ -52,7 +52,7 @@ static const char* const STAGE_NAMES[PROVE_STAGES] = {
 };
 // A stage's passes and about its share of the time in percent, from a run on a Flex. Only the
 // progress on the screen depends on either.
-static const uint16_t STAGE_PASSES[PROVE_STAGES] = {272, 9, 61, 514, 18, 1, 28, 1, 433};
+static const uint16_t STAGE_PASSES[PROVE_STAGES] = {144, 9, 61, 514, 18, 1, 28, 1, 433};
 static const uint8_t STAGE_SHARE[PROVE_STAGES] = {12, 1, 3, 36, 2, 11, 21, 1, 13};
 
 // Bounds of the app's stack, from the linker.

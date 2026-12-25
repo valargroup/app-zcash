@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "os_utils.h"
+#include "wipe.h"
 #include "words.h"
 
 // The modulus in 32-bit words. Its lowest is 1, so the word that clears a sum's lowest word is
@@ -56,9 +57,9 @@ void field_product(uint64_t a[4], const uint64_t b[4]) {
   }
   memcpy(a, sum, sizeof(sum));
   reduce(a);
-  explicit_bzero(x, sizeof(x));
-  explicit_bzero(y, sizeof(y));
-  explicit_bzero(sum, sizeof(sum));
+  wipe_words(x, sizeof(x));
+  wipe_words(y, sizeof(y));
+  wipe_words(sum, sizeof(sum));
 }
 
 void field_mul(uint64_t a[4], const uint64_t b[4]) {
