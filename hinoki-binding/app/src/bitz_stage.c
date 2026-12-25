@@ -140,9 +140,8 @@ static void confirm_copies(bitz_stage_t* s, const gf_t copies[2], const uint8_t*
 
 // Sends a layer's two children under their masks and the two sums that check the masks'
 // product, and joins the children at a new challenge, as the prover's `finish_layer`. Returns
-// the challenge, or zero with `failed` set once in 2^128 runs.
-static gf_t layer_send(bitz_stage_t* s, const commit_seeds_t* seeds, gf_t left, gf_t right,
-                       int* failed) {
+// the challenge.
+static gf_t layer_send(bitz_stage_t* s, const commit_seeds_t* seeds, gf_t left, gf_t right) {
   gf_t* kept = s->products[s->layer];
   const uint8_t* children = s->stream.out;
   gf_t a = layer_mask(s, seeds, 0), b = layer_mask(s, seeds, 1);
@@ -150,7 +149,6 @@ static gf_t layer_send(bitz_stage_t* s, const commit_seeds_t* seeds, gf_t left, 
   right = exchange_checked(&s->stream, right, b, layer_mask(s, seeds, 1));
   kept[0] = gf_add(gf_mul(left, right), s->claim);
   gf_t tau = exchange_scalar(&s->stream);
-  *failed |= gf_is_zero(tau);
   const uint8_t* sums = s->stream.out;
   gf_t other = gf_mul(tau, layer_mask(s, seeds, 3));
   kept[1] = exchange_checked(&s->stream, a, other, gf_mul(tau, layer_mask(s, seeds, 3)));
@@ -545,7 +543,7 @@ static __attribute__((noinline)) void finish(bitz_stage_t* s) {
 
 // Ends a sweep: runs the rounds it left sums for, or with the table the rest of the layer.
 // Returns 1 once the last layer is done.
-static int sweep_end(bitz_stage_t* s, const commit_seeds_t* seeds, int* failed) {
+static int sweep_end(bitz_stage_t* s, const commit_seeds_t* seeds) {
   plan_t p = plan(s);
   gf_t* sums = s->sums;
   if (p.kind != TABLE) {
@@ -577,7 +575,7 @@ static int sweep_end(bitz_stage_t* s, const commit_seeds_t* seeds, int* failed) 
   gf_t left, right;
   table_rounds(s, seeds, p.half);
   lane_rounds(s, seeds, s->layer != 0, &left, &right);
-  gf_t next = layer_send(s, seeds, left, right, failed);
+  gf_t next = layer_send(s, seeds, left, right);
   if (s->layer == 0) {
     s->branch = next;
   } else {
@@ -718,7 +716,7 @@ bitz_stage_result_t bitz_stage_pass(bitz_stage_t* s, const witness_input_t* inpu
     }
     if (!failed && ++s->pass == BITZ_SWEEP_PASSES) {
       s->pass = 0;
-      done = sweep_end(s, seeds, &failed);
+      done = sweep_end(s, seeds);
     }
   }
   *length = s->stream.length;

@@ -507,7 +507,8 @@ static int row_due(const open_stage_t* s, uint32_t first, uint32_t rows) {
 // Ends a second run of a level's tree: the root must be the one the proof has.
 static void rows_end(open_stage_t* s) {
   commit_root_t* tree = level_tree(s);
-  s->failed |= tree->lost | (memcmp(commit_root_end(tree), s->root[s->level], 32) != 0);
+  s->failed |= os_secure_memcmp(commit_root_end(tree), s->root[s->level], 32) != 0;
+  s->failed |= tree->lost;
   s->count = commit_root_siblings(level_opened(s), OPENING_QUERIES[s->level]);
   s->phase++;
   s->window = 0;

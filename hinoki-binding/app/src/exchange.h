@@ -46,7 +46,9 @@ void exchange_field(exchange_t* e, gf_t value);
 void exchange_confirm(exchange_t* e, const void* again, uint32_t length);
 
 // Writes a secret value under `mask`, confirms it with `again`, the same mask made a second time,
-// and returns what it wrote.
+// and returns what it wrote. One skipped instruction can also clear both masks, or a challenge
+// that scales them, and the two then agree. So a mask with a half of zero sets `bare` as well,
+// which chance does about once in 2^53 runs.
 gf_t exchange_checked(exchange_t* e, gf_t value, gf_t mask, gf_t again);
 
 // Writes a value under the commitment's mask `index`, as exchange_checked. The second mask is the

@@ -413,7 +413,7 @@ int bitz_checks_run(bitz_checks_t* c, const bitz_pads_t* p, const commit_seeds_t
     quotient |= ((uint64_t)1 << bit) & (0 - within);
   }
   bridge_at(product, quotient, target);
-  failed |= memcmp(product, sum, sizeof(sum)) != 0;
+  failed |= os_secure_memcmp(product, sum, sizeof(sum)) != 0;
   write_quotient(p, seeds, 0, quotient, &c->bridge, stream);
 
   // The primes: 64-bit draws with the top and the low bit set, the first three that are prime
