@@ -44,8 +44,8 @@ DEFINES += NDEBUG
 # RAM. src/main.c answers the SDK's commands instead.
 DEFINES += HAVE_BOLOS_NO_DEFAULT_APDU
 
-# A run goes 6,544 bytes deep on a Flex.
-APP_STACK_MIN_SIZE = 7000
+# A run goes 4,008 bytes deep in the emulator, and a Flex has gone 1,008 deeper than that.
+APP_STACK_MIN_SIZE = 6000
 
 # Three tables, which are too long to read and quick to make. One is made again when its script
 # has changed since.

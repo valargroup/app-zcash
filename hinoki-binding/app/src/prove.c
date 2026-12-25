@@ -6,7 +6,7 @@
 #include "blake3_chunk.h"
 #include "os_utils.h"
 
-// The input's bytes that tell a run's from another's: all but what it holds of ak.
+// The input's bytes that tell a run's from another's: all but what witness_start adds.
 enum { INPUT = 32 + WITNESS_EXTRA + 32 };
 _Static_assert(offsetof(witness_input_t, signed_message) + 32 == INPUT, "an input is its bytes");
 
