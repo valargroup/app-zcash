@@ -38,9 +38,13 @@ const COVERS: [usize; 16] = {
     }
     covers
 };
-/// The gate stage, which keeps its messages until its last pass, and BitZ.
+/// The gate stage, which keeps its messages until its last pass, BitZ and the hash circuit's stage.
 const GATES: usize = 1;
 const BITZ: usize = 3;
+const BINARY: usize = 4;
+/// What BitZ's first message pass sends: 32 folds, the six quotients and a nonce.
+const FOLDS: usize = 32 * 10;
+const ANNOUNCED: usize = FOLDS + 6 * 3 + 8;
 
 /// The seeds before the mixer's, which the proof has.
 const SECRET_SEEDS: usize = 8;
@@ -144,7 +148,14 @@ impl Masks {
         let half = |bytes: &[u8], at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"));
         let length = sent.len().min(honest.len());
         let short = |bytes: &[u8], at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], 0]);
-        for at in (0..length.saturating_sub(2)).filter(|_| stage == BITZ && honest.len() <= 6).step_by(3) {
+        // A part has a quotient or two and nothing else.
+        let quotients = match honest.len() {
+            0..=6 => 0..length,
+            ANNOUNCED => FOLDS.min(length)..length.min(FOLDS + 6 * 3),
+            _ => 0..0,
+        };
+        let quotients = quotients.start..quotients.end.saturating_sub(2);
+        for at in quotients.filter(|_| stage == BITZ).step_by(3) {
             let change = short(sent, at) ^ short(honest, at);
             if change != 0 && self.quotients.contains(&change) {
                 return Some("BARE");
@@ -153,17 +164,28 @@ impl Masks {
                 return Some("UNDER ANOTHER MASK");
             }
         }
-        for at in 0..length.saturating_sub(3) {
-            let (a, b) = (word(sent, at), word(honest, at));
-            if a != b && self.covers.iter().any(|half| a == *half as u32 || a == (*half >> 32) as u32) {
-                return Some("a mask alone");
+        // Where a pass sends the mask of a value it has just sent, under a mask of its own: d of
+        // bitz_stage.c's `layer_send` and of binary_stage.c's `finish`. That mask alone shows the value.
+        let covered = match (stage, honest.len()) {
+            (BINARY, 88) => 40..56,
+            // After the layer's last eight rounds or more. The last layer has one more nonce.
+            (BITZ, 320..) if honest.len() != ANNOUNCED => {
+                let end = honest.len() - honest.len() % 40;
+                end - 40..end - 24
             }
-            if a != b && self.words.contains(&(a ^ b)) {
+            _ => 0..0,
+        };
+        // Whether a mask left alone, which counts only when nothing worse did.
+        let mut alone = false;
+        for at in (0..length.saturating_sub(3)).filter(|at| word(sent, *at) != word(honest, *at)) {
+            let a = word(sent, at);
+            let cover = self.covers.iter().any(|half| a == *half as u32 || a == (*half >> 32) as u32);
+            // The value there is a mask, so the message without it is only its own mask.
+            let lost = self.words.contains(&(a ^ word(honest, at)));
+            if !cover && if covered.contains(&at) { self.words.contains(&a) } else { lost } {
                 return Some("BARE");
             }
-            if a != b && self.words.contains(&a) {
-                return Some("a mask alone");
-            }
+            alone |= cover || lost || self.words.contains(&a);
         }
         for at in 0..length.saturating_sub(7) {
             let (a, b) = (half(sent, at), half(honest, at));
@@ -190,7 +212,7 @@ impl Masks {
                 if a as u32 == clear as u32 || a >> 32 == clear >> 32 {
                     return Some("BARE");
                 }
-                if a >= clear && self.small.binary_search(&sub(a, clear)).is_ok() {
+                if self.small.binary_search(&sub(a, clear)).is_ok() {
                     return Some("UNDER ANOTHER MASK");
                 }
             }
@@ -220,7 +242,7 @@ impl Masks {
                 }
             }
         }
-        None
+        alone.then_some("a mask alone")
     }
 }
 

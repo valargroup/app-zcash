@@ -80,6 +80,7 @@ void exchange_confirm(exchange_t* e, const void* again, uint32_t length) {
 }
 
 gf_t exchange_checked(exchange_t* e, gf_t value, gf_t mask, gf_t again) {
+  e->bare |= (mask.lo == 0) | (mask.hi == 0);
   gf_t sent = gf_add(value, mask);
   exchange_field(e, sent);
   again = gf_add(value, again);

@@ -3,16 +3,7 @@
 #include <string.h>
 
 #include "cx.h"
-
-// The inverse of a public value: its power 2^128 - 2.
-static gf_t inverse(gf_t value) {
-  gf_t result = {.lo = 1};
-  for (uint32_t i = 1; i < 128; i++) {
-    value = gf_mul(value, value);
-    result = gf_mul(result, value);
-  }
-  return result;
-}
+#include "gf_ops.h"
 
 // The basis's factor `index` at a position. It is the same for positions that differ only in
 // bits below `index`.
@@ -33,7 +24,7 @@ void commit_basis_start(commit_basis_t* basis) {
       value = gf_mul(value, next);
     }
     basis->normalizers[i] = value;
-    basis->inverses[i] = inverse(value);
+    basis->inverses[i] = gf_inverse(value);
   }
 }
 

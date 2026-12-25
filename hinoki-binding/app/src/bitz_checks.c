@@ -292,13 +292,14 @@ static uint64_t check_term(const bitz_checks_t* c, const bitz_pads_t* p, const b
 }
 
 // Sets `masked` to a quotient under pad `index` of the quotients', and writes that. Confirms it
-// with the pad that the stream's count is at.
-static void write_quotient(const bitz_pads_t* p, uint32_t index, uint64_t quotient,
-                           uint32_t* masked, exchange_t* stream) {
+// with the pad that the stream's count is at, made again from the seeds.
+static void write_quotient(const bitz_pads_t* p, const commit_seeds_t* seeds, uint32_t index,
+                           uint64_t quotient, uint32_t* masked, exchange_t* stream) {
   *masked = (uint32_t)quotient ^ pad_bits(p, BITZ_PAD_QUOTIENTS + 64 * index, BITZ_QUOTIENT_BITS);
   exchange_write(stream, masked, BITZ_QUOTIENT_BYTES);
-  uint32_t again = (uint32_t)quotient ^
-                   pad_bits(p, BITZ_PAD_QUOTIENTS + 64 * stream->mask++, BITZ_QUOTIENT_BITS);
+  uint32_t again = 0;
+  commit_tail(seeds, BITZ_PAD_QUOTIENTS / 8 + 8 * stream->mask++, &again, BITZ_QUOTIENT_BYTES);
+  again ^= (uint32_t)quotient;
   exchange_confirm(stream, &again, BITZ_QUOTIENT_BYTES);
 }
 
@@ -306,9 +307,9 @@ static void write_quotient(const bitz_pads_t* p, uint32_t index, uint64_t quotie
 // `sum = target + quotient * modulus` gives, writes it under its pad, and sets the check's
 // first leaf. Returns 1 when the equation does not hold, or `strict` is set and a coefficient
 // is zero. The sum and the quotient are secret, so no branch here follows them.
-static int congruence(bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t* bits,
-                      uint32_t check, uint64_t target, uint64_t modulus, int strict,
-                      exchange_t* stream) {
+static int congruence(bitz_checks_t* c, const bitz_pads_t* p, const commit_seeds_t* seeds,
+                      const bit_claim_t* bits, uint32_t check, uint64_t target,
+                      uint64_t modulus, int strict, exchange_t* stream) {
   wide_t sum = {0, 0};
   int failed = 0;
   for (uint32_t i = 0; i < check_terms(check); i++) {
@@ -328,7 +329,7 @@ static int congruence(bitz_checks_t* c, const bitz_pads_t* p, const bit_claim_t*
   }
   wide_t rest = sub_wide(sum, mul_wide(quotient, modulus), &borrow);
   failed |= rest.hi != 0 || rest.lo != target;
-  write_quotient(p, 1 + check, quotient, &c->quotients[check], stream);
+  write_quotient(p, seeds, 1 + check, quotient, &c->quotients[check], stream);
   // The generator to minus the right side, with the quotient as announced.
   wide_t right = mul_wide(c->quotients[check], modulus);
   right.lo += target;
@@ -379,8 +380,8 @@ static void bridge_at(uint64_t out[5], uint64_t quotient, const uint64_t target[
   out[4] = carry;
 }
 
-int bitz_checks_run(bitz_checks_t* c, const bitz_pads_t* p, const gate_claim_t* gates,
-                    const bit_claim_t* bits, exchange_t* stream) {
+int bitz_checks_run(bitz_checks_t* c, const bitz_pads_t* p, const commit_seeds_t* seeds,
+                    const gate_claim_t* gates, const bit_claim_t* bits, exchange_t* stream) {
   transcript_t* transcript = &stream->transcript;
   static const uint64_t RADIX[4] = {1 << BIT_LIMB};
   int failed = 0;
@@ -412,8 +413,8 @@ int bitz_checks_run(bitz_checks_t* c, const bitz_pads_t* p, const gate_claim_t* 
     quotient |= ((uint64_t)1 << bit) & (0 - within);
   }
   bridge_at(product, quotient, target);
-  failed |= memcmp(product, sum, sizeof(sum)) != 0;
-  write_quotient(p, 0, quotient, &c->bridge, stream);
+  failed |= os_secure_memcmp(product, sum, sizeof(sum)) != 0;
+  write_quotient(p, seeds, 0, quotient, &c->bridge, stream);
 
   // The primes: 64-bit draws with the top and the low bit set, the first three that are prime
   // and differ.
@@ -437,7 +438,7 @@ int bitz_checks_run(bitz_checks_t* c, const bitz_pads_t* p, const gate_claim_t* 
     // The target and the announced quotient's multiple of Pallas's modulus, modulo the prime.
     uint64_t multiple = prime_multiply(q, prime_multiply(q, q->pallas, c->bridge), q->powers[0]);
     uint64_t right = prime_add(prime_residue(q, target), multiple, q->modulus);
-    failed |= congruence(c, p, bits, i, right, q->modulus, 0, stream);
+    failed |= congruence(c, p, seeds, bits, i, right, q->modulus, 0, stream);
   }
 
   // The 64-bit field's equation: the bit sumcheck's value, less the announced folds.
@@ -454,7 +455,7 @@ int bitz_checks_run(bitz_checks_t* c, const bitz_pads_t* p, const gate_claim_t* 
     fq2_sub(small, weight);
   }
   for (uint32_t i = 0; i < 2; i++) {
-    failed |= congruence(c, p, bits, BITZ_PRIMES + i, small[i], FQ_MODULUS, 1, stream);
+    failed |= congruence(c, p, seeds, bits, BITZ_PRIMES + i, small[i], FQ_MODULUS, 1, stream);
   }
   explicit_bzero(sum, sizeof(sum));
   explicit_bzero(product, sizeof(product));

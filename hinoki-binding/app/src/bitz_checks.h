@@ -83,8 +83,8 @@ static inline uint64_t bitz_pad_bit(const bitz_pads_t* p, uint32_t at) {
 // the six masked quotients, BITZ_CHECKS_OUT bytes, and sets the rest of `c`. Returns 0, or 1
 // when an equation does not hold or a term's coefficient is zero, about once in 2^57 runs. A
 // caller then starts over from new seeds.
-int bitz_checks_run(bitz_checks_t* c, const bitz_pads_t* p, const gate_claim_t* gates,
-                    const bit_claim_t* bits, exchange_t* stream);
+int bitz_checks_run(bitz_checks_t* c, const bitz_pads_t* p, const commit_seeds_t* seeds,
+                    const gate_claim_t* gates, const bit_claim_t* bits, exchange_t* stream);
 
 // The leaves of tree `tree`.
 static inline uint32_t bitz_leaves(uint32_t tree) {
