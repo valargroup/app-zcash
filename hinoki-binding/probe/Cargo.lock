@@ -451,7 +451,6 @@ dependencies = [
  "serde",
  "spin",
  "zakura-orchard",
- "zeroize",
  "zstd",
 ]
 

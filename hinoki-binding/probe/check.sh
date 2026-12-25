@@ -20,9 +20,8 @@ table steps_pin.h $probe pin
 table bindings.h $probe bindings
 table opening_layout.h $probe opening
 $probe cells | table order.h app/order.py
-# The witness and the Bonsai key, for other keys and inputs.
+# The witness, for other keys and inputs.
 $probe witness 300
-$probe bonsai 300
 # Whole proofs, against the bytes halo2's prover makes from the same seeds.
 $probe same 4 2
 # What a host sees under other secrets, and a run after a glitch that repeats a mask.

@@ -147,16 +147,9 @@ pub fn app_packed_witness(witness: &[u8], words: usize) -> Vec<u64> {
 /// The SDK's hash state, which here only gathers what is hashed.
 #[repr(C)]
 pub struct Blake2b {
-    pub ctx: State,
     personal: [u8; 16],
     bytes: [u8; 2816],
     length: usize,
-}
-
-/// The part of the SDK's hash state that callers reach into, to give a key's length.
-#[repr(C)]
-pub struct State {
-    pub h: [u64; 8],
 }
 
 #[no_mangle]
@@ -169,7 +162,6 @@ pub unsafe extern "C" fn cx_blake2b_init2_no_throw(
     personal_len: usize,
 ) -> u32 {
     assert_eq!((out_bits, salt_len), (512, 0));
-    (*hash).ctx.h = [0; 8];
     (*hash).personal = [0; 16];
     if personal_len > 0 {
         (*hash).personal = *personal.cast();
@@ -193,38 +185,9 @@ pub unsafe extern "C" fn cx_blake2b_update(hash: *mut Blake2b, data: *const u8, 
 #[no_mangle]
 pub unsafe extern "C" fn cx_blake2b_final(hash: *const Blake2b, digest: *mut u8) -> u32 {
     let hash = &*hash;
-    let mut params = blake2b_simd::Params::new();
-    params.hash_length(64).personal(&hash.personal);
-    let mut input = &hash.bytes[..hash.length];
-    // A key's length is in the second byte of the parameters. The key, padded to a block, comes
-    // first in the input.
-    let key_length = (hash.ctx.h[0] >> 8) as usize;
-    assert_eq!(hash.ctx.h, [(key_length as u64) << 8, 0, 0, 0, 0, 0, 0, 0]);
-    if key_length > 0 {
-        let (block, rest) = input.split_at(128);
-        assert!(block[key_length..].iter().all(|&byte| byte == 0), "padded with zeros");
-        params.key(&block[..key_length]);
-        input = rest;
-    }
-    slice::from_raw_parts_mut(digest, 64).copy_from_slice(params.hash(input).as_bytes());
+    let made = blake2b_simd::Params::new().hash_length(64).personal(&hash.personal).hash(&hash.bytes[..hash.length]);
+    slice::from_raw_parts_mut(digest, 64).copy_from_slice(made.as_bytes());
     0
-}
-
-extern "C" {
-    fn bonsai_public_key(key: *const [u8; 32], progress: extern "C" fn() -> i32, out: *mut [u8; 36]) -> i32;
-}
-
-/// The Bonsai public key the app works out for a spending key.
-pub fn app_bonsai_public_key(key: [u8; 32]) -> [u8; 36] {
-    /// Never stops the app.
-    extern "C" fn progress() -> i32 {
-        0
-    }
-    let mut out = [0; 36];
-    // SAFETY: the buffers have the sizes that bonsai.h gives.
-    let failed = unsafe { bonsai_public_key(&key, progress, &mut out) };
-    assert_eq!(failed, 0, "the calls above do not fail");
-    out
 }
 
 /// The only personalization witness.c hashes under.
