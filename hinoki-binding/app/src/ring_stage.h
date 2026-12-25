@@ -13,9 +13,15 @@
 // run in memory.
 //
 // The weights have four sources. The rows' weights of the first reduction come from its point.
-// The pads' come from its trees' leaves. The hash circuit's come from the host, and each sweep
-// checks them against the projection stage's digests before it sends a round. The
-// equalities' come from their seed.
+// The pads' come from its trees' leaves. The hash circuit's come from the host. The equalities'
+// come from their seed.
+//
+// The first sweep reads the hash circuit's weights and checks them against the projection
+// stage's digest. A later sweep needs them folded at the rounds before it, one for each run of
+// 16, 256 or 4,096 addresses. The host folds them: each sweep starts by sending it the last
+// four challenges, which the proof's bytes already gave it. The device knows what the folded
+// table's digest must be from its own read of the table before, and checks that before it
+// sends a round.
 
 #ifndef RING_STAGE_H
 #define RING_STAGE_H
@@ -53,7 +59,7 @@ typedef enum {
   RING_STAGE_MORE,    // Passes remain.
   RING_STAGE_DONE,    // The claim is ready.
   RING_STAGE_FAILED,  // A cryptographic call failed, or the host's weights are not the ones
-                      // the projection stage checked. Nothing of the sweep was sent.
+                      // the projection stage checked, folded. Nothing of the sweep was sent.
 } ring_stage_result_t;
 
 // What the verifier is left with: the padded witness's value at `point`, times `weight`, is
@@ -85,7 +91,8 @@ typedef struct {
   ring_claim_t claim;
   // The weights of the rounds bound by the sweeps so far, four rounds to a table.
   gf_t eq[RING_SWEEPS - 1][16];
-  gf_t digests[2];  // Of the hash circuit's weights read in this sweep, as the projection's.
+  slot_digest_t digest;  // Of the hash circuit's weights read in this sweep,
+  gf_t expected;         // and what it must be: the projection's, then the sweep before's folded.
   union {
     gf_t sums[16][16];  // A weight's place in its block, then a bit's.
     struct {
