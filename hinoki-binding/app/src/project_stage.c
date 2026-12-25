@@ -40,8 +40,40 @@ static void slots(void* to, uint32_t address, uint64_t bits, uint32_t count) {
   for (uint32_t i = 0; i < count; i++) {
     gf_t value = host_weights_next(&s->weights[rest], s->host, &s->failed);
     weight_sum_add(&s->sum, s->slot++, value);
-    s->claim->digests[rest] = gf_add(gf_mul(s->claim->digests[rest], s->claim->key), value);
+    slot_digest_add(&s->digests[rest], address + i, value);
   }
+}
+
+void slot_digest_start(slot_digest_t* d, gf_t key, uint32_t level) {
+  memset(d, 0, sizeof(*d));
+  d->base = project_power(key, 1u << (4 * level));
+  d->step = project_power(d->base, 16);
+  d->power = GF_ONE;
+}
+
+void slot_digest_add(slot_digest_t* d, uint32_t place, gf_t weight) {
+  uint32_t group = place >> 4;
+  if (group != d->group) {
+    d->power = group == d->group + 1 ? gf_mul(d->power, d->step) : project_power(d->step, group);
+    d->group = group;
+  }
+  d->sums[place & 15] = gf_add(d->sums[place & 15], gf_mul(weight, d->power));
+}
+
+gf_t slot_digest_value(const slot_digest_t* d) {
+  gf_t value = {0, 0};
+  for (uint32_t i = 16; i-- > 0;) {
+    value = gf_add(gf_mul(value, d->base), d->sums[i]);
+  }
+  return value;
+}
+
+gf_t slot_digest_folded(const slot_digest_t* d, const gf_t eq[16]) {
+  gf_t value = {0, 0};
+  for (uint32_t i = 0; i < 16; i++) {
+    value = gf_add(value, gf_mul(eq[i], d->sums[i]));
+  }
+  return value;
 }
 
 gf_t project_power(gf_t key, uint32_t exponent) {
@@ -129,10 +161,13 @@ int project_stage_run(project_stage_t* s, project_claim_t* claim, transcript_t* 
   s->next[1] = PROJECT_REST;
   host_weights_start(&s->weights[0], HOST_SLOTS, 0, PROJECT_WORDS);
   host_weights_start(&s->weights[1], HOST_SLOTS, PROJECT_WORDS, STEPS_SLOTS - PROJECT_WORDS);
+  slot_digest_start(&s->digests[0], claim->key, 0);
+  slot_digest_start(&s->digests[1], claim->key, 0);
   weight_sum_start(&s->sum, &s->point);
   hash_bits_write(&HASH_SITES, nothing, slots, s);
   s->failed |= !host_weights_done(&s->weights[0]) || !host_weights_done(&s->weights[1]);
   s->failed |= !gf_is_zero(gf_add(equations, weight_sum_end(&s->sum)));
+  claim->digest = gf_add(slot_digest_value(&s->digests[0]), slot_digest_value(&s->digests[1]));
 
   // The equalities that tie a slot to a constant add the weight of each bit that is one.
   uint32_t bit = 0;

@@ -268,31 +268,62 @@ impl HostData {
 pub struct Host<'a> {
     pub steps: &'a [u8],
     addresses: &'a [u32],
-    /// The slots' weights in the order of their addresses, then the derived wires'.
-    weights: Vec<u8>,
+    /// The slots' weights in the order of their addresses, folded as often as the app asked,
+    /// and the first place and the end of the word additions' weights and of the rest's.
+    slots: Vec<u8>,
+    runs: [(u32, u32); 2],
+    /// The derived wires' weights.
+    derived: Vec<u8>,
     /// What the app handed over to read back, a stream after the other.
     records: Vec<Vec<u8>>,
 }
 
 impl<'a> Host<'a> {
     pub fn new(steps: &'a [u8], addresses: &'a [u32]) -> Self {
-        Self { steps, addresses, weights: Vec::new(), records: vec![Vec::new(); 8] }
+        Self {
+            steps,
+            addresses,
+            slots: Vec::new(),
+            runs: [(0, 0); 2],
+            derived: Vec::new(),
+            records: vec![Vec::new(); 8],
+        }
     }
 }
 
 /// Works out the weights for the app's request, and puts the slots' in the order of their
-/// addresses: the word additions' slots follow each other, and so do the rest.
+/// addresses: the word additions' slots follow each other, and so do the rest. A request that
+/// starts with a zero has the slots' weights folded at its four challenges instead.
 pub extern "C" fn host_ask(to: *mut c_void, request: *const u8, length: u32) -> i32 {
     // SAFETY: the app passes the host it was given and a request of `length` bytes.
     let (host, request) = unsafe { (&mut *to.cast::<Host>(), slice::from_raw_parts(request, length as usize)) };
+    if request.first() == Some(&0) {
+        // Only weights this host has worked out are folded, and at four challenges. Anything else
+        // is refused: weights_fold takes its count on trust.
+        if request.len() != 2 + 64 || host.runs.iter().any(|(first, end)| first >= end) {
+            return 1;
+        }
+        let (mut folded, mut from) = (Vec::new(), 0);
+        for (first, end) in &mut host.runs {
+            let count = 16 * (*end - *first) as usize;
+            folded.extend(host_fold(&host.slots[from..from + count], *first, *end, &request[2..]));
+            from += count;
+            (*first, *end) = (*first >> 4, ((*end - 1) >> 4) + 1);
+        }
+        host.slots = folded;
+        return 0;
+    }
     let weights = host_weights(host.steps, request);
     let first = *host.addresses.iter().min().expect("slots");
     let rest = *host.addresses.iter().filter(|&&address| address >= 1 << 18).min().expect("slots");
-    let words = host.addresses.iter().filter(|&&address| address < rest).count();
-    host.weights = weights.clone();
+    let words = host.addresses.iter().filter(|&&address| address < rest).count() as u32;
+    let slots = 16 * host.addresses.len();
+    host.slots = weights[..slots].to_vec();
+    host.derived = weights[slots..].to_vec();
+    host.runs = [(first, first + words), (rest, rest + host.addresses.len() as u32 - words)];
     for (slot, &address) in host.addresses.iter().enumerate() {
-        let place = if address < rest { address - first } else { words as u32 + address - rest };
-        host.weights[16 * place as usize..][..16].copy_from_slice(&weights[16 * slot..][..16]);
+        let place = if address < rest { address - first } else { words + address - rest };
+        host.slots[16 * place as usize..][..16].copy_from_slice(&weights[16 * slot..][..16]);
     }
     0
 }
@@ -304,8 +335,8 @@ pub extern "C" fn host_read(to: *mut c_void, stream: u32, offset: u32, out: *mut
     let offset = offset as usize;
     let (from, start) = match stream {
         0 => (host.steps, offset),
-        1 => (host.weights.as_slice(), 16 * host.addresses.len() + offset),
-        2 => (host.weights.as_slice(), offset),
+        1 => (host.derived.as_slice(), offset),
+        2 => (host.slots.as_slice(), offset),
         _ => match host.records.get(stream.wrapping_sub(RECORDS) as usize) {
             Some(records) => (records.as_slice(), offset),
             None => return 1,
@@ -897,7 +928,23 @@ extern "C" {
         request_len: usize,
         out_len: *mut usize,
     ) -> *mut u8;
+    /// host/weights.c's fold of the weights of the places `first` to `end`, in a buffer of
+    /// `out_len` bytes that malloc gave.
+    fn weights_fold(weights: *const u8, first: u32, end: u32, challenges: *const u8, out_len: *mut usize) -> *mut u8;
     fn free(buffer: *mut c_void);
+}
+
+/// The weights of the places `first` to `end` as a device's host folds them at four challenges.
+fn host_fold(weights: &[u8], first: u32, end: u32, challenges: &[u8]) -> Vec<u8> {
+    assert!(weights.len() == 16 * (end - first) as usize && challenges.len() == 64, "a fold's request");
+    let mut length = 0;
+    // SAFETY: the buffers are valid for their lengths, and the result is copied and freed.
+    unsafe {
+        let folded = weights_fold(weights.as_ptr(), first, end, challenges.as_ptr(), &mut length);
+        let copy = slice::from_raw_parts(folded, length).to_vec();
+        free(folded.cast());
+        copy
+    }
 }
 
 /// The weights a device's host works out for the prover's `request` over the step stream.

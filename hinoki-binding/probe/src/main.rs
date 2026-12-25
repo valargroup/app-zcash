@@ -367,8 +367,23 @@ fn hostile_cases(honest: &sdk::Told, other: &sdk::Told) -> Vec<(String, &'static
         let of = |(at, sent): (usize, &Sent)| matches!(sent, Sent::Read(s, ..) if *s == stream).then_some(at);
         told.sent.iter().enumerate().filter_map(of).collect()
     };
-    for (stream, name) in STREAMS.iter().enumerate() {
-        let (calls, others) = (reads(honest, stream as u32), reads(other, stream as u32));
+    // Each table of the slots' weights that the host folded is a class of its own: the reads
+    // between one request to fold, which starts with a zero, and the next.
+    let folds = |told: &sdk::Told| -> Vec<usize> {
+        let of = |(at, sent): (usize, &Sent)| matches!(sent, Sent::Ask(bytes) if bytes[0] == 0).then_some(at);
+        told.sent.iter().enumerate().filter_map(of).collect()
+    };
+    let folded = |told: &sdk::Told, table: usize| -> Vec<usize> {
+        let folds = folds(told);
+        let end = folds.get(table + 1).copied().unwrap_or(usize::MAX);
+        reads(told, 2).into_iter().filter(|at| folds.get(table).is_some_and(|fold| fold < at && *at < end)).collect()
+    };
+    let streams = STREAMS.iter().enumerate().map(|(stream, name)| {
+        ((*name).to_owned(), reads(honest, stream as u32), reads(other, stream as u32))
+    });
+    let tables = (0..folds(honest).len())
+        .map(|table| (format!("slot weights, fold {}", table + 1), folded(honest, table), folded(other, table)));
+    for (name, calls, others) in streams.chain(tables) {
         for place in places(calls.len()) {
             let at = calls[place];
             let answer = &honest.answers[at];

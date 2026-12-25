@@ -12,6 +12,16 @@ enum {
   LAST_SWEEP = RING_SWEEPS - 1,
 };
 
+// A sweep's digest of the host's weights (slot_digest_t) adds each weight once, by its place,
+// so a place read twice would let both reads be changed and the digest stay as it was. No place
+// may lie in two windows or in both runs of slots, at any level: the windows start at multiples
+// of the largest place, and the two runs lie in different ones.
+_Static_assert(4 * LAST_SWEEP <= RING_QUARTER_LOG && PROJECT_REST % QUARTER == 0 &&
+                   RING_SPLIT % QUARTER == 0 && RING_LAST % QUARTER == 0,
+               "a place of the folded weights in two windows");
+_Static_assert((PROJECT_WORDS_END - 1) >> (4 * LAST_SWEEP) < PROJECT_REST >> (4 * LAST_SWEEP),
+               "a place of the folded weights in both runs of slots");
+
 static const gf_t ZERO = {0, 0};
 
 // Whether the window holds the bit at `address`.
@@ -199,7 +209,8 @@ static void rows(ring_stage_t* s) {
 }
 
 // The hash circuit's weights of the slots from `first` to `end` that there are, which the
-// host has. They count toward the sweep's digest, which must match the projection stage's.
+// host has, folded at the sweeps before: one for each run of 16^sweep addresses, the runs of
+// the word additions' slots and then the rest's. They count toward the sweep's digest.
 static void slots(ring_stage_t* s, const host_data_t* host, uint32_t first, uint32_t end) {
   uint32_t rest = first >= PROJECT_REST;
   uint32_t low = rest ? PROJECT_REST : PROJECT_FIRST;
@@ -209,16 +220,27 @@ static void slots(ring_stage_t* s, const host_data_t* host, uint32_t first, uint
   if (first >= end) {
     return;
   }
+  uint32_t shift = 4 * s->sweep;
+  uint32_t words = ((PROJECT_WORDS_END - 1) >> shift) - (PROJECT_FIRST >> shift) + 1;
+  uint32_t block = s->sweep == LAST_SWEEP ? RING_ROWS_LOG : shift + 4;
   ring_run_t* r = run(s, 0, 0, 1);
-  gf_t sum = ZERO;
-  host_weights_start(&s->weights, HOST_SLOTS, first - low + (rest ? PROJECT_WORDS : 0), end - first);
-  for (uint32_t address = first; address < end; address++) {
+  first >>= shift;
+  end = ((end - 1) >> shift) + 1;
+  host_weights_start(&s->weights, HOST_SLOTS, first - (low >> shift) + (rest ? words : 0), end - first);
+  for (uint32_t place = first; place < end; place++) {
     gf_t weight = host_weights_next(&s->weights, host, &s->failed);
-    sum = gf_add(gf_mul(sum, s->project->key), weight);
-    add(s, r, address, weight);
+    uint32_t address = place << shift;
+    slot_digest_add(&s->digest, place, weight);
+    // A folded weight is a whole place of its block: a quarter of a column in the last sweep.
+    if (r->live && r->last >> block != address >> block) {
+      take(s, r);
+    }
+    r->last = address;
+    r->live = 1;
+    uint32_t digit = place & (s->sweep == LAST_SWEEP ? 3 : 15);
+    r->sums[digit] = gf_add(r->sums[digit], weight);
   }
   finish(s, r);
-  project_digest(&s->digests[rest], s->project->key, sum, high - end);
 }
 
 // The equalities' weights: each bit's counts at its slot and at its cell.
@@ -374,6 +396,8 @@ void ring_stage_start(ring_stage_t* s, const transcript_t* opening, const gate_c
   s->bits = bits;
   s->bitz = bitz;
   s->project = project;
+  s->expected = project->digest;
+  slot_digest_start(&s->digest, project->key, 0);
   // The prover's `batch`: one claim, the first reduction's and beta times the hash circuit's.
   transcript_absorb(&s->stream.transcript, &bitz->target, sizeof(gf_t));
   transcript_absorb(&s->stream.transcript, &project->target, sizeof(gf_t));
@@ -404,6 +428,12 @@ ring_stage_result_t ring_stage_pass(ring_stage_t* s, const witness_input_t* inpu
   s->start = s->band ? window : TAILS[window - RING_BANDS];
   s->end = s->band ? 0 : TAILS[window - RING_BANDS + 1];
   memset(&s->area, 0, sizeof(s->area));
+  if (window == 0 && s->sweep > 0) {
+    // The host folds its weights at the last sweep's rounds. Their bytes left with that pass.
+    uint8_t request[2 + 4 * sizeof(gf_t)] = {0, (uint8_t)s->sweep};
+    memcpy(request + 2, s->claim.point + 4 * (s->sweep - 1), 4 * sizeof(gf_t));
+    s->failed |= host->ask(host->to, request, sizeof(request)) != 0;
+  }
   s->failed |= witness_bits_write(input, keep, s);
   if (last) {
     bitz_pads_t* pads = &s->area.last.pads;
@@ -439,21 +469,20 @@ ring_stage_result_t ring_stage_pass(ring_stage_t* s, const witness_input_t* inpu
   s->pass++;
 
   if (last) {
-    // The host's weights must be the ones the projection stage checked before a round that
-    // follows from them is sent.
-    for (uint32_t i = 0; i < 2; i++) {
-      s->failed |= !gf_is_zero(gf_add(s->digests[i], s->project->digests[i]));
-    }
+    // The host's weights must be the ones the projection stage checked, folded, before a
+    // round that follows from them is sent.
+    s->failed |= !gf_is_zero(gf_add(slot_digest_value(&s->digest), s->expected));
     if (!s->failed) {
       if (s->sweep == LAST_SWEEP) {
         held_rounds(s, seeds);
       } else {
         table_rounds(s, seeds);
+        s->expected = slot_digest_folded(&s->digest, s->eq[s->sweep]);
       }
     }
     explicit_bzero(&s->table, sizeof(s->table));
-    memset(s->digests, 0, sizeof(s->digests));
     s->sweep++;
+    slot_digest_start(&s->digest, s->project->key, s->sweep);
   }
   *length = s->stream.length;
   s->failed |= s->stream.bare;

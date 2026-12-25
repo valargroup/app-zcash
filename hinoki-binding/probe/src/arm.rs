@@ -938,7 +938,8 @@ impl<const TAINT: bool> Machine<'_, '_, TAINT> {
                 0
             }
             _ => {
-                while self.run.stages.len() < a as usize {
+                // A run with an instruction left out can name any stage.
+                while self.run.stages.len() < (a as usize).min(crate::STAGES.len()) {
                     self.stage_end();
                 }
                 self.passes += 1;

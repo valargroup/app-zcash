@@ -25,12 +25,41 @@ enum { PROJECT_WORDS = PROJECT_WORDS_END - PROJECT_FIRST };
 typedef struct {
   gf_t target;       // The binary stage's target with the forms' constants and the bindings'.
   uint8_t seed[32];  // The key of the bindings' weights.
-  // A secret number, and for the word additions' slots and for the rest the sum of each
-  // slot's weight times the number to the power of the slots after it. Every later read of
-  // the weights must sum to the same: see project_digest.
+  // A secret number, and the sum of each slot's weight times the number to the power of the
+  // slot's address. The ring switch's read of the weights must sum to the same: see
+  // slot_digest_t.
   gf_t key;
-  gf_t digests[2];
+  gf_t digest;
 } project_claim_t;
+
+// A digest of the hash circuit's weights as they are read, in any order. Each weight has a
+// place: its address, or once the host has folded the weights at `level` blocks of four of the
+// ring switch's rounds, its address over 16^level. The digest is the sum of each weight times
+// `base`, a secret number, to the power of its place.
+//
+// It is kept as 16 sums, by the place's low four bits, so that it also tells what the digest of
+// the next level must be before the host has folded anything: a weight there is the 16 of a
+// group here, each times a public number, and its place is the group's. A table that differs
+// from the one the checked weights fold to has that digest for at most 2^19 secret numbers in
+// 2^128, the places being less than 2^19.
+typedef struct {
+  gf_t base;       // The secret number to the power of 16^level,
+  gf_t step;       // that to the power of 16,
+  gf_t power;      // and that to the power of `group`:
+  uint32_t group;  // the last place taken, over 16.
+  gf_t sums[16];   // By a place's low bits, its weight times `power`.
+} slot_digest_t;
+
+void slot_digest_start(slot_digest_t* d, gf_t key, uint32_t level);
+
+// Takes the weight at `place`. Cheapest when the places follow each other.
+void slot_digest_add(slot_digest_t* d, uint32_t place, gf_t weight);
+
+// The digest.
+gf_t slot_digest_value(const slot_digest_t* d);
+
+// The digest of the next level's weights: each the sum of a group's, times `eq` by place.
+gf_t slot_digest_folded(const slot_digest_t* d, const gf_t eq[16]);
 
 typedef struct {
   steps_t steps;
@@ -42,6 +71,7 @@ typedef struct {
   gf_t products[3][64];
   // The derived wires' weights, then the slots': the word additions' and the rest.
   host_weights_t weights[2];
+  slot_digest_t digests[2];
   uint32_t slot;     // The next slot,
   uint32_t next[2];  // and the next address of the word additions' and of the rest.
   // The block of 64 gates, and of 64 products, that the last weight was in, and the part of
@@ -65,12 +95,5 @@ gf_t project_binding(const project_claim_t* claim, uint32_t index);
 
 // `key` to the power `exponent`.
 gf_t project_power(gf_t key, uint32_t exponent);
-
-// Adds to `digest` the weights a run of `count` slots summed to, taken in the order of their
-// addresses as `sum = sum * key + weight`. `after` is how many slots of the run's kind
-// follow it.
-static inline void project_digest(gf_t* digest, gf_t key, gf_t sum, uint32_t after) {
-  *digest = gf_add(*digest, gf_mul(sum, project_power(key, after)));
-}
 
 #endif
