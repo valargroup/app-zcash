@@ -19,8 +19,6 @@ postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 ruzstd = { version = "0.8", default-features = false }
 serde = { version = "1", default-features = false, features = ["alloc", "derive", "rc"] }
 spin = { version = "0.9", default-features = false, features = ["lazy", "mutex", "spin_mutex"] }
-# For the Zcash app's bonsai.rs.
-zeroize = "1"
 # For the part of halo2 that packs a device's key, which nothing here calls.
 zstd = "0.13"
 

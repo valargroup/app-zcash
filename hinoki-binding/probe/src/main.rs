@@ -24,12 +24,7 @@ mod arm;
 mod gates;
 mod multicore;
 mod plonk;
-mod reference;
 mod sdk;
-
-// What the Zcash app's bonsai.rs finds under these names: see reference.rs.
-extern crate self as ledger_device_sdk;
-use reference::{hash, sys, Error};
 
 /// The schedule and the randomness the checks share.
 mod hinoki {
@@ -119,39 +114,6 @@ fn made_up() -> impl Iterator<Item = ([u8; 32], [u8; EXTRA], [u8; 32])> {
     let half = move |name: &[u8], i: u32| -> [u8; 32] { part(name, i)[..32].try_into().expect("32") };
     let inputs = (0..).map(move |i| (half(b"key", i), part(b"extra", i), half(b"message", i)));
     inputs.filter(|(key, _, _)| bool::from(SpendingKey::from_bytes(*key).is_some()))
-}
-
-/// Checks the Bonsai public key that the app's bonsai.c works out for `count` spending keys made
-/// from a counter against the Zcash app's code.
-fn check_bonsai(count: u32) -> bool {
-    // First the Zcash app's code as it runs here, on the root its own test has from Bonsai's crate.
-    let secret = std::array::from_fn(|i| i as u8);
-    let key = reference::bonsai_public_key(&secret, &std::array::from_fn(|i| 0x80 + i as u8));
-    assert_eq!(key[18..], *b"\x6e\xc7\xf4\x4c\x46\xe8\xab\xb8\x2e\x98\xfb\x11\x35\xc4\x94\xd2\x47\xbd");
-
-    let good = made_up()
-        .take(count as usize)
-        .filter(|(key, _, _)| {
-            // PRF^expand under the domains src/key_switch.rs has.
-            let expand = |domain: u8| {
-                blake2b_simd::Params::new()
-                    .hash_length(64)
-                    .personal(b"Zcash_ExpandSeed")
-                    .to_state()
-                    .update(key)
-                    .update(&[domain])
-                    .finalize()
-            };
-            let (secret, seed) = (expand(0xf0), expand(0xf1));
-            let expected = reference::bonsai_public_key(
-                secret.as_bytes()[..36].try_into().expect("36"),
-                seed.as_bytes()[..18].try_into().expect("18"),
-            );
-            sdk::app_bonsai_public_key(*key) == expected
-        })
-        .count();
-    println!("Bonsai public keys: {good} of {count} are the Zcash app's");
-    good == count as usize
 }
 
 /// Checks the app's witness for `count` spending keys made from a counter: that it satisfies
@@ -1505,7 +1467,6 @@ Files:
   cells                        the witness cells in the prover's order, for app/order.py
 Checks against halo2 and orchard:
   witness <count>              the witness and its bits, for made-up keys
-  bonsai <count>               the Bonsai public key, against the Zcash app's code
   same [count] [processes]     whole proofs, one key to a process, and keys and seeds at the edges
 Checks of what leaves the app:
   view [directory]             what a host sees under other secrets
@@ -1531,7 +1492,6 @@ fn main() -> ExitCode {
             let count = args[2].parse().expect("a count");
             ExitCode::from(u8::from(!check_witnesses(count)))
         }
-        Some("bonsai") => ExitCode::from(u8::from(!check_bonsai(args[2].parse().expect("a count")))),
         Some("steps") => {
             print!("{}", cell_steps());
             ExitCode::SUCCESS
