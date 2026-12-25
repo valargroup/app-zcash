@@ -4,7 +4,6 @@
 
 #include "commit_message.h"
 #include "os_utils.h"
-#include "witness_bits.h"
 
 // In the order they run.
 enum {
@@ -172,11 +171,8 @@ static void window_add(void* stage, uint32_t at, gf_t word) {
 // Hands `put` every part of the message.
 static void write_message(open_stage_t* s, const witness_input_t* input,
                           const commit_seeds_t* seeds, commit_put_t put, void* to) {
-  commit_bits_t witness;
   s->failed |= commit_message_write(seeds, put, to);
-  commit_message_bits_start(&witness, put, to);
-  s->failed |= witness_bits_write(input, commit_message_bits, &witness);
-  commit_message_bits_end(&witness);
+  s->failed |= commit_message_witness(input, put, to);
 }
 
 // Takes a value the proof does not carry.

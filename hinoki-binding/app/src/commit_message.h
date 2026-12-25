@@ -3,8 +3,8 @@
 // The prover builds the message once, 128 KB: 2,048 random pads, zeros, and then the witness,
 // the bridge's pads and the masks, each with a pad times a scale added by a public mixer. It
 // draws the pads and masks from keyed streams. This hands the same words on one at a time,
-// each from its place in its stream, and keeps none. The witness's bits come from witness.c
-// and the two generators through commit_message_bits.
+// each from its place in its stream, and keeps none. The witness's bits come from
+// witness_bits.c.
 
 #ifndef COMMIT_MESSAGE_H
 #define COMMIT_MESSAGE_H
@@ -13,6 +13,7 @@
 
 #include "commit_layout.h"
 #include "commit_rows.h"
+#include "witness_bits.h"
 
 enum {
   COMMIT_WORDS = COMMIT_LANES << COMMIT_BLOCKS_LOG,
@@ -67,23 +68,8 @@ void commit_tail(const commit_seeds_t* seeds, uint32_t offset, void* out, uint32
 // stream, or for a product the product of the two masks before it.
 gf_t commit_mask(const commit_seeds_t* seeds, uint32_t index);
 
-// Where the witness's bits go, and the word they are filling.
-typedef struct {
-  commit_put_t put;
-  void* to;
-  uint32_t at;
-  gf_t word;
-} commit_bits_t;
-
-// Starts handing the witness's bits to `put`.
-void commit_message_bits_start(commit_bits_t* b, commit_put_t put, void* to);
-
-// A `hash_bits_put_t` for a `commit_bits_t`: takes a run of the witness's bits as parts of the
-// message's words. A witness is 12,656 runs. Runs that fill one word after the other go on as
-// one part, 3,774 in all, since `put` multiplies each.
-void commit_message_bits(void* bits, uint32_t address, uint64_t run, uint32_t count);
-
-// Hands on the last word.
-void commit_message_bits_end(commit_bits_t* b);
+// Hands `put` the witness's bits for `input`, as parts of the message's words. Returns as
+// witness_bits_write.
+int commit_message_witness(const witness_input_t* input, commit_put_t put, void* to);
 
 #endif

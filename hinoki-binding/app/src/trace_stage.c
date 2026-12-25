@@ -5,7 +5,6 @@
 #include "commit_message.h"
 #include "opening_layout.h"
 #include "os_utils.h"
-#include "witness_bits.h"
 
 gf_t trace_mask_weight(const trace_claim_t* claim, const host_data_t* host,
                        const uint8_t key[32], trace_record_t* record, uint32_t index,
@@ -85,10 +84,7 @@ int trace_stage_run(trace_stage_t* s, trace_claim_t* claim, const transcript_t* 
 
   // The witness's words and the bridge's pads, by the bits of their weights.
   gf_chunks_fill(s->tables, claim->point + TRACE_LANE_LOG, TRACE_WORD_LOG);
-  commit_bits_t bits;
-  commit_message_bits_start(&bits, slice_add, s);
-  failed |= witness_bits_write(input, commit_message_bits, &bits);
-  commit_message_bits_end(&bits);
+  failed |= commit_message_witness(input, slice_add, s);
   commit_message_tail(seeds, slice_add, s);
 
   // What the earlier stages' masks come to under their weights.
