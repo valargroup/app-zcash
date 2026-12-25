@@ -3,22 +3,11 @@
 #include <string.h>
 
 #include "os_utils.h"
-#include "witness_bits.h"
 
 void commit_stage_start(commit_stage_t* s, const commit_seeds_t* seeds) {
   memset(s, 0, sizeof(*s));
   commit_basis_start(&s->basis);
   commit_root_start(&s->root, seeds->salts, COMMIT_LANES);
-}
-
-// Hands the witness's bits to `put` as parts of the message's words. Returns 0, or 1 when a
-// cryptographic call failed.
-static int write_witness(const witness_input_t* input, commit_put_t put, void* to) {
-  commit_bits_t bits;
-  commit_message_bits_start(&bits, put, to);
-  int failed = witness_bits_write(input, commit_message_bits, &bits);
-  commit_message_bits_end(&bits);
-  return failed;
 }
 
 commit_stage_result_t commit_stage_pass(commit_stage_t* s, const witness_input_t* input,
@@ -29,7 +18,7 @@ commit_stage_result_t commit_stage_pass(commit_stage_t* s, const witness_input_t
     if (commit_message_write(seeds, commit_rows_add, &s->held.rows)) {
       return COMMIT_STAGE_SEEDS;
     }
-    failed = write_witness(input, commit_rows_add, &s->held.rows);
+    failed = commit_message_witness(input, commit_rows_add, &s->held.rows);
     const gf_t* rows = commit_rows_end(&s->held.rows);
     for (uint32_t row = 0; row < COMMIT_ROWS; row++) {
       commit_root_row(&s->root, rows + row * COMMIT_LANES);
@@ -46,7 +35,7 @@ commit_stage_result_t commit_stage_pass(commit_stage_t* s, const witness_input_t
       commit_bind_window(&s->held.bind, first);
       commit_message_write(seeds, commit_bind_add, &s->held.bind);
       if (end > COMMIT_DATA && first < COMMIT_DATA + COMMIT_TAIL) {
-        failed = write_witness(input, commit_bind_add, &s->held.bind);
+        failed = commit_message_witness(input, commit_bind_add, &s->held.bind);
       }
       commit_bind_sum(&s->held.bind);
     }

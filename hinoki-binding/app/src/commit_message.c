@@ -270,24 +270,35 @@ int commit_message_write(const commit_seeds_t* seeds, commit_put_t put, void* to
   return pad_tail(seeds, put, to);
 }
 
-void commit_message_bits_start(commit_bits_t* b, commit_put_t put, void* to) {
-  memset(b, 0, sizeof(*b));
-  b->put = put;
-  b->to = to;
-  b->at = COMMIT_DATA;
+// Where the witness's bits go, and the word they are filling.
+typedef struct {
+  commit_put_t put;
+  void* to;
+  uint32_t at;
+  gf_t word;
+} commit_bits_t;
+
+// Hands on the word that is filled so far.
+static void hand_on(commit_bits_t* b) {
+  b->put(b->to, b->at, b->word);
+  b->word.lo = 0;
+  b->word.hi = 0;
 }
 
 // Adds a part to the word being filled, after handing that word on if the part is another's.
 static void fill(commit_bits_t* b, uint32_t at, uint64_t lo, uint64_t hi) {
   if (at != b->at) {
-    commit_message_bits_end(b);
+    hand_on(b);
     b->at = at;
   }
   b->word.lo ^= lo;
   b->word.hi ^= hi;
 }
 
-void commit_message_bits(void* bits, uint32_t address, uint64_t run, uint32_t count) {
+// A `hash_bits_put_t` for a `commit_bits_t`: takes a run of the witness's bits as parts of the
+// message's words. A witness is 12,656 runs. Runs that fill one word after the other go on as
+// one part, 3,774 in all, since `put` multiplies each.
+static void put_run(void* bits, uint32_t address, uint64_t run, uint32_t count) {
   commit_bits_t* b = bits;
   uint32_t at = COMMIT_DATA + address / 128;
   uint32_t shift = address % 128;
@@ -302,8 +313,9 @@ void commit_message_bits(void* bits, uint32_t address, uint64_t run, uint32_t co
   }
 }
 
-void commit_message_bits_end(commit_bits_t* b) {
-  b->put(b->to, b->at, b->word);
-  b->word.lo = 0;
-  b->word.hi = 0;
+int commit_message_witness(const witness_input_t* input, commit_put_t put, void* to) {
+  commit_bits_t bits = {put, to, COMMIT_DATA, {0, 0}};
+  int failed = witness_bits_write(input, put_run, &bits);
+  hand_on(&bits);
+  return failed;
 }
