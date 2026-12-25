@@ -649,7 +649,7 @@ static int announce(bitz_stage_t* s, const commit_seeds_t* seeds) {
     exchange_confirm(&s->stream, again, (BITZ_FOLD_BITS + 7) / 8);
   }
   s->stream.mask = 0;
-  int failed = bitz_checks_run(&s->checks, pads, s->gates, s->bits, &s->stream);
+  int failed = bitz_checks_run(&s->checks, pads, seeds, s->gates, s->bits, &s->stream);
   s->stream.mask = 0;
   exchange_work(&s->stream, BITZ_LANE_LOG);
   for (uint32_t i = 0; i < BITZ_LANE_LOG; i++) {
