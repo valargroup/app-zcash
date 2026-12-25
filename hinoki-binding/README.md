@@ -20,7 +20,7 @@ No secret leaves the device, encrypted or not. The proof takes about an hour on 
 | Data | How the device checks it |
 | --- | --- |
 | The hash circuit's schedule, 422 KB, the same for every proof | Its hash is in the app (`steps_pin.h`) |
-| The circuit's weights, which the host works out from the proof's challenges | One sum at a secret random point (`weight_check.h`), and a digest on each later read |
+| The circuit's weights, which the host works out from the proof's challenges, and folds after each sweep of the ring switch | One sum at a secret random point (`weight_check.h`), and a digest on each later read. A folded table has to match a digest that the device made from its read of the table before (`ring_stage.h`) |
 | Records the device hands over to read back: public weights, and tree hashes that go into the proof | A tag under a key that stays on the device (`host_data.h`) |
 
 A wrong answer stops the run.
@@ -88,7 +88,7 @@ host/speculos.sh flex
 | `hinoki-probe same` | Whole proofs are the bytes of halo2's device prover, each with its own key and seeds | 28 of 28 |
 | `hinoki-probe view` | A host sees the same calls, and the C takes the same branches, under other keys and seeds | The same in all nine stages |
 | `hinoki-probe glitch` | Eight passes that a skipped store would repeat, and a value worked out wrong in each of seven stages, are stopped in time | All stopped |
-| `hinoki-probe hostile` | A host that answers one request wrongly learns nothing: the run stops, having sent only the start of an honest run | 707 lies, all stopped |
+| `hinoki-probe hostile` | A host that answers one request wrongly learns nothing: the run stops, having sent only the start of an honest run | 968 lies, all stopped |
 | `hinoki-probe binary app/build/flex` | The same as `view` on the Flex app's own machine code, with addresses and divisions, and a list of every instruction that a secret steers | 17 branches follow a secret. Each only asks whether a check held, or whether the seeds have to be drawn again, about once in 2^52 runs. No address and no division does |
 | `hinoki-probe skips app/build/flex` | Leaves out instructions of the Flex app's machine code, one a run, and looks in the proof and the host's records for a value without its mask or under another value's. The prover's object code is the same in all four builds | 4 million instructions left out, no such value |
 | `host/lies.py build/run-flex` | A lying host against the Flex app in the emulator, through its session | 73 lies, all stopped. A repeated request, which is allowed, went on |
@@ -122,7 +122,7 @@ The proof was 59,734 bytes. A run moves 17.1 MB to the device and 0.8 MB from it
 
 The whole proof has 19 s and 64 requests in it that the app no longer makes, for working out the Bonsai public key a second time.
 
-The app takes 370,795 of the 409,600 bytes of flash it may have on a Flex, and used 6,544 of its 8,956 bytes of stack. The other three builds are within 1,000 bytes of that flash. Stax has the same stack, and the Apex P and the Nano S Plus have 4 KB more.
+The app takes 393,835 of the 409,600 bytes of flash it may have on a Flex, 32 KB of that for the table of powers that `gf_power` multiplies, and used 6,544 of its 8,956 bytes of stack. The other three builds are within 1,000 bytes of that flash. Stax has the same stack, and the Apex P and the Nano S Plus have 4 KB more.
 
 ## Limits
 
