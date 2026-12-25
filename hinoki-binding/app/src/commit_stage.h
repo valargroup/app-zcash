@@ -3,7 +3,7 @@
 //
 // The prover holds the message, 128 KB, its code's rows, 2 MB, and their tree, and pages them
 // out to its host. Here each pass makes the message again from the key and the seeds and keeps
-// about 10 KB: 32 of the code's rows at a time until the root is known, and then 512 of the
+// about 18 KB: 64 of the code's rows at a time until the root is known, and then 512 of the
 // message's words at a time for the binding values, whose weights the root picks.
 
 #ifndef COMMIT_STAGE_H
@@ -14,7 +14,8 @@
 #include "witness.h"
 
 enum {
-  COMMIT_STAGE_ROW_PASSES = 1 << (COMMIT_ROOT_LEVELS - COMMIT_ROWS_LOG),
+  COMMIT_STAGE_ROWS_LOG = 6,  // Rows a pass, as a power of two.
+  COMMIT_STAGE_ROW_PASSES = 1 << (COMMIT_ROOT_LEVELS - COMMIT_STAGE_ROWS_LOG),
   // A pass for each run of rows and for each window of words.
   COMMIT_STAGE_PASSES = COMMIT_STAGE_ROW_PASSES + COMMIT_WORDS / COMMIT_BIND_WORDS,
 };
@@ -32,7 +33,10 @@ typedef struct {
   uint32_t pass;  // The passes done.
   // The rows of a pass until the root is known, and then a window of words.
   union {
-    commit_rows_t rows;
+    struct {
+      commit_rows_t code;
+      gf_t rows[1 << COMMIT_STAGE_ROWS_LOG][COMMIT_LANES];
+    } made;
     commit_bind_t bind;
   } held;
 } commit_stage_t;
