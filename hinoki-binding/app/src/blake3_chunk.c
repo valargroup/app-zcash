@@ -82,14 +82,13 @@ void blake3_chunk_output(const blake3_chunk_t* mode, const uint8_t* input, uint3
     memcpy(block, input, input_length);
   }
   // The last is compressed again for each 64 bytes of output, with their number as the counter.
-  while (length > 0) {
-    uint32_t skip = (uint32_t)(at % 64);
-    uint32_t take = 64 - skip < length ? 64 - skip : length;
-    blake3_compress(words, chain, block, input_length, at / 64, flags | CHUNK_END | ROOT);
-    memcpy(out, (const uint8_t*)words + skip, take);
-    out += take;
-    at += take;
-    length -= take;
+  // One count says where to write and when to stop, so that losing a step writes the same bytes
+  // again, and none of the stream's next ones after `out`.
+  for (uint32_t done = 0, take; done != length; done += take) {
+    uint32_t skip = (uint32_t)((at + done) % 64);
+    take = 64 - skip < length - done ? 64 - skip : length - done;
+    blake3_compress(words, chain, block, input_length, (at + done) / 64, flags | CHUNK_END | ROOT);
+    memcpy(out + done, (const uint8_t*)words + skip, take);
   }
   explicit_bzero(chain, sizeof(chain));
   explicit_bzero(words, sizeof(words));
