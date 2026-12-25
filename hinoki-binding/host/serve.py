@@ -34,15 +34,16 @@ STEPS, DERIVED, SLOTS = 0, 1, 2
 
 
 def by_address(weights, addresses):
-    """The slots' weights in the order of the slots' addresses: the word additions' slots
-    follow each other, and so do the rest."""
+    """The slots' weights in the order of the slots' addresses, as two runs of addresses that
+    follow each other: the word additions' slots and the rest. Each is the run's first address,
+    its end and its weights."""
     rest = min(address for address in addresses if address >= 1 << 18)
     first, words = min(addresses), sum(address < rest for address in addresses)
     ordered = bytearray(16 * len(addresses))
     for slot, address in enumerate(addresses):
         place = address - first if address < rest else words + address - rest
         ordered[16 * place : 16 * place + 16] = weights[16 * slot : 16 * slot + 16]
-    return ordered
+    return [(first, first + words, ordered[: 16 * words]), (rest, rest + len(addresses) - words, ordered[16 * words :])]
 
 
 class Host:
@@ -55,8 +56,15 @@ class Host:
         self.addresses = struct.unpack(f"<{len(raw) // 4}I", raw)
         self.streams = {STEPS: open(self.steps, "rb").read()}
         self.weights = weights
+        self.runs = []
         self.head, self.second, self.request = bytearray(), bytearray(), bytearray()
         self.helper = 0.0
+
+    def help(self, *arguments):
+        """What the weights helper writes for `arguments`, the last of them its input."""
+        return subprocess.run(
+            [self.weights, *arguments[:-1]], input=bytes(arguments[-1]), capture_output=True, check=True
+        ).stdout
 
     def answer(self, data):
         """Take the app's request `data` and return the bytes that answer it."""
@@ -73,12 +81,21 @@ class Host:
             self.request += data[2:]
             if not data[1]:
                 helping = time.time()
-                weights = subprocess.run(
-                    [self.weights, self.steps], input=bytes(self.request), capture_output=True, check=True
-                ).stdout
+                if self.request[0] == 0:
+                    if not self.runs or len(self.request) != 2 + 64:
+                        sys.exit("a request to fold weights that this host has not worked out")
+                    # A sweep of the ring switch is over: the weights, folded at its challenges.
+                    self.runs = [
+                        (first >> 4, ((end - 1) >> 4) + 1, self.help("--fold", str(first), str(end), self.request[2:] + run))
+                        for first, end, run in self.runs
+                    ]
+                else:
+                    weights = self.help(self.steps, self.request)
+                    self.runs = by_address(weights, self.addresses)
+                    self.streams[DERIVED] = weights[16 * len(self.addresses) :]
                 self.helper += time.time() - helping
-                self.streams[SLOTS] = by_address(weights, self.addresses)
-                self.streams[DERIVED] = weights[16 * len(self.addresses) :]
+                self.streams[SLOTS] = b"".join(run for _, _, run in self.runs)
+                self.request = bytearray()
         elif kind == RESPONSE:
             self.head += data[1:]
         elif kind == SECOND:
