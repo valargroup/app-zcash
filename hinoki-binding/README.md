@@ -2,7 +2,7 @@
 
 "Hinoki binding" is a Ledger app that makes one proof, orchard's key switch authorization. A wallet needs it once, to register a Bonsai key that can spend its funds beside the spending key. The Zcash app, in the root of this repository, checks the wallet's request and shows it to the user. Once the user approves, it calls the app here, which works out the proof from the device's own spending key.
 
-No secret leaves the device, encrypted or not. The proof takes about an hour on a Flex and fits the 400 KB an app may have. From the same key and the same hashed seeds, it is byte for byte the proof that halo2's own prover makes.
+No secret leaves the device, encrypted or not. The proof takes about 45 minutes on a Flex and fits the 400 KB an app may have. From the same key and the same hashed seeds, it is byte for byte the proof that halo2's own prover makes.
 
 ## How it works
 
@@ -103,24 +103,22 @@ It lists two kinds of finds and does not fail on them. In 670 runs a mask left w
 
 ## Measured
 
-On a Flex over USB, with test funds on the demo's chain, which accepted the transaction. This was on 24 December. What has changed in the prover since is what it checks after a fault: six masks in BitZ are read a second time from the seeds instead of from RAM, and a mask that was cleared stops the run. The proof is the same. What has changed around it is how often the app looks at the screen, that a quit command wipes it, and what the Zcash app says and refuses. Two short runs on the Flex that day tried these: the Zcash app refused all nine bad requests, a quit command closed the proof app, and its button stopped a run. That the RAM is wiped was only seen in the emulator.
+On a Flex over USB, with test funds on the demo's chain, which accepted the transaction. This was on 24 December, with the app as it is here. The Zcash app refused all nine bad requests first. Two short runs of an earlier build that day tried the rest: a quit command closed the proof app, and its button stopped a run. That the RAM is wiped was only seen in the emulator.
 
 | Stage | Passes | Requests | Time |
 | --- | ---: | ---: | ---: |
-| Commitment | 272 | 275 | 6 min 10 s |
-| Pallas gates | 9 | 15 | 9 s |
-| Bit sumcheck | 61 | 83 | 1 min 39 s |
-| BitZ | 514 | 1,128 | 20 min 59 s |
-| Hash circuit | 18 | 36 | 1 min 24 s |
-| Its weights | 1 | 25,121 | 6 min 11 s |
-| Ring switch | 28 | 43,661 | 11 min 59 s |
+| Commitment | 272 | 275 | 6 min 9 s |
+| Pallas gates | 9 | 15 | 10 s |
+| Bit sumcheck | 61 | 83 | 1 min 41 s |
+| BitZ | 514 | 1,128 | 17 min 29 s |
+| Hash circuit | 18 | 36 | 1 min 25 s |
+| Its weights | 1 | 25,121 | 6 min 10 s |
+| Ring switch | 28 | 11,721 | 4 min 34 s |
 | Trace packing | 1 | 64 | 6 s |
-| Opening of the commitment | 431 | 2,867 | 7 min 25 s |
-| Whole proof | | 73,314 | 56 min 22 s |
+| Opening of the commitment | 433 | 2,806 | 7 min 34 s |
+| Whole proof | | 41,249 | 45 min 16 s |
 
-The proof was 59,734 bytes. A run moves 17.1 MB to the device and 0.8 MB from it. The device did not lock, and asked for no PIN as one app handed over to the other. A proof's size and its last stage's passes change a little with the rows it opens.
-
-The whole proof has 19 s and 64 requests in it that the app no longer makes, for working out the Bonsai public key a second time.
+The proof was 58,806 bytes. A run moves 9.3 MB to the device and 0.5 MB from it. A proof's size and its last stage's passes change a little with the rows it opens. In a run of 56 minutes earlier that day, with the same handover, the device did not lock, and asked for no PIN as one app handed over to the other.
 
 The app takes 393,835 of the 409,600 bytes of flash it may have on a Flex, 32 KB of that for the table of powers that `gf_power` multiplies, and used 6,544 of its 8,956 bytes of stack. The other three builds are within 1,000 bytes of that flash. Stax has the same stack, and the Apex P and the Nano S Plus have 4 KB more.
 
@@ -132,6 +130,6 @@ The app takes 393,835 of the 409,600 bytes of flash it may have on a Flex, 32 KB
 - **Faults are only partly covered.** `skips` leaves out one instruction a run, for one key and in one pass of each kind. Two in one run, a stuck bit, and a value changed by chance are not searched, and nothing was tried on a real chip.
 - **Power analysis is not covered.** The witness is made from the spending key 833 times in a run. Only the multiplication that gives the public key is the operating system's. The rest is this app's own arithmetic, with no protection beyond a random word added in the commitment's rows.
 - **Timing is checked as branches, addresses and divisions, not with a clock.** The checks replace the operating system's calls, and Arm does not publish that this core's long multiplication always takes the same time.
-- **The app keeps the device awake and unlocked for the hour**, with `BOLOS_UX_DELAY_LOCK`. Holding the button on its screen stops it. On a Flex the button's bar showed about a second after the finger, early in the commitment, the only stage tried. By the stages' times it takes up to about five seconds in most of the others.
+- **The app keeps the device awake and unlocked for the run**, with `BOLOS_UX_DELAY_LOCK`. Holding the button on its screen stops it. On a Flex the button's bar showed about a second after the finger, early in the commitment, the only stage tried. By the stages' times it takes up to about five seconds in most of the others.
 - **Nothing shows the Zcash app that the proof app is this one.** It calls the app of that name, which gets the Zcash app's RAM. That rests on Ledger's review of the apps it signs.
 - **The transaction format is the demo chain's, not Zcash's.**
