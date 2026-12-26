@@ -1,0 +1,11 @@
+# Tables that probe/ and app/order.py write. GitHub folds these in a diff.
+app/src/bindings.h linguist-generated
+app/src/cell_steps.h linguist-generated
+app/src/commit_layout.h linguist-generated
+app/src/gate_program.h linguist-generated
+app/src/gate_steps.h linguist-generated
+app/src/hash_sites.h linguist-generated
+app/src/opening_layout.h linguist-generated
+app/src/order.h linguist-generated
+app/src/schedule.h linguist-generated
+app/src/steps_pin.h linguist-generated
