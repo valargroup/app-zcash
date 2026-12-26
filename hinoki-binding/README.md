@@ -2,7 +2,7 @@
 
 "Hinoki binding" is a Ledger app that makes one proof, orchard's key switch authorization. A wallet needs one for each key switch, which moves an account's notes to addresses that commit to its Bonsai key. The Zcash app, in the root of this repository, checks the wallet's request and shows it to the user. Once the user approves, it calls the app here, which works out the proof from the device's own spending key.
 
-No secret leaves the device, encrypted or not. The app fits the 400 KB an app may have. A proof took about 27 minutes on a Flex before its hash changed from BLAKE3 to BLAKE2s, and hasn't been timed since. From the same key and the same hashed seeds, it is byte for byte the proof that halo2's own prover makes.
+No secret leaves the device, encrypted or not. The app fits the 400 KB an app may have. A proof takes about 28 minutes on a Flex. From the same key and the same hashed seeds, it is byte for byte the proof that halo2's own prover makes.
 
 ## How it works
 
@@ -109,24 +109,24 @@ It lists two kinds of finds and does not fail on them. In 435 runs a mask left w
 
 ## Measured
 
-**The times below are of an earlier build and haven't been measured again.** They are from a Flex over USB on 25 December, before the proof's hash went from BLAKE3 to BLAKE2s, which has ten rounds where that had seven. That build proved a key switch of the demo's earlier version, and the demo's chain accepted it. Two short runs of an earlier build, on 24 December, tried the rest: a quit command closed the proof app, and its button stopped a run. That the RAM is wiped was only seen in the emulator.
+A key switch of 20 notes on a Flex over USB on 25 December, with the prover as it is here. The Zcash app paired, refused the twelve bad requests in 6 to 26 seconds each, and showed the real one. The demo chain accepted the proof. It is one run.
 
 | Stage | Passes | Requests | Time |
 | --- | ---: | ---: | ---: |
-| Commitment | 144 | 147 | 1 min 45 s |
+| Commitment | 144 | 147 | 2 min 5 s |
 | Pallas gates | 9 | 15 | 4 s |
-| Bit sumcheck | 61 | 83 | 1 min 12 s |
-| BitZ | 514 | 1,128 | 10 min 30 s |
+| Bit sumcheck | 61 | 83 | 1 min 14 s |
+| BitZ | 514 | 1,128 | 10 min 34 s |
 | Hash circuit | 18 | 36 | 46 s |
-| Its weights | 1 | 14,230 | 3 min 45 s |
-| Ring switch | 28 | 11,721 | 4 min 18 s |
+| Its weights | 1 | 14,230 | 3 min 44 s |
+| Ring switch | 28 | 11,721 | 4 min 15 s |
 | Trace packing | 1 | 64 | 5 s |
-| Opening of the commitment | 433 | 2,825 | 4 min 14 s |
-| Whole proof | | 30,249 | 26 min 39 s |
+| Opening of the commitment | 431 | 2,829 | 5 min 8 s |
+| Whole proof | | 30,253 | 27 min 57 s |
 
-The proof was 59,350 bytes. A run moves 6.6 MB to the device and 0.4 MB from it. A proof's size and its last stage's passes change a little with the rows it opens. In a run of 56 minutes on 24 December, with the same handover, the device did not lock, and asked for no PIN as one app handed over to the other.
+The proof was 59,126 bytes. A run moves 6.6 MB to the device and 0.4 MB from it. A proof's size and its last stage's passes change a little with the rows it opens. In a run of 56 minutes on 24 December, with the same handover, the device did not lock, and asked for no PIN as one app handed over to the other. Two short runs of an earlier build that day tried the rest: a quit command closed the proof app, and its button stopped a run. That the RAM is wiped was only seen in the emulator.
 
-The app as it is here takes 399,467 of the 409,600 bytes of flash it may have on a Flex, 33 KB of that for the tables of powers that `gf_power` and `gf_power_secret` multiply. It used 4,936 of its 6,900 bytes of stack in the emulator. The other three builds are within 1,100 bytes of that flash. Stax has the same stack, and the Apex P and the Nano S Plus have 4 KB more.
+The app as it is here takes 399,467 of the 409,600 bytes of flash it may have on a Flex, 33 KB of that for the tables of powers that `gf_power` and `gf_power_secret` multiply. It used 5,000 of its 6,900 bytes of stack in the run above. The other three builds are within 1,100 bytes of that flash. Stax has the same stack, and the Apex P and the Nano S Plus have 4 KB more.
 
 ## Limits
 
