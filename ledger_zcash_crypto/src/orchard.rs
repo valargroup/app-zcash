@@ -54,6 +54,7 @@ const RSEED_OFFSET: usize = NOTE_VALUE_OFFSET + VALUE_SIZE;
 const L_ORCHARD_BASE: usize = 255;
 const NOTE_COMMITMENT_MESSAGE_BITS: usize = 32 * 8 + 32 * 8 + 64 + L_ORCHARD_BASE + L_ORCHARD_BASE;
 const PRF_OCK_ORCHARD_PERSONALIZATION: [u8; 16] = *b"Zcash_Orchardock";
+const PRF_OCK_JOINSPLIT_PERSONALIZATION: [u8; 16] = *b"Zcash_IrnJSplOck";
 const KDF_ORCHARD_PERSONALIZATION: [u8; 16] = *b"Zcash_OrchardKDF";
 const NOTE_COMMITMENT_PERSONALIZATION: &str = "z.cash:Orchard-NoteCommit";
 
@@ -342,7 +343,8 @@ fn try_output_recovery_with_ovk(
         return Ok(None);
     }
 
-    let ock = Zeroizing::new(prf_ock_orchard(
+    let ock = Zeroizing::new(prf_ock(
+        PRF_OCK_ORCHARD_PERSONALIZATION,
         ovk,
         &action.cv_net,
         &action.compact.cmx,
@@ -611,7 +613,8 @@ fn parse_and_validate_note_plaintext(
 /// an output opening under the account's OVK as well adds nothing. Results are discarded.
 #[inline(never)]
 pub fn mirror_ovk_attempt(ovk: &[u8; HASH_SIZE], action: &OrchardActionCiphertext<'_>) {
-    let Ok(ock) = prf_ock_orchard(
+    let Ok(ock) = prf_ock(
+        PRF_OCK_ORCHARD_PERSONALIZATION,
         ovk,
         &action.cv_net,
         &action.compact.cmx,
@@ -719,18 +722,20 @@ pub fn complete_recognition_work(
     work.done = RecognitionWork::ALL;
 }
 
-fn prf_ock_orchard(
+/// The key of an output's `out_ciphertext`. `bound` is what the pool binds it to beside the output:
+/// an action's value commitment, or the note's `rho` in a JoinSplit, which has none.
+fn prf_ock(
+    mut personalization: [u8; 16],
     ovk: &[u8; HASH_SIZE],
-    cv: &[u8; HASH_SIZE],
+    bound: &[u8; HASH_SIZE],
     cmx: &[u8; HASH_SIZE],
     ephemeral_key: &[u8; HASH_SIZE],
 ) -> Result<[u8; HASH_SIZE], Error> {
-    let mut personalization = PRF_OCK_ORCHARD_PERSONALIZATION;
     let mut output = [0u8; HASH_SIZE];
 
     let mut blake2b = Blake2b_256::new_with_salt_and_perso(None, Some(&mut personalization))?;
     blake2b.update(ovk)?;
-    blake2b.update(cv)?;
+    blake2b.update(bound)?;
     blake2b.update(cmx)?;
     blake2b.update(ephemeral_key)?;
     blake2b.finalize(&mut output)?;
@@ -997,20 +1002,20 @@ pub(crate) fn orchard_note_commitment_v3(
     note_commitment_v3(&g_d, &pk_d, value, &rho, rseed)
 }
 
-/// An output of a transaction as it goes on chain.
-pub struct OrchardOutput<'a> {
+/// An output of a JoinSplit as it goes on chain.
+pub struct JoinSplitOutput<'a> {
     pub cmx: &'a [u8; HASH_SIZE],
     pub ephemeral_key: &'a [u8; HASH_SIZE],
     pub enc_ciphertext: &'a [u8],
+    pub out_ciphertext: &'a [u8],
 }
 
 /// Whether `output` is the V3 note of `value` to `raw_address` under `rseed` and `rho`, encrypted
-/// to that address with the empty memo (ZIP 302).
-///
-/// The sender's side of the note is public to a caller that has `rseed`, so this takes no key.
+/// to that address with the empty memo (ZIP 302), and to the sender so that `ovk` recovers it.
 #[inline(never)]
-pub fn is_v3_output(
-    output: &OrchardOutput<'_>,
+pub fn is_joinsplit_output(
+    output: &JoinSplitOutput<'_>,
+    ovk: &[u8; HASH_SIZE],
     raw_address: &[u8; ORCHARD_RAW_ADDRESS_SIZE],
     value: u64,
     rho: &[u8; HASH_SIZE],
@@ -1036,6 +1041,21 @@ pub fn is_v3_output(
     }
 
     // Under one key, equal plaintexts with a valid tag are equal ciphertexts.
+    let ock = Zeroizing::new(prf_ock(
+        PRF_OCK_JOINSPLIT_PERSONALIZATION,
+        ovk,
+        rho,
+        &cmx,
+        &ephemeral_key,
+    )?);
+    let mut sent = Zeroizing::new([0u8; ORCHARD_OUT_PLAINTEXT_SIZE]);
+    if !chacha20poly1305_decrypt(&ock, output.out_ciphertext, &mut sent)
+        || sent[..HASH_SIZE] != *pk_d
+        || sent[HASH_SIZE..] != *esk
+    {
+        return Ok(false);
+    }
+
     let k_enc = Zeroizing::new(kdf_orchard(&shared_secret, &ephemeral_key)?);
     let mut plaintext = Zeroizing::new([0u8; ORCHARD_NOTE_PLAINTEXT_SIZE]);
     if !chacha20poly1305_decrypt(&k_enc, output.enc_ciphertext, &mut plaintext) {
