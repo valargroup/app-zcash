@@ -3,7 +3,7 @@
 #include <string.h>
 
 #include "bindings.h"
-#include "blake3_chunk.h"
+#include "blake2s.h"
 #include "os_utils.h"
 #include "witness_bits.h"
 
@@ -246,10 +246,8 @@ static void slots(ring_stage_t* s, const host_data_t* host, uint32_t first, uint
 // The equalities' weights: each bit's counts at its slot and at its cell.
 static void bindings(ring_stage_t* s) {
   ring_run_t* runs[2] = {run(s, 0, 0, 1), run(s, 1, 0, 1)};
-  blake3_chunk_t mode;
-  gf_t block[4];
+  gf_t block[2];
   uint32_t bit = 0, held = UINT32_MAX;
-  blake3_chunk_keyed(&mode, s->project->seed);
   for (uint32_t i = 0; i < BINDING_RUNS; i++) {
     const binding_run_t* b = &BINDINGS[i];
     for (uint32_t j = 0; j < (uint32_t)b->width * b->count; j++, bit++) {
@@ -259,12 +257,12 @@ static void bindings(ring_stage_t* s) {
         if (!holds(s, addresses[side])) {
           continue;
         }
-        // The weights are a stream under the seed, four to a block of it.
-        if (held != bit / 4) {
-          held = bit / 4;
-          blake3_chunk_output(&mode, NULL, 0, 64 * (uint64_t)held, (uint8_t*)block, sizeof(block));
+        // The weights come two to a block of their stream.
+        if (held != bit / 2) {
+          held = bit / 2;
+          blake2x_read(&s->project->weights, held * sizeof(block), block, sizeof(block));
         }
-        add(s, runs[side], addresses[side], block[bit % 4]);
+        add(s, runs[side], addresses[side], block[bit % 2]);
       }
     }
   }

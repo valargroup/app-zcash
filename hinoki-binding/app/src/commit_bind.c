@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#include "blake3_chunk.h"
+#include "transcript.h"
 
 // Adds `b` to `a`.
 static inline void add(gf_t* a, gf_t b) {
@@ -10,36 +10,18 @@ static inline void add(gf_t* a, gf_t b) {
   a->hi ^= b.hi;
 }
 
-// Writes a message into a transcript of zeros at `length`, after a zero byte and the message's
-// length. Returns the transcript's new length.
-static uint32_t absorb(uint8_t* transcript, uint32_t length, const uint8_t* message,
-                       uint8_t count) {
-  transcript[length + 1] = count;
-  memcpy(transcript + length + 9, message, count);
-  return length + 9 + count;
-}
-
 void commit_bind_points(gf_t points[COMMIT_BIND_SAMPLES], const uint8_t root[32],
                         const uint8_t mixer[32]) {
-  // The transcript, as the prover's `binding_weights` writes it: four messages, and then for
-  // each point a one byte, the point's length, and the point once it is drawn.
-  uint8_t transcript[4 * 9 + 32 + sizeof(COMMIT_FRAME) + 8 + 32 +
-                     COMMIT_BIND_SAMPLES * (9 + sizeof(gf_t))] = {0};
+  // As the prover's `binding_points`.
   const uint8_t data_words[8] = {(uint8_t)COMMIT_DATA_WORDS, COMMIT_DATA_WORDS >> 8};
-  blake3_chunk_t mode;
-  uint32_t length = 0;
-  blake3_chunk_derived(&mode, "Halo2 BEEP witness binding v1");
-  length = absorb(transcript, length, root, 32);
-  length = absorb(transcript, length, COMMIT_FRAME, sizeof(COMMIT_FRAME));
-  length = absorb(transcript, length, data_words, sizeof(data_words));
-  length = absorb(transcript, length, mixer, 32);
+  transcript_t t;
+  transcript_start(&t, "Halo2 BEEP witness binding v1");
+  transcript_absorb(&t, root, 32);
+  transcript_absorb(&t, COMMIT_FRAME, sizeof(COMMIT_FRAME));
+  transcript_absorb(&t, data_words, sizeof(data_words));
+  transcript_absorb(&t, mixer, 32);
   for (int i = 0; i < COMMIT_BIND_SAMPLES; i++) {
-    transcript[length] = 1;
-    transcript[length + 1] = sizeof(gf_t);
-    length += 9;
-    blake3_chunk_output(&mode, transcript, length, 0, (uint8_t*)&points[i], sizeof(gf_t));
-    memcpy(transcript + length, &points[i], sizeof(gf_t));
-    length += sizeof(gf_t);
+    transcript_sample(&t, &points[i], sizeof(gf_t));
   }
 }
 

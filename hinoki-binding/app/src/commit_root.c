@@ -4,12 +4,10 @@
 
 #include "os_utils.h"
 
-void commit_root_start(commit_root_t* r, const uint8_t seed[32], uint32_t lanes) {
+void commit_root_start(commit_root_t* r, const blake2x_t* salts, uint32_t lanes) {
   memset(r, 0, sizeof(*r));
+  r->salts = salts;
   r->lanes = lanes;
-  blake3_chunk_keyed(&r->salts, seed);
-  blake3_chunk_derived(&r->leaf, "Halo2 BitZ salted codeword Merkle leaf v1");
-  blake3_chunk_derived(&r->node, "Halo2 BitZ codeword Merkle node v1");
 }
 
 void commit_root_open(commit_root_t* r, const uint16_t* opened, uint32_t count,
@@ -79,28 +77,31 @@ static void beside(commit_root_t* r, uint32_t level, uint32_t right, const uint8
 }
 
 void commit_root_salt(const commit_root_t* r, uint32_t row, uint8_t salt[32]) {
-  blake3_chunk_output(&r->salts, NULL, 0, (uint64_t)row * 32, salt, 32);
+  blake2x_read(r->salts, row * 32, salt, 32);
 }
 
 void commit_root_row(commit_root_t* r, const gf_t* row) {
   // A leaf is the hash of the row's salt and its words. A node is the hash of its two children.
-  uint8_t input[32 + COMMIT_LANES * sizeof(gf_t)];
+  blake2s_t h;
   uint8_t hash[32];
-  commit_root_salt(r, r->rows, input);
-  memcpy(input + 32, row, r->lanes * sizeof(gf_t));
-  blake3_chunk_output(&r->leaf, input, 32 + r->lanes * sizeof(gf_t), 0, hash, sizeof(hash));
+  blake2s_start(&h, "HinokiA1");
+  commit_root_salt(r, r->rows, hash);
+  blake2s_update(&h, hash, sizeof(hash));
+  blake2s_update(&h, row, r->lanes * sizeof(gf_t));
+  blake2s_end(&h, hash);
   uint32_t level = 0;
   for (; r->rows >> level & 1; level++) {
     if (r->opened != NULL) {
       beside(r, level, r->rows >> level, r->waiting[level], hash);
     }
-    memcpy(input, r->waiting[level], 32);
-    memcpy(input + 32, hash, 32);
-    blake3_chunk_output(&r->node, input, 64, 0, hash, sizeof(hash));
+    blake2s_start(&h, "HinokiN1");
+    blake2s_update(&h, r->waiting[level], 32);
+    blake2s_update(&h, hash, sizeof(hash));
+    blake2s_end(&h, hash);
   }
   memcpy(r->waiting[level], hash, 32);
   r->rows++;
-  explicit_bzero(input, sizeof(input));
+  explicit_bzero(&h, sizeof(h));
 }
 
 const uint8_t* commit_root_end(const commit_root_t* r) {

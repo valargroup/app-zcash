@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#include "blake3_chunk.h"
+#include "blake2s.h"
 #include "os_utils.h"
 
 void host_weights_start(host_weights_t* r, host_stream_t stream, uint32_t first, uint32_t count) {
@@ -40,12 +40,15 @@ typedef struct {
 // Sets `tag` for a record of `length` bytes: a keyed hash of its header and bytes.
 static void record_tag(record_t* r, const uint8_t key[32], host_stream_t stream, uint32_t index,
                        uint32_t length, uint8_t tag[HOST_TAG]) {
-  blake3_chunk_t mode;
-  blake3_chunk_keyed(&mode, key);
+  blake2s_t h;
+  uint8_t hash[32];
   r->header[0] = (uint32_t)stream;
   r->header[1] = index;
-  blake3_chunk_output(&mode, (const uint8_t*)r, sizeof(r->header) + length, 0, tag, HOST_TAG);
-  explicit_bzero(&mode, sizeof(mode));
+  blake2s_keyed(&h, key);
+  blake2s_update(&h, r, sizeof(r->header) + length);
+  blake2s_end(&h, hash);
+  memcpy(tag, hash, HOST_TAG);
+  explicit_bzero(&h, sizeof(h));
 }
 
 int host_record_put(const host_data_t* host, const uint8_t key[32], host_stream_t stream,

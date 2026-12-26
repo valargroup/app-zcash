@@ -451,10 +451,11 @@ decrypting under the internal viewing key is change just as an Orchard one is.
 
 ## INS_KEY_SWITCH
 
-A prototype. Prepares a key switch, or checks and shows the transaction that registers a Bonsai
-(post-quantum) key for account 0's payments. The account's spending key can still spend its funds,
-and both keys come from the seed. The transaction format is that of Vizor's key switch demo, not of
-Zcash.
+A prototype. Prepares a key switch, or checks and shows the transaction that makes one: it moves
+account 0's Ironwood notes to addresses that commit to the account's Bonsai (post-quantum) key.
+Both the spending key and the Bonsai key come from the seed. The transaction format is that of
+Vizor's key switch demo, not of Zcash, and this app can't yet sign a payment from the new
+addresses.
 
 - INS: `0x5A`
 - P1:
@@ -463,13 +464,13 @@ Zcash.
 - P2:
   - `0x00`: more pieces follow
   - `0x01`: last piece
-- Data: the next piece of the request, at least one byte. A request is at most 4608 bytes in all,
-  in the demo's `HWKS` version 5 encoding: `HWKS 05 01` to prepare a key switch, or `HWKS 05 03`
-  and the key switch.
+- Data: the next piece of the request, at least one byte. A request is at most 6477 bytes in all,
+  in the demo's `HWKS` version 8 encoding: `HWKS 08 01` to prepare a key switch, or `HWKS 08 03`
+  and the key switch. That is one or two JoinSplits, each of 10 inputs and 2 outputs.
 - Response:
   - Before the last piece: empty.
-  - To prepare one: the trapdoor of the key commitment `[u8; 32]` and the Bonsai public key
-    `[u8; 36]`.
+  - To prepare one: the secret that the trapdoors of the account's key commitments come from
+    `[u8; 32]` and the Bonsai public key `[u8; 36]`.
   - For a key switch: empty. `0x9000` says that the user approved it.
 
 To build a key switch, a wallet also needs account 0's Orchard viewing key,
@@ -477,15 +478,23 @@ which it gets from `INS_GET_VK`. This command doesn't return it. For a few
 seconds after that one's answer the app shows that it is done, and refuses the
 next command with `0x6901`. The wallet sends it again.
 
+Each key switch has a key commitment of its own, so that nobody can link two by
+one account. Its trapdoor comes from the secret above and the transaction's
+first nullifier, which the commitment also binds.
+
 The app asks before it derives anything: each time whether to prepare a key
 switch, and for a key switch whether to check it, unless the user agreed to
 either earlier in the run. The first derivation of a run also works out
 the Bonsai public key, under a screen that says "Checking the request". A
 rejection there or in the review returns `Deny`. A key switch on a device
 without the "Hinoki binding" app returns `ProofAppNotInstalled` before any
-question. One that is not the one its notes make, that registers another key,
-that pays anyone but the account, or whose fee is over 0.001 ZEC returns
-`IncorrectData`. Every request draws on the same per-run derivation cap
+question. The app remakes the transaction from its notes and the account's own
+keys: the nullifiers, the output commitments and their encryption, and the key
+commitment. A key switch that differs from that, that spends a note twice, that
+has an output anywhere but at the Bonsai key's addresses, or whose fee is over
+0.001 ZEC returns `IncorrectData`. The app works out those addresses itself and
+takes none from the wallet. It can't check what an output's payload hash is
+of, and only binds it in the signed message. Every request draws on the same per-run derivation cap
 as `INS_GET_SHIELD_ADDR`. A next piece with no first one returns `BadState`.
 Under swap, in the testnet app, and always on a Nano X, whose RAM is too small
 for the proof, the command returns `InsNotSupported`. The transaction's tree

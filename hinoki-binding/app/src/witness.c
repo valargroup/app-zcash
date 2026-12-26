@@ -344,7 +344,13 @@ int witness_start(witness_input_t* input) {
   witness_t w;
   uint8_t modulus[32];
   memset(&w, 0, sizeof(w));
-  w.failed |= prf_expand(input->key, 6, NULL, 0, (uint8_t*)(w.word + HASH));
+  // The secret that every trapdoor of the key comes from, and then the one for `extra`.
+  uint8_t* hash = (uint8_t*)(w.word + HASH);
+  w.failed |= prf_expand(input->key, 0xfd, NULL, 0, hash);
+  memcpy(input->trapdoor, hash, 32);
+  w.failed |= prf_expand(input->trapdoor, 0xfc, input->extra, WITNESS_EXTRA, hash);
+  memcpy(input->trapdoor, hash, 32);
+  w.failed |= prf_expand(input->key, 6, NULL, 0, hash);
   reduce(w.word, w.top, SCALAR_MODULUS);
   multiply(&w, w.word + REMAINDER);
   memcpy(input->ak[0], w.point + 1, 32);
@@ -374,8 +380,7 @@ int witness_write(const witness_input_t* input,
   w.slopes = input->slopes;
   memcpy(w.bytes[0], input->key, 32);
   memcpy(w.bytes[2], input->extra, WITNESS_EXTRA);
-  w.failed |= prf_expand(input->key, 0xfd, NULL, 0, hash);
-  memcpy(w.bytes[1], hash, 32);
+  memcpy(w.bytes[1], input->trapdoor, 32);
   for (uint32_t i = 0; i < 3; i++) {
     w.failed |= prf_expand(input->key, 6 + i, NULL, 0, (uint8_t*)(w.word + i * STEP + HASH));
     reduce(w.word + i * STEP, w.top + i * STEP, i == 1 ? BASE_MODULUS : SCALAR_MODULUS);

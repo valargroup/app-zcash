@@ -2,14 +2,13 @@
 
 #include <string.h>
 
-#include "blake3_chunk.h"
 #include "field.h"
 #include "os_utils.h"
 
 enum {
   // The words of a lane that the mixer adds a pad to.
   DRAWS = (COMMIT_WORDS - COMMIT_MIXED) / COMMIT_FINAL_LANES,
-  STREAM_WORDS = 4,  // The words in 64 bytes of a stream.
+  STREAM_WORDS = 2,  // The words in a block of a stream.
 };
 
 // The 64-bit field's modulus, 2^64 - 59.
@@ -24,23 +23,29 @@ static int is_product(const uint16_t runs[2][2], uint32_t index) {
   return found;
 }
 
-// A hash's output, read in order.
+void commit_seeds_open(commit_seeds_t* seeds) {
+  blake2x_open(&seeds->tail, BLAKE2X_MASKS);
+  blake2x_open(&seeds->pallas, BLAKE2X_MASKS);
+  blake2x_open(&seeds->masks, BLAKE2X_MASKS);
+  blake2x_open(&seeds->pads, BLAKE2X_MASKS);
+  blake2x_open(&seeds->salts, BLAKE2X_SALTS);
+}
+
+// A stream, read in order.
 typedef struct {
-  blake3_chunk_t mode;
-  const uint8_t* input;
-  uint32_t input_length;
+  blake2x_t stream;
   uint32_t at;
-  uint8_t block[64];
-} stream_t;
+  uint8_t block[32];
+} reader_t;
 
 // Takes the stream's next `length` bytes.
-static void take(stream_t* s, void* out, uint32_t length) {
+static void take(reader_t* s, void* out, uint32_t length) {
   uint8_t* bytes = out;
   for (uint32_t i = 0; i < length; i++, s->at++) {
-    if (s->at % 64 == 0) {
-      blake3_chunk_output(&s->mode, s->input, s->input_length, s->at, s->block, 64);
+    if (s->at % sizeof(s->block) == 0) {
+      blake2x_read(&s->stream, s->at, s->block, sizeof(s->block));
     }
-    bytes[i] = s->block[s->at % 64];
+    bytes[i] = s->block[s->at % sizeof(s->block)];
   }
 }
 
@@ -58,9 +63,12 @@ static uint32_t entry(const uint16_t moved[][2], uint32_t count, uint32_t lane, 
 void commit_mixer(const uint8_t seed[32], commit_mix_t visit, void* to) {
   // As the prover's `Layout::visit`: for each word from COMMIT_MIXED on, draws a pad outside
   // the word's lane that no other word of the lane takes, and a scale that is not zero.
-  stream_t stream = {.input = seed, .input_length = 32};
+  reader_t stream = {.at = 0};
   uint16_t moved[DRAWS][2];
-  blake3_chunk_derived(&stream.mode, "Halo2 BEEP compact mixer v1");
+  blake2s_t hash;
+  blake2s_domain(&hash, "Halo2 BEEP compact mixer v1");
+  blake2s_update(&hash, seed, 32);
+  blake2x_expand(&stream.stream, &hash);
   for (uint32_t lane = 0; lane < COMMIT_FINAL_LANES; lane++) {
     uint32_t count = 0;
     // The pads in this lane are out.
@@ -95,7 +103,7 @@ void commit_mixer(const uint8_t seed[32], commit_mix_t visit, void* to) {
 
 // Where the mixer's products go.
 typedef struct {
-  blake3_chunk_t pads;
+  const blake2x_t* pads;
   commit_put_t put;
   void* to;
 } mix_t;
@@ -104,45 +112,35 @@ typedef struct {
 static void mix_put(void* to, uint32_t at, uint32_t pad, gf_t scale) {
   mix_t* m = to;
   gf_t word;
-  blake3_chunk_output(&m->pads, NULL, 0, pad * sizeof(gf_t), (uint8_t*)&word, sizeof(word));
+  blake2x_read(m->pads, pad * sizeof(gf_t), &word, sizeof(word));
   m->put(m->to, at, gf_mul(word, scale));
 }
 
 // Hands on what the mixer adds to each word from COMMIT_MIXED on.
 static void mix(const commit_seeds_t* seeds, commit_put_t put, void* to) {
-  mix_t m = {.put = put, .to = to};
-  blake3_chunk_keyed(&m.pads, seeds->pads);
+  mix_t m = {&seeds->pads, put, to};
   commit_mixer(seeds->mixer, mix_put, &m);
-  explicit_bzero(&m, sizeof(m));
 }
 
 gf_t commit_pad(const commit_seeds_t* seeds, uint32_t index) {
-  blake3_chunk_t pads;
   gf_t word;
-  blake3_chunk_keyed(&pads, seeds->pads);
-  blake3_chunk_output(&pads, NULL, 0, index * sizeof(gf_t), (uint8_t*)&word, sizeof(word));
-  explicit_bzero(&pads, sizeof(pads));
+  blake2x_read(&seeds->pads, index * sizeof(gf_t), &word, sizeof(word));
   return word;
 }
 
 void commit_tail(const commit_seeds_t* seeds, uint32_t offset, void* out, uint32_t length) {
-  blake3_chunk_t stream;
-  blake3_chunk_keyed(&stream, seeds->tail);
-  blake3_chunk_output(&stream, NULL, 0, offset, out, length);
-  explicit_bzero(&stream, sizeof(stream));
+  blake2x_read(&seeds->tail, offset, out, length);
 }
 
 // The bridge's pads: random words after the witness's bits. Returns 1 when a pad for a round
 // is not two values of the 64-bit field.
 static int pad_tail(const commit_seeds_t* seeds, commit_put_t put, void* to) {
-  blake3_chunk_t stream;
   gf_t words[STREAM_WORDS];
   int failed = 0;
-  blake3_chunk_keyed(&stream, seeds->tail);
   for (uint32_t i = COMMIT_TAIL; i < COMMIT_MASKS; i++) {
     uint32_t index = i - COMMIT_TAIL;
     if (index % STREAM_WORDS == 0) {
-      blake3_chunk_output(&stream, NULL, 0, index * sizeof(gf_t), (uint8_t*)words, sizeof(words));
+      blake2x_read(&seeds->tail, index * sizeof(gf_t), words, sizeof(words));
     }
     gf_t word = words[index % STREAM_WORDS];
     // The Pallas pads take these words' places.
@@ -154,32 +152,28 @@ static int pad_tail(const commit_seeds_t* seeds, commit_put_t put, void* to) {
     }
     put(to, COMMIT_DATA + i, word);
   }
-  explicit_bzero(&stream, sizeof(stream));
   explicit_bzero(words, sizeof(words));
   return failed;
 }
 
 // Pallas pad `index` as its stream gives it.
-static void pallas_drawn(const blake3_chunk_t* stream, uint32_t index, uint64_t value[4]) {
+static void pallas_drawn(const commit_seeds_t* seeds, uint32_t index, uint64_t value[4]) {
   uint8_t bytes[64];
-  blake3_chunk_output(stream, NULL, 0, index * sizeof(bytes), bytes, sizeof(bytes));
+  blake2x_read(&seeds->pallas, index * sizeof(bytes), bytes, sizeof(bytes));
   field_from_wide(value, bytes);
   explicit_bzero(bytes, sizeof(bytes));
 }
 
 void commit_pallas_pad(const commit_seeds_t* seeds, uint32_t index, uint64_t value[4]) {
-  blake3_chunk_t stream;
-  blake3_chunk_keyed(&stream, seeds->pallas);
   if (is_product(COMMIT_PALLAS_TRIPLES, index)) {
     uint64_t other[4];
-    pallas_drawn(&stream, index - 2, value);
-    pallas_drawn(&stream, index - 1, other);
+    pallas_drawn(seeds, index - 2, value);
+    pallas_drawn(seeds, index - 1, other);
     field_mul(value, other);
     explicit_bzero(other, sizeof(other));
   } else {
-    pallas_drawn(&stream, index, value);
+    pallas_drawn(seeds, index, value);
   }
-  explicit_bzero(&stream, sizeof(stream));
 }
 
 // The Pallas pads, each two words.
@@ -198,14 +192,12 @@ static void pad_pallas(const commit_seeds_t* seeds, commit_put_t put, void* to) 
 // The masks: random words, the third of some threes the product of the two before it, and
 // the last the square of the one before it.
 static void mask(const commit_seeds_t* seeds, commit_put_t put, void* to) {
-  blake3_chunk_t stream;
   gf_t words[STREAM_WORDS];
   gf_t last[3] = {{0}};
-  blake3_chunk_keyed(&stream, seeds->masks);
   for (uint32_t i = 0; i < COMMIT_MASK_COUNT; i++) {
     gf_t* word = &last[i % 3];
     if (i % STREAM_WORDS == 0) {
-      blake3_chunk_output(&stream, NULL, 0, i * sizeof(gf_t), (uint8_t*)words, sizeof(words));
+      blake2x_read(&seeds->masks, i * sizeof(gf_t), words, sizeof(words));
     }
     if (i == COMMIT_MASK_COUNT - 1) {
       *word = gf_mul(last[(i + 2) % 3], last[(i + 2) % 3]);
@@ -216,33 +208,29 @@ static void mask(const commit_seeds_t* seeds, commit_put_t put, void* to) {
     }
     put(to, COMMIT_DATA + COMMIT_MASKS + i, *word);
   }
-  explicit_bzero(&stream, sizeof(stream));
   explicit_bzero(words, sizeof(words));
   explicit_bzero(last, sizeof(last));
 }
 
 // Mask `index` as its stream gives it.
-static gf_t mask_drawn(const blake3_chunk_t* stream, uint32_t index) {
+static gf_t mask_drawn(const commit_seeds_t* seeds, uint32_t index) {
   gf_t word;
-  blake3_chunk_output(stream, NULL, 0, index * sizeof(gf_t), (uint8_t*)&word, sizeof(word));
+  blake2x_read(&seeds->masks, index * sizeof(gf_t), &word, sizeof(word));
   return word;
 }
 
 gf_t commit_mask(const commit_seeds_t* seeds, uint32_t index) {
-  blake3_chunk_t stream;
   gf_t word, other = {0, 0};
-  blake3_chunk_keyed(&stream, seeds->masks);
   if (index == COMMIT_MASK_COUNT - 1) {
-    other = mask_drawn(&stream, index - 1);
+    other = mask_drawn(seeds, index - 1);
     word = gf_mul(other, other);
   } else if (is_product(COMMIT_MASK_TRIPLES, index)) {
-    word = mask_drawn(&stream, index - 2);
-    other = mask_drawn(&stream, index - 1);
+    word = mask_drawn(seeds, index - 2);
+    other = mask_drawn(seeds, index - 1);
     word = gf_mul(word, other);
   } else {
-    word = mask_drawn(&stream, index);
+    word = mask_drawn(seeds, index);
   }
-  explicit_bzero(&stream, sizeof(stream));
   explicit_bzero(&other, sizeof(other));
   return word;
 }
@@ -253,16 +241,13 @@ void commit_message_tail(const commit_seeds_t* seeds, commit_put_t put, void* to
 }
 
 int commit_message_write(const commit_seeds_t* seeds, commit_put_t put, void* to) {
-  blake3_chunk_t stream;
   gf_t words[STREAM_WORDS];
-  blake3_chunk_keyed(&stream, seeds->pads);
   for (uint32_t i = 0; i < COMMIT_PADS; i += STREAM_WORDS) {
-    blake3_chunk_output(&stream, NULL, 0, i * sizeof(gf_t), (uint8_t*)words, sizeof(words));
+    blake2x_read(&seeds->pads, i * sizeof(gf_t), words, sizeof(words));
     for (uint32_t j = 0; j < STREAM_WORDS; j++) {
       put(to, i + j, words[j]);
     }
   }
-  explicit_bzero(&stream, sizeof(stream));
   explicit_bzero(words, sizeof(words));
   mix(seeds, put, to);
   pad_pallas(seeds, put, to);

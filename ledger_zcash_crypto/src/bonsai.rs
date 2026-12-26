@@ -11,7 +11,7 @@ use ledger_device_sdk::hash::{
 use ledger_device_sdk::sys::{cx_blake2b_t, cx_hash_t};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::Error;
+use crate::{Error, prf_expand, to_pallas_scalar_bytes};
 
 /// Bytes of a tree node, of the public seed and of each secret seed.
 const N: usize = 18;
@@ -23,6 +23,11 @@ pub const BONSAI_SECRET_SIZE: usize = 2 * N;
 pub const BONSAI_SEED_SIZE: usize = N;
 /// Bytes of a public key: the public seed and the root.
 pub const BONSAI_PUBLIC_KEY_SIZE: usize = 2 * N;
+
+/// The personalization of `qk`, the hash of a public key that an address's `rivk` comes from.
+const QK_PERSONALIZATION: &[u8; 16] = b"Zcash_Bonsai_qk_";
+/// The `PRF^expand` domain of ZIP 2005's `H^rivk_ext`.
+const QK_RIVK_DOMAIN: u8 = 0x0d;
 
 /// The top tree's layer. The bottom layer's trees are not part of the public key.
 const LAYER: u8 = 1;
@@ -303,6 +308,24 @@ pub fn bonsai_public_key(
     Ok(public_key)
 }
 
+/// The `rivk` of the addresses that commit to the Bonsai key `public_key`, for the wallet with
+/// `ak` and `nk`. The rest of their viewing key is the wallet's own.
+#[inline(never)]
+pub fn bonsai_rivk(
+    public_key: &[u8; BONSAI_PUBLIC_KEY_SIZE],
+    ak: &[u8; 32],
+    nk: &[u8; 32],
+) -> Result<Zeroizing<[u8; 32]>, Error> {
+    let mut personalization = *QK_PERSONALIZATION;
+    let mut hash = Blake2b_512::new_with_salt_and_perso(None, Some(&mut personalization))?;
+    hash.update(public_key)?;
+    let mut digest = [0; 64];
+    hash.finalize(&mut digest)?;
+    let mut qk = [0; 32];
+    qk.copy_from_slice(&digest[..32]);
+    to_pallas_scalar_bytes(&*prf_expand(&qk, QK_RIVK_DOMAIN, &[ak, nk])?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,6 +347,38 @@ mod tests {
             let seed: Node = core::array::from_fn(|i| 0x80 + i as u8);
             let public_key = bonsai_public_key(&secret, &seed, |_| ()).map_err(|_| ())?;
             if public_key[..N] != seed || public_key[N..] != ROOT {
+                return Err(());
+            }
+            Ok(())
+        },
+    };
+
+    /// `ak` and `nk` of the `orchard` crate's first key test vector.
+    const AK: [u8; 32] = [
+        0x74, 0x0b, 0xbe, 0x5d, 0x05, 0x80, 0xb2, 0xca, 0xd4, 0x30, 0x18, 0x0d, 0x02, 0xcc, 0x12,
+        0x8b, 0x9a, 0x14, 0x0d, 0x5e, 0x07, 0xc1, 0x51, 0x72, 0x1d, 0xc1, 0x6d, 0x25, 0xd4, 0xe2,
+        0x0f, 0x15,
+    ];
+    const NK: [u8; 32] = [
+        0x9f, 0x2f, 0x82, 0x67, 0x38, 0x94, 0x5a, 0xd0, 0x1f, 0x47, 0xf7, 0x0d, 0xb0, 0xc3, 0x67,
+        0xc2, 0x46, 0xc2, 0x0c, 0x61, 0xff, 0x55, 0x83, 0x94, 0x8c, 0x39, 0xde, 0xa9, 0x68, 0xfe,
+        0xfd, 0x1b,
+    ];
+    /// The `rivk` that crate pins for them and the Bonsai key 00, 01, .. 23.
+    const RIVK: [u8; 32] = [
+        0x47, 0x9b, 0xb3, 0x2a, 0x20, 0xe8, 0x75, 0x9f, 0x95, 0xab, 0x5d, 0xdf, 0x53, 0xef, 0x70,
+        0x59, 0x6d, 0x16, 0x4f, 0x0e, 0x89, 0xd9, 0x66, 0x7e, 0x19, 0xc5, 0xdc, 0x86, 0xfe, 0x74,
+        0x63, 0x2d,
+    ];
+
+    #[test_case]
+    const MATCHES_THE_ORCHARD_CRATE: TestType = TestType {
+        modname: module_path!(),
+        name: "bonsai_rivk_matches_the_orchard_crate",
+        f: || {
+            let public_key = core::array::from_fn(|i| i as u8);
+            let rivk = bonsai_rivk(&public_key, &AK, &NK).map_err(|_| ())?;
+            if *rivk != RIVK {
                 return Err(());
             }
             Ok(())
