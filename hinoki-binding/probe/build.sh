@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 # In the Zcash app's repository cargo also reads the app's settings, whose flags need a nightly
 # compiler. An empty RUSTFLAGS takes their place.
 export RUSTFLAGS=
-./checkout.sh halo2 zakura-core/common a7f7f9ca0947647f6ca3527393075d341d7e6231 probe/halo2.patch \
-    /crates/halo2_proofs/src/plonk/hinoki
+./checkout.sh halo2 zakura-core/common 5883871c470b27fb898ea641ee1825e21b26df55 probe/halo2.patch \
+    /crates/hinoki/src
 (cd probe && cargo +1.97.1 build --release 2>&1 | grep -E "^error|^warning|Finished" -A8 >&2)
 probe/target/release/hinoki-probe export data

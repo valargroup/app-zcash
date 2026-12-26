@@ -46,8 +46,8 @@ const BINARY: usize = 4;
 const FOLDS: usize = 32 * 10;
 const ANNOUNCED: usize = FOLDS + 6 * 3 + 8;
 
-/// The seeds before the mixer's, which the proof has.
-const SECRET_SEEDS: usize = 8;
+/// The mixer's seed among a run's, the only one that isn't secret.
+const MIXER: usize = 3;
 
 /// Pallas's modulus, and the 64-bit field's.
 const PALLAS: [u64; 4] = [0x992d_30ed_0000_0001, 0x2246_98fc_094c_f91b, 0, 0x4000_0000_0000_0000];
@@ -99,13 +99,13 @@ struct Masks {
     /// The halves of the masks in COVERS. Each is in one message only, so whatever is sent under
     /// it is hidden.
     covers: Vec<u64>,
-    /// The seeds' words.
+    /// The words of the secret seeds and of the streams they are turned into.
     seeds: HashSet<u32>,
 }
 
 impl Masks {
     fn new(seeds: &[[u8; 32]; 9]) -> Self {
-        let (masks, pallas, tail) = sdk::app_masks(seeds);
+        let (masks, pallas, tail, streams) = sdk::app_masks(seeds);
         let quotients = tail[tail.len() - 6..].iter().map(|pad| *pad as u32 & 0xff_ffff).collect();
         let mut small: Vec<u64> = tail;
         let field: Vec<u64> = masks
@@ -117,7 +117,9 @@ impl Masks {
         let words = halves.iter().flat_map(|half| [*half as u32, (*half >> 32) as u32]).collect();
         small.sort_unstable();
         let covers = COVERS.iter().flat_map(|i| [masks[*i] as u64, (masks[*i] >> 64) as u64]).collect();
-        let seeds = seeds[..SECRET_SEEDS].concat();
+        let secret = |(i, seed): (usize, &[u8; 32])| (i != MIXER).then_some(*seed);
+        let seeds = [seeds, &streams].map(|seeds| seeds.iter().enumerate().filter_map(secret).collect::<Vec<_>>());
+        let seeds = seeds.concat().concat();
         let seeds = (0..seeds.len()).step_by(4).map(|at| word(&seeds, at)).collect();
         Self { words, halves, pallas, small, quotients, covers, seeds }
     }
