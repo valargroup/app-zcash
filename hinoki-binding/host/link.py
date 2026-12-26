@@ -11,7 +11,7 @@ NAME = b"Zcash"
 # m/32'/133'/0'.
 EXPORT_VIEWING_KEY = struct.pack(">6B3I", ZCASH_CLA, 0x50, 0, 1, 13, 3, *(1 << 31 | i for i in (32, 133, 0)))
 # The demo wallet's request to pair, and what the answer it expects starts with.
-PAIR, PAIRED = b"HWKS\x05\x01", b"HWKS\x05\x02"
+PAIR, PAIRED = b"HWKS\x08\x01", b"HWKS\x08\x02"
 
 # The proof app's, from app/src/session.h.
 CLA, START, CONTINUE, REPEAT = 0xD8, 0x10, 0x11, 0x12

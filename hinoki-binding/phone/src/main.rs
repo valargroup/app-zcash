@@ -17,12 +17,19 @@ use std::{
 };
 
 use hw_demo::{
-    chain::Chain,
     device::Device,
-    phone::{build, total, Phone, Prepared},
-    tx::{Kind, Transaction},
+    phone::Phone,
+    tx::{ovk, JoinSplit, Kind, Output, Transaction},
     wire::{Draft, Request},
     Demo, Signer,
+};
+use orchard::{
+    hardware_wallet::{
+        JoinSplitNotes, KeyCommitment, KeyCommitmentExtra, KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS,
+    },
+    note::Nullifier,
+    value::NoteValue,
+    Address,
 };
 use serde_json::Value;
 use ur_registry::{traits::RegistryItem, zcash::zcash_pczt::ZcashPczt};
@@ -84,6 +91,7 @@ fn scan(demo: &mut Demo, response: Vec<u8>) {
     let frames: Vec<String> =
         (0..encoder.fragment_count()).map(|_| encoder.next_part().expect("a frame")).collect();
     run(demo, &format!("qr:{}", frames.join("\n")));
+    run(demo, "phone_continue");
 }
 
 /// Has the phone do something and prints what it logs. Stops on an error.
@@ -105,37 +113,40 @@ fn altered(request: &[u8], change: impl FnOnce(&mut Transaction, &mut [Draft])) 
     else {
         panic!("not a key switch");
     };
-    let mut transaction = Transaction::decode_unsigned(&transaction).expect("its transaction");
+    let mut transaction = Transaction::decode_unsigned(&transaction, true).expect("its transaction");
     change(&mut transaction, &mut joinsplits);
     Request::KeySwitch { transaction: transaction.encode(), joinsplits }
 }
 
-/// A key switch of the notes that `request` spends which pays `stranger` zatoshis to another wallet
-/// and `fee` to the chain, and keeps the rest. Its parts agree, as in one that a wallet made.
-/// `response` is the device's to the pairing.
-fn paying(request: &[u8], response: &[u8], stranger: u64, fee: u64) -> Request {
-    let Request::KeySwitch { transaction, joinsplits } =
-        Request::decode(request).expect("the phone's request")
-    else {
-        panic!("not a key switch");
-    };
-    let (mut chain, mut phone, mut other) = (Chain::default(), Phone::default(), Phone::default());
-    phone.accept_export(response).expect("the device's keys");
-    let device = Device::from_seed(&[7; 32]).expect("another device");
-    other.accept_export(&device.profile().encode()).expect("its keys");
-    chain.mint("The request's notes", &joinsplits[0].inputs);
-    phone.scan(&chain);
-    let inputs: Vec<_> = phone.notes.unspent().cloned().collect();
-    let outputs = [
-        (joinsplits[0].outputs[0].0, total(&inputs) - stranger - fee),
-        (other.old_address().expect("its address"), stranger),
-    ];
-    let fvk = phone.fvk().expect("the viewing key");
-    let built = build(&fvk, &chain, &inputs, &outputs).expect("a JoinSplit");
-    let kind = Transaction::decode_unsigned(&transaction).expect("its transaction").kind;
-    let mut prepared = Prepared::new(&chain, built, inputs, kind, None);
-    prepared.tx.fee = fee;
-    Request::decode(&prepared.request()).expect("a request")
+/// `request` with the first JoinSplit's outputs, each an address, a value and a seed, changed by
+/// `change`. Its parts agree, as in one that a wallet made. `phone` has the device's keys.
+fn remade(
+    request: &[u8],
+    phone: &Phone,
+    change: impl FnOnce(&mut [(Address, u64, [u8; 32])]),
+) -> Request {
+    let old = phone.old_fvk().expect("the old viewing key");
+    let new = phone.new_fvk().expect("the new viewing key");
+    altered(request, |transaction, joinsplits| {
+        let Draft { inputs, outputs } = &mut joinsplits[0];
+        change(outputs);
+        let inputs = inputs.clone().try_into().expect("ten notes");
+        let outputs = [0, 1].map(|i| (outputs[i].0, NoteValue::from_raw(outputs[i].1), outputs[i].2));
+        let notes = JoinSplitNotes::<KEY_SWITCH_INPUTS, KEY_SWITCH_OUTPUTS>::new(&old, inputs, outputs)
+            .expect("a JoinSplit");
+        let encrypted = notes.outputs().iter().map(|note| Output::encrypt(&ovk(&new, note), note));
+        let encrypted = encrypted.collect::<Result<_, _>>().expect("its outputs");
+        transaction.fee += (notes.value_balance() - transaction.joinsplits[0].value_balance) as u64;
+        transaction.joinsplits[0] = JoinSplit::new(&notes.nullifiers(), notes.value_balance(), encrypted);
+        *transaction = transaction.with_payload_hashes();
+    })
+}
+
+/// The key commitment that the device makes for a key switch whose first nullifier is `first`.
+fn commitment(phone: &Phone, first: &Nullifier) -> [u8; 64] {
+    let extra = KeyCommitmentExtra::for_key_switch(first);
+    let trapdoor = phone.trapdoor(&extra).expect("the device's keys");
+    KeyCommitment::derive(&phone.old_fvk().expect("the old viewing key"), &extra, &trapdoor).to_bytes()
 }
 
 fn main() {
@@ -160,14 +171,21 @@ fn main() {
 
     run(&mut demo, "key_switch");
     let request = shown(&demo);
-    // Another device's key commitment: any 64 bytes that aren't this one's.
-    let another = altered(&request, |transaction, _| {
-        let Kind::KeySwitch { commitment, .. } = &mut transaction.kind else {
-            panic!("not a key switch");
-        };
-        commitment[0] ^= 1;
-    });
-    link.refuses("another-commitment", &another);
+    let mut phone = Phone::default();
+    phone.accept_export(&response).expect("the device's keys");
+
+    // Another device's key commitment: any 64 bytes that aren't this one's. Then the one that this
+    // device makes for a key switch that starts with this one's second note.
+    let committed = |bytes: [u8; 64]| {
+        altered(&request, |tx, _| tx.kind = Kind::KeySwitch { commitment: bytes, auth_proof: Vec::new() })
+    };
+    link.refuses("another-commitment", &committed([1; 64]));
+    let Request::KeySwitch { joinsplits, .. } = Request::decode(&request).expect("a request") else {
+        panic!("not a key switch");
+    };
+    let old = phone.old_fvk().expect("the old viewing key");
+    let second = joinsplits[0].inputs[1].nullifier(&old);
+    link.refuses("another-key-switchs-commitment", &committed(commitment(&phone, &second)));
     link.refuses("no-commitment", &altered(&request, |tx, _| tx.kind = Kind::Payment));
     // A SigHash is only as good as the transaction shown for it, which has to be the one the notes
     // make.
@@ -178,16 +196,31 @@ fn main() {
     });
     link.refuses("another-balance", &balance);
     link.refuses("another-output", &altered(&request, |tx, _| tx.joinsplits[0].outputs.swap(0, 1)));
-    let nullifier = altered(&request, |tx, _| tx.joinsplits[0].nullifiers[0].0[0] ^= 1);
+    // What lets the sender recover the last output, which only the wallet itself would miss.
+    let sent = altered(&request, |tx, _| tx.joinsplits[1].outputs[1].out[0] ^= 1);
+    link.refuses("another-out-ciphertext", &sent);
+    let nullifier = altered(&request, |tx, _| tx.joinsplits[1].nullifiers[9].0[0] ^= 1);
     link.refuses("another-nullifier", &nullifier);
+    // The first JoinSplit twice, with the fee that both release.
     let twice = altered(&request, |tx, notes| {
-        tx.joinsplits[0].nullifiers[1] = tx.joinsplits[0].nullifiers[0];
-        notes[0].inputs[1] = notes[0].inputs[0].clone();
+        tx.joinsplits[1] = tx.joinsplits[0].clone();
+        notes[1] = notes[0].clone();
+        tx.fee *= 2;
     });
     link.refuses("a-note-twice", &twice);
-    // The user came to add a key, not to pay.
-    link.refuses("a-payment", &paying(&request, &response, 1, 10_000));
-    link.refuses("a-large-fee", &paying(&request, &response, 0, 100_001));
+    // The user came to move the notes to their Bonsai key, not to pay or to keep them where they are.
+    let device = Device::from_seed(&[7; 32]).expect("another device");
+    let mut other = Phone::default();
+    other.accept_export(&device.profile().encode()).expect("its keys");
+    let stranger = other.new_address(0).expect("its address");
+    let paying = remade(&request, &phone, |outputs| {
+        outputs[0].1 -= 1;
+        (outputs[1].0, outputs[1].1) = (stranger, 1);
+    });
+    link.refuses("a-payment", &paying);
+    let old_address = phone.old_address().expect("the old address");
+    link.refuses("an-old-address", &remade(&request, &phone, |outputs| outputs[0].0 = old_address));
+    link.refuses("a-large-fee", &remade(&request, &phone, |outputs| outputs[0].1 -= 90_001));
 
     let response = link.ask("key-switch", &request).expect("the device proved the key switch");
     scan(&mut demo, response);

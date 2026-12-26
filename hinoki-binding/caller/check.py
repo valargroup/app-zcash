@@ -91,8 +91,10 @@ def ended(port, proof_app, caller, call, quits):
 def main():
     proof_app, callers = sys.argv[1:]
     key = spending_key(PHRASE)
-    secrets = [key] + [prf_expand(key, bytes([domain])) for domain in (0xF0, 0xF1)]
-    key_switch = bytes(range(36 + 32))
+    key_switch = bytes(range(32 + 32))
+    # The key, what the run derives from it, and the trapdoor for that first nullifier.
+    secrets = [key] + [prf_expand(key, bytes([domain])) for domain in (0x06, 0x07, 0x08, 0xFD)]
+    secrets.append(prf_expand(secrets[-1][:32], b"\xfc" + key_switch[:32] + bytes(4)))
     tag = prf_expand(key, bytes([CALL_TAG_DOMAIN]) + key_switch)[:32]
     cases = [
         ("no leave to derive the keys", "other", tag, FAILED_KEY),

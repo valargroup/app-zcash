@@ -28,7 +28,7 @@ from link import BUSY, CLA, LOCKED, OK, REFUSALS, REPEAT, REPEATED, START, Hid, 
 READ, STAGE, RESPONSE, DONE, WEIGHTS, KEEP, SECOND = 3, 4, 5, 6, 7, 8, 9
 # What a response that carries a proof starts with, in the key switch demo's HWKS encoding. The
 # proof's length follows.
-PROVED = b"HWKS\x05\x04"
+PROVED = b"HWKS\x08\x04"
 # app/src/host_data.h's streams that this script fills. The rest are the app's records.
 STEPS, DERIVED, SLOTS = 0, 1, 2
 

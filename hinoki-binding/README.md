@@ -1,17 +1,19 @@
 # Key switch proof on a Ledger
 
-"Hinoki binding" is a Ledger app that makes one proof, orchard's key switch authorization. A wallet needs it once, to register a Bonsai key that can spend its funds beside the spending key. The Zcash app, in the root of this repository, checks the wallet's request and shows it to the user. Once the user approves, it calls the app here, which works out the proof from the device's own spending key.
+"Hinoki binding" is a Ledger app that makes one proof, orchard's key switch authorization. A wallet needs one for each key switch, which moves an account's notes to addresses that commit to its Bonsai key. The Zcash app, in the root of this repository, checks the wallet's request and shows it to the user. Once the user approves, it calls the app here, which works out the proof from the device's own spending key.
 
-No secret leaves the device, encrypted or not. The proof takes about 27 minutes on a Flex and fits the 400 KB an app may have. From the same key and the same hashed seeds, it is byte for byte the proof that halo2's own prover makes.
+No secret leaves the device, encrypted or not. The app fits the 400 KB an app may have. A proof took about 27 minutes on a Flex before its hash changed from BLAKE3 to BLAKE2s, and hasn't been timed since. From the same key and the same hashed seeds, it is byte for byte the proof that halo2's own prover makes.
 
 ## How it works
 
-1. The host passes a wallet's request to the Zcash app (`INS_KEY_SWITCH` in `docs/APDU.md`). The Zcash app rebuilds the transaction from it, checks that it registers this device's keys, computes the SigHash itself, and shows the new key, what is spent, each output and the fee.
-2. After approval the Zcash app calls the proof app with `os_lib_call`, the way Ledger's Exchange app calls a coin app. It passes the Bonsai public key, the SigHash and a tag over both (`app/src/call.h`). Nothing in the call is secret.
+1. The host passes a wallet's request to the Zcash app (`INS_KEY_SWITCH` in `docs/APDU.md`). The Zcash app rebuilds the transaction from it, up to 20 notes, and checks that all of it goes to addresses of this device's own Bonsai key and that it carries this device's key commitment. It computes the SigHash itself, and shows what is spent, each output, the fee and the Bonsai key.
+2. After approval the Zcash app calls the proof app with `os_lib_call`, the way Ledger's Exchange app calls a coin app. It passes the transaction's first nullifier, the SigHash and a tag over both (`app/src/call.h`). Nothing in the call is secret.
 3. The proof app checks the call, draws its random seeds and makes the proof. The host talks to it over the same link (`app/src/session.h`).
 4. It wipes its RAM, which it shares with the caller, and returns. The host puts the response together for the wallet.
 
 **The tag.** A proof is as good as a signature on the SigHash, and an app cannot tell which app called it. So the caller has to show a tag that takes the account's spending key to make. An app that can make one is allowed to derive that key already, and gains nothing here.
+
+**The key commitment.** The proof shows that the device knows the spending key behind a commitment `C` to the account's viewing key. `C` also binds the transaction's first nullifier, and its trapdoor comes from that nullifier and a secret `s` of the account, so every key switch has another `C` and nobody can link two by one wallet. The wallet gets `s` when it pairs, to build its requests. The Zcash app works out the nullifier from the note and never takes the wallet's, and both apps derive the trapdoor themselves.
 
 **The prover.** halo2's prover holds megabytes: the witness, the commitment's rows, and tables that it folds in place. A Flex app has 36 KB of RAM. The app here goes through the witness again for each part of the proof and keeps only the sums that part needs. That is about 1,200 passes in nine stages (`app/src/prove.c`), and each stage's header says how it differs from halo2's.
 
@@ -38,7 +40,7 @@ A wrong answer stops the run.
 
 ## Where it departs from Ledger's guidelines
 
-- **Its own arithmetic and some of its own hashing.** The Pallas field, the binary field and BLAKE3 are in C here, and so is the BLAKE2b that gives the witness a hash's inner bits (`hash_bits.c`). The SDK's multiplication in the binary field takes 1.56 ms on a Flex against 0.017 ms here, and a run makes about 40 million. Its BLAKE3 only gives a stream from the start, and its BLAKE2b only gives the digest. With its field multiplication a witness took 3.8 s on a Flex against 0.73 s. A run makes 705. Only the first takes the inversions for the key's curve additions, half of that 0.73 s, and the rest check the slopes it kept (`witness.h`). Key derivation, BLAKE2b where the digest is enough, the random generator, inversion and the curve multiplication of the spending key are the SDK's.
+- **Its own arithmetic and some of its own hashing.** The Pallas field, the binary field and BLAKE2s are in C here, and so is the BLAKE2b that gives the witness a hash's inner bits (`hash_bits.c`). The SDK's multiplication in the binary field takes 1.56 ms on a Flex against 0.017 ms here, and a run makes about 40 million. It has no BLAKE2s, and its BLAKE2b only gives the digest. With its field multiplication a witness took 3.8 s on a Flex against 0.73 s. A run makes 705. Only the first takes the inversions for the key's curve additions, half of that 0.73 s, and the rest check the slopes it kept (`witness.h`). Key derivation, BLAKE2b where the digest is enough, the random generator, inversion and the curve multiplication of the spending key are the SDK's.
 - **36 KB of RAM**, against the 24 KB that the guidelines plan for. This is why there is no Nano X build.
 - **The spending key stays in RAM for the whole run**, since each pass makes the witness from it again. Every way out wipes it, a quit command from the host too. A crash does not, and whether the operating system clears the RAM then is a question for Ledger.
 - **No Ragger tests, and no manifest of its own.** Ragger's screen tests cover the Zcash app's side. `host/speculos.sh` runs both apps, and the proof app has only a progress screen. Where a second app of the Zcash app should live is a question for Ledger.
@@ -69,7 +71,7 @@ The checks and the demo wallet need Rust 1.97.1. This one also writes `data/`, w
 probe/build.sh
 ```
 
-For a whole key switch in the emulator, first build the Zcash app in the repository's root, with `cargo ledger build flex` in the same Docker image. Then this pairs the demo wallet through the Zcash app's normal viewing key export, has the app prepare a key switch, sends nine key switches that the Zcash app has to refuse, and makes the real one. It takes about ten minutes.
+For a whole key switch in the emulator, first build the Zcash app in the repository's root, with `cargo ledger build flex` in the same Docker image. Then this pairs the demo wallet through the Zcash app's normal viewing key export, has the app prepare a key switch, sends twelve key switches that the Zcash app has to refuse, and makes the real one, of 20 notes. It takes about ten minutes.
 
 ```bash
 host/speculos.sh flex
@@ -85,27 +87,29 @@ host/speculos.sh flex
 | --- | --- | --- |
 | Tables | Each generated table is what the relation gives | All the same |
 | `hinoki-probe witness 300` | The app's witness is orchard's, for made-up keys | 300 of 300 |
-| `hinoki-probe same` | Whole proofs are the bytes of halo2's device prover, each with its own key and seeds | 28 of 28 |
+| `hinoki-probe same` | Whole proofs are the bytes of halo2's device prover, each with its own key and seeds | 20 of 20 |
 | `hinoki-probe view` | A host sees the same calls, and the C takes the same branches, under other keys and seeds | The same in all nine stages |
 | `hinoki-probe glitch` | Eight passes that a skipped store would repeat, and a value worked out wrong in each of seven stages, are stopped in time | All stopped |
-| `hinoki-probe hostile` | A host that answers one request wrongly learns nothing: the run stops, having sent only the start of an honest run | 977 lies, all stopped |
+| `hinoki-probe hostile` | A host that answers one request wrongly learns nothing: the run stops, having sent only the start of an honest run | 976 lies, all stopped |
 | `hinoki-probe binary app/build/flex` | The same as `view` on the Flex app's own machine code, with addresses and divisions, and a list of every instruction that a secret steers | 23 branches follow a secret. Each only asks whether a check held, or whether the seeds have to be drawn again, about once in 2^52 runs. No address and no division does |
-| `hinoki-probe skips app/build/flex` | Leaves out instructions of the Flex app's machine code, one a run, and looks in the proof and the host's records for a value without its mask or under another value's. The prover's object code is the same in all four builds | 2.9 million instructions left out, and one chance match, explained below |
+| `hinoki-probe skips app/build/flex` | Leaves out instructions of the Flex app's machine code, one a run, and looks in the proof and the host's records for a value without its mask or under another value's. The prover's object code is the same in all four builds | 3.2 million instructions left out, and one chance match, explained below |
 | `host/lies.py build/run-flex` | A lying host against the Flex app in the emulator, through its session | 73 lies, all stopped. A repeated request, which is allowed, went on |
 | `caller/check.sh` | Calls from an app without the path, or with a wrong tag, are refused. These, and a run that the host has quit, leave no secret in RAM | All as expected |
-| `probe/fuzz/run.sh` | Fuzzes the prover's code that reads the host's bytes before they are checked | 1,400 runs in 100 seconds, no crash |
+| `probe/fuzz/run.sh` | Fuzzes the prover's code that reads the host's bytes before they are checked | 1,406 runs in 100 seconds, no crash |
 
 `HINOKI_SANITIZE=1` before `cargo build` in `probe/` builds the C with the address and undefined behavior sanitizers, for `hostile`.
 
 **What `skips` covers.** One pass of each kind in the seven stages with masks, with fixed challenges. It leaves out every instruction from a pass's first mask to its end. In a pass of over 300,000 instructions it does so only around each message.
 
-It lists two kinds of finds and does not fail on them. In 660 runs a mask left without its value, which by itself shows nothing of the value. In 145,000 runs a message changed in a way that ties to no mask, such as a wrong value under its own mask. Stopping those is up to the checks on wrong values, which `glitch` tries. The search does not see a value that is multiplied or hashed into something else before it leaves.
+It lists two kinds of finds and does not fail on them. In 435 runs a mask left without its value, which by itself shows nothing of the value. In 175,000 runs a message changed in a way that ties to no mask, such as a wrong value under its own mask. Stopping those is up to the checks on wrong values, which `glitch` tries. The search does not see a value that is multiplied or hashed into something else before it leaves.
 
-**The chance match.** The search takes any four changed bytes that differ from the honest run's by four bytes of a mask as a bare value, and then exits with 1. In trace packing that is about 660,000 comparisons with 6,608 words of masks, so one match by chance is expected. Two searches of that stage with different seeds found one each, at different instructions, and neither came back under the other seeds. Both are in the stage's last value, which goes out under mask 749, and they matched words of masks 557 and 456. A value that lost its mask would match its own.
+**What it found.** The hash's move to BLAKE2s had put the nonce of a proof of work on the stack. With the store of the first nonce left out, the search for one started from what the stack held before, which was part of a mask, and sent that. It came back under other seeds. The nonce's place is now cleared once more before the search, and the find is gone.
+
+**The chance match.** The search takes any four changed bytes that differ from the honest run's by four bytes of a mask as a bare value, and then exits with 1. In trace packing that is about a million comparisons with 6,608 words of masks, so one or two matches by chance are expected. The search found one there, and three with other seeds, at other instructions, and with those seeds one more in the hash circuit. Each starts at a byte of its value where no word of a mask starts, so none is a value that lost its mask.
 
 ## Measured
 
-On a Flex over USB, with test funds on the demo's chain, which accepted the transaction. This was on 25 December, with the app as it is here except for what its progress screen says. The Zcash app refused all nine bad requests first. Two short runs of an earlier build, on 24 December, tried the rest: a quit command closed the proof app, and its button stopped a run. That the RAM is wiped was only seen in the emulator.
+**The times below are of an earlier build and haven't been measured again.** They are from a Flex over USB on 25 December, before the proof's hash went from BLAKE3 to BLAKE2s, which has ten rounds where that had seven. That build proved a key switch of the demo's earlier version, and the demo's chain accepted it. Two short runs of an earlier build, on 24 December, tried the rest: a quit command closed the proof app, and its button stopped a run. That the RAM is wiped was only seen in the emulator.
 
 | Stage | Passes | Requests | Time |
 | --- | ---: | ---: | ---: |
@@ -122,7 +126,7 @@ On a Flex over USB, with test funds on the demo's chain, which accepted the tran
 
 The proof was 59,350 bytes. A run moves 6.6 MB to the device and 0.4 MB from it. A proof's size and its last stage's passes change a little with the rows it opens. In a run of 56 minutes on 24 December, with the same handover, the device did not lock, and asked for no PIN as one app handed over to the other.
 
-The app takes 397,931 of the 409,600 bytes of flash it may have on a Flex, 33 KB of that for the tables of powers that `gf_power` and `gf_power_secret` multiply. It used 5,016 of its 6,900 bytes of stack. The other three builds are within 1,000 bytes of that flash. Stax has the same stack, and the Apex P and the Nano S Plus have 4 KB more.
+The app as it is here takes 399,467 of the 409,600 bytes of flash it may have on a Flex, 33 KB of that for the tables of powers that `gf_power` and `gf_power_secret` multiply. It used 4,936 of its 6,900 bytes of stack in the emulator. The other three builds are within 1,100 bytes of that flash. Stax has the same stack, and the Apex P and the Nano S Plus have 4 KB more.
 
 ## Limits
 
