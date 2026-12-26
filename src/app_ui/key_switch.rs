@@ -1,0 +1,118 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+use ledger_device_sdk::io::Comm;
+use ledger_device_sdk::nbgl::{Field, NbglChoice, NbglReview};
+use ledger_device_sdk::sys::nbgl_useCaseSpinner;
+use orchard::keys::Scope;
+use zcash_address::unified::{Address as UnifiedAddress, Encoding, Receiver, Revision, Uitem};
+
+use crate::AppSW;
+use crate::app_ui::load_glyph;
+use crate::app_ui::sign::{REVIEW_TITLES_HEAP, format_zec_amount, review_build_heap, try_format};
+use crate::consts::ZCASH_NETWORK;
+use crate::key_switch::Review;
+use crate::utils::{HexSlice, ensure_heap_headroom};
+
+/// Asks whether to share what the wallet needs to build a key switch. That lets a wallet with the
+/// viewing key recognize the account's key commitment, and opens the way to [`ui_confirm_check`]'s
+/// answer without another question.
+#[inline(never)]
+pub fn ui_confirm_prepare(comm: &mut Comm) -> bool {
+    NbglChoice::new().glyph(load_glyph()).show(
+        comm,
+        "Prepare a key switch?",
+        "This wallet will get your 1st Account's Bonsai public key, and can tell which key switch \
+         and notes are yours. It can't spend. You can't undo this.",
+        "Share",
+        "Reject",
+    )
+}
+
+/// Asks whether to check a key switch from a wallet that didn't prepare one in this run of the app.
+/// The answer tells it if the notes in it are the account's.
+#[inline(never)]
+pub fn ui_confirm_check(comm: &mut Comm) -> bool {
+    NbglChoice::new().glyph(load_glyph()).show(
+        comm,
+        "Check a key switch?",
+        "This wallet will learn if the notes in it belong to your 1st Account.",
+        "Check",
+        "Reject",
+    )
+}
+
+/// Shows that the app is at work. The events it handles meanwhile turn the spinner.
+pub fn ui_show_checking() {
+    // The SDK's `NbglSpinner` keeps its texts on the heap for good, in the way of the next request.
+    // SAFETY: the text is a static, which NBGL may go on reading.
+    unsafe { nbgl_useCaseSpinner(c"Checking the request".as_ptr()) };
+}
+
+/// Shows a key switch and returns whether the user approved it.
+#[inline(never)]
+pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, AppSW> {
+    let mut rows: Vec<(String, String)> = Vec::new();
+    rows.try_reserve_exact(review.inputs.len() + 2 * review.outputs.len() + 3)
+        .map_err(|_| AppSW::NotEnoughMemorySpace)?;
+
+    for (i, value) in review.inputs.iter().enumerate() {
+        rows.push((
+            try_format(format_args!("Spend note {}", i + 1))?,
+            format_zec_amount(*value)?,
+        ));
+    }
+    for (i, output) in review.outputs.iter().enumerate() {
+        let name = match output.scope {
+            Scope::Internal => "Keep",
+            Scope::External => "Pay yourself",
+        };
+        rows.push((
+            try_format(format_args!("{} (output {})", name, i + 1))?,
+            format_zec_amount(output.value)?,
+        ));
+        // An address of the account that no wallet shows its user tells them nothing.
+        if output.scope == Scope::External {
+            let address = UnifiedAddress::try_from_items(
+                Revision::R0,
+                alloc::vec![Uitem::Data(Receiver::Orchard(output.address))],
+            )
+            .map_err(|_| AppSW::TechnicalProblem)?;
+            rows.push((
+                try_format(format_args!("Output {} address", i + 1))?,
+                address.encode(&ZCASH_NETWORK),
+            ));
+        }
+    }
+    rows.push((
+        try_format(format_args!("Fees"))?,
+        format_zec_amount(review.fee)?,
+    ));
+    rows.push((
+        try_format(format_args!("Expiry height"))?,
+        if review.expiry_height == 0 {
+            try_format(format_args!("Never expires"))?
+        } else {
+            try_format(format_args!("{}", review.expiry_height))?
+        },
+    ));
+    rows.push((
+        try_format(format_args!("Bonsai key"))?,
+        try_format(format_args!("{}", HexSlice(&review.public_key)))?,
+    ));
+
+    let mut fields = Vec::new();
+    fields
+        .try_reserve_exact(rows.len())
+        .map_err(|_| AppSW::NotEnoughMemorySpace)?;
+    fields.extend(rows.iter().map(|(name, value)| Field { name, value }));
+
+    ensure_heap_headroom(REVIEW_TITLES_HEAP + review_build_heap(&fields))?;
+    Ok(NbglReview::new()
+        .titles(
+            "Review key switch",
+            "This moves your funds to a Bonsai key from your recovery phrase.",
+            "Sign key switch?",
+        )
+        .glyph(load_glyph())
+        .show(comm, &fields))
+}

@@ -30,6 +30,7 @@ stated again with the command that returns it.
 | `0x6986` | `ConditionsOfUseNotSatisfied` | The request contradicts what the user approved — chiefly a change output whose account is not the one being spent. |
 | `0xB007` | `BadState` | The command has no meaning in the current phase: a continuation opened before the review, or any round resuming a finished transaction. |
 | `0x6A80` | `IncorrectData` | Malformed payload, or a derivation path outside the shape the command accepts — including a malformed output extension block or user address receivers, a shielded output declared for an account it does not decrypt under or for the account being spent, and user address receivers on a declared output that pays an internal address of its account. |
+| `0x6A82` | `ProofAppNotInstalled` | The "Hinoki binding" app, which proves a key switch, is not on the device. |
 | `0x6A84` | `NotEnoughMemorySpace` | An allocation the device refused: retained memo text past its per-transaction budget, a shielded action's ciphertext buffer the heap cannot hold, an Orchard derivation past the per-run cap, outputs declared for more than four other accounts, or a transaction whose remaining parse the heap cannot hold. Where the outcome depends on which shielded outputs belong to the account (the output budgets, a review the heap cannot draw), the transaction is refused with `Deny` instead. |
 | `0x6B00` | `WrongP1P2` | The P1/P2 combination has no meaning for this command. |
 | `0x6F03` | `RngFailure` | The hardware random number generator reported a failure. No signature is produced. |
@@ -447,3 +448,61 @@ must be the one this action spends from; otherwise the command returns
 `ConditionsOfUseNotSatisfied` (`0x6986`) and no signature is produced — the same
 binding as on the Orchard and transparent signing paths, and an Ironwood output
 decrypting under the internal viewing key is change just as an Orchard one is.
+
+## INS_KEY_SWITCH
+
+A prototype. Prepares a key switch, or checks and shows the transaction that makes one: it moves
+account 0's Ironwood notes to addresses that commit to the account's Bonsai (post-quantum) key.
+Both the spending key and the Bonsai key come from the seed. The transaction format is that of
+Vizor's key switch demo, not of Zcash, and this app can't yet sign a payment from the new
+addresses.
+
+- INS: `0x5A`
+- P1:
+  - `0x00`: first piece of a request
+  - `0x80`: next piece
+- P2:
+  - `0x00`: more pieces follow
+  - `0x01`: last piece
+- Data: the next piece of the request, at least one byte. A request is at most 6477 bytes in all,
+  in the demo's `HWKS` version 8 encoding: `HWKS 08 01` to prepare a key switch, or `HWKS 08 03`
+  and the key switch. That is one or two JoinSplits, each of 10 inputs and 2 outputs.
+- Response:
+  - Before the last piece: empty.
+  - To prepare one: the secret that the trapdoors of the account's key commitments come from
+    `[u8; 32]` and the Bonsai public key `[u8; 36]`.
+  - For a key switch: empty. `0x9000` says that the user approved it.
+
+To build a key switch, a wallet also needs account 0's Orchard viewing key,
+which it gets from `INS_GET_VK`. This command doesn't return it. For a few
+seconds after that one's answer the app shows that it is done, and refuses the
+next command with `0x6901`. The wallet sends it again.
+
+Each key switch has a key commitment of its own, so that nobody can link two by
+one account. Its trapdoor comes from the secret above and the transaction's
+first nullifier, which the commitment also binds.
+
+The app asks before it derives anything: each time whether to prepare a key
+switch, and for a key switch whether to check it, unless the user agreed to
+either earlier in the run. The first derivation of a run also works out
+the Bonsai public key, under a screen that says "Checking the request". A
+rejection there or in the review returns `Deny`. A key switch on a device
+without the "Hinoki binding" app returns `ProofAppNotInstalled` before any
+question. The app remakes the transaction from its notes and the account's own
+keys: the nullifiers, the output commitments and their encryption, and the key
+commitment. A key switch that differs from that, that spends a note twice, that
+has an output anywhere but at the Bonsai key's addresses, or whose fee is over
+0.001 ZEC returns `IncorrectData`. The app works out those addresses itself and
+takes none from the wallet. It can't check what an output's payload hash is
+of, and only binds it in the signed message. Every request draws on the same per-run derivation cap
+as `INS_GET_SHIELD_ADDR`. A next piece with no first one returns `BadState`.
+Under swap, in the testnet app, and always on a Nano X, whose RAM is too small
+for the proof, the command returns `InsNotSupported`. The transaction's tree
+root is neither checked nor shown, since the signed message doesn't cover it.
+
+After it answers `0x9000` for a key switch, the app calls the "Hinoki binding"
+app (`hinoki-binding/app/src/call.h`), which asks the user nothing more and
+takes over the link with a protocol of its own
+(`hinoki-binding/app/src/session.h`). The host opens the link again after about
+three seconds, when that app is up. When the proof is done or refused, the Zcash
+app closes.
