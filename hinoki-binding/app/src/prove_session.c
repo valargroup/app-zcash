@@ -327,14 +327,15 @@ uint16_t session_run(const key_switch_t* key_switch, bool* proved) {
       .pass = PIC(on_pass),
   };
   stack_paint();
+  explicit_bzero(&input, sizeof(input));
+  memcpy(input.extra, key_switch->nullifier, sizeof(key_switch->nullifier));
+  memcpy(input.signed_message, key_switch->sighash, sizeof(input.signed_message));
   if (spending_key(input.key) || witness_start(&input)) {
     return FAILED_KEY;
   }
   asks = percent_shown = 0;
   stage_now = PROVE_STAGES;
   show_progress(0);
-  memcpy(input.extra, key_switch->public_key, sizeof(input.extra));
-  memcpy(input.signed_message, key_switch->sighash, sizeof(input.signed_message));
   cx_trng_get_random_data((uint8_t*)&seeds, sizeof(seeds));
   prove_seeds(&input, &seeds);
   int failed = prove_run(&memory, &input, &seeds, &link);
