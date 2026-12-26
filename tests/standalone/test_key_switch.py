@@ -15,13 +15,13 @@ from ragger.navigator import NavigateWithScenario, NavInsID
 MORE_PIECES = 0x00
 LAST_PIECE = 0x01
 
-MAGIC_AND_VERSION = b"HWKS\x05"
+MAGIC_AND_VERSION = b"HWKS\x08"
 PREPARE_REQUEST = MAGIC_AND_VERSION + b"\x01"
 KEY_SWITCH_REQUEST = MAGIC_AND_VERSION + b"\x03"
-MAX_REQUEST_SIZE = 4608
+MAX_REQUEST_SIZE = 6477
 
 # Account 0 of the emulator's seed, as the `orchard` crate derives it.
-COMMITMENT_TRAPDOOR = bytes.fromhex(
+TRAPDOOR_SECRET = bytes.fromhex(
     "ec88c6a52bc3cf7c37ca39accff8837771ec975a732ff23b9c354f43d5c299f2"
 )
 BONSAI_PUBLIC_KEY = bytes.fromhex(
@@ -70,7 +70,7 @@ def test_key_switch_prepare(backend: BackendInterface, scenario_navigator: Navig
         answer_prepare(scenario_navigator, approve=True)
     response = backend.last_async_response
     assert response is not None
-    assert response.data == COMMITMENT_TRAPDOOR + BONSAI_PUBLIC_KEY
+    assert response.data == TRAPDOOR_SECRET + BONSAI_PUBLIC_KEY
 
 
 def test_key_switch_prepare_rejected(backend: BackendInterface, scenario_navigator: NavigateWithScenario) -> None:
@@ -88,7 +88,7 @@ def test_key_switch_prepare_rejected(backend: BackendInterface, scenario_navigat
     [
         b"",
         MAGIC_AND_VERSION,
-        b"HWKS\x04\x01",
+        b"HWKS\x05\x01",
         MAGIC_AND_VERSION + b"\x04",
         PREPARE_REQUEST + b"\x00",
         KEY_SWITCH_REQUEST + (1).to_bytes(4, "little"),

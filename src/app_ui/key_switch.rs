@@ -3,13 +3,14 @@ use alloc::vec::Vec;
 use ledger_device_sdk::io::Comm;
 use ledger_device_sdk::nbgl::{Field, NbglChoice, NbglReview};
 use ledger_device_sdk::sys::nbgl_useCaseSpinner;
+use orchard::keys::Scope;
 use zcash_address::unified::{Address as UnifiedAddress, Encoding, Receiver, Revision, Uitem};
 
 use crate::AppSW;
 use crate::app_ui::load_glyph;
 use crate::app_ui::sign::{REVIEW_TITLES_HEAP, format_zec_amount, review_build_heap, try_format};
 use crate::consts::ZCASH_NETWORK;
-use crate::key_switch::{Payee, Review};
+use crate::key_switch::Review;
 use crate::utils::{HexSlice, ensure_heap_headroom};
 
 /// Asks whether to share what the wallet needs to build a key switch. That lets a wallet with the
@@ -61,16 +62,16 @@ pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, Ap
         ));
     }
     for (i, output) in review.outputs.iter().enumerate() {
-        let name = match output.payee {
-            Payee::Change => "Keep",
-            Payee::Own => "Pay yourself",
+        let name = match output.scope {
+            Scope::Internal => "Keep",
+            Scope::External => "Pay yourself",
         };
         rows.push((
             try_format(format_args!("{} (output {})", name, i + 1))?,
             format_zec_amount(output.value)?,
         ));
         // An address of the account that no wallet shows its user tells them nothing.
-        if output.payee != Payee::Change {
+        if output.scope == Scope::External {
             let address = UnifiedAddress::try_from_items(
                 Revision::R0,
                 alloc::vec![Uitem::Data(Receiver::Orchard(output.address))],
@@ -96,7 +97,7 @@ pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, Ap
     ));
     rows.push((
         try_format(format_args!("Bonsai key"))?,
-        try_format(format_args!("{}", HexSlice(&review.to_prove.public_key)))?,
+        try_format(format_args!("{}", HexSlice(&review.public_key)))?,
     ));
 
     let mut fields = Vec::new();
@@ -109,7 +110,7 @@ pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, Ap
     Ok(NbglReview::new()
         .titles(
             "Review key switch",
-            "This adds a Bonsai key. Your recovery phrase still controls your funds.",
+            "This moves your funds to a Bonsai key from your recovery phrase.",
             "Sign key switch?",
         )
         .glyph(load_glyph())
