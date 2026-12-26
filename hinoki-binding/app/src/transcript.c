@@ -1,6 +1,7 @@
 #include "transcript.h"
 
 #include "field.h"
+#include "os_utils.h"
 
 enum { WORK_BITS = 10 };  // The zero bits a round's proof of work starts with.
 
@@ -54,8 +55,11 @@ void transcript_small(transcript_t* t, uint64_t out[2]) {
 // Finds the first nonce whose hash after what `work` has taken is zero at the bits `zero` of its
 // first eight bytes, and has the transcript take it.
 static uint64_t search(transcript_t* t, const blake2s_t* work, uint64_t zero) {
-  uint64_t nonce = 0;
-  for (;; nonce++) {
+  uint64_t nonce;
+  // The nonce is sent. Cleared twice, it can't start as what the stack held, which may be secret,
+  // if one instruction is skipped.
+  explicit_bzero(&nonce, sizeof(nonce));
+  for (nonce = 0;; nonce++) {
     blake2s_t h = *work;
     uint64_t hash[4];
     blake2s_update(&h, &nonce, sizeof(nonce));
