@@ -1,32 +1,17 @@
-// The proof's transcript: one running BLAKE3 hash that takes every message and gives every
-// challenge, as the prover's `Blake3Transcript`.
-//
-// blake3_chunk.c hashes an input of one chunk. A transcript runs to hundreds of chunks and is
-// read between them, so this keeps BLAKE3's tree as it grows: the chunk being filled, and a
-// chaining value for each subtree that is whole. Everything a transcript takes is in the proof,
-// so nothing here is secret.
+// The proof's transcript: one running BLAKE2s hash that takes every message and gives every
+// challenge, as the prover's `Blake2sTranscript`. Everything it takes is in the proof, so nothing
+// here is secret.
 
 #ifndef TRANSCRIPT_H
 #define TRANSCRIPT_H
 
 #include <stdint.h>
 
-#include "blake3_chunk.h"
+#include "blake2s.h"
 
-enum { TRANSCRIPT_LEVELS = 12 };  // Room for 2^12 chunks, 4 MB.
+typedef blake2s_t transcript_t;
 
-typedef struct {
-  blake3_chunk_t mode;
-  uint32_t chain[8];   // The chaining value of the chunk being filled.
-  uint32_t block[16];  // The chunk's last block, with zeros after its bytes.
-  uint32_t filled;     // The bytes in the block.
-  uint32_t blocks;     // The chunk's blocks before it.
-  uint32_t chunks;     // The chunks before this one.
-  uint32_t height;     // The subtrees kept, one for each one bit of `chunks`.
-  uint32_t subtrees[TRANSCRIPT_LEVELS][8];
-} transcript_t;
-
-// Starts a transcript under the key that `domain` gives.
+// Starts a transcript in the domain `domain`.
 void transcript_start(transcript_t* t, const char* domain);
 
 // Takes a message, as the prover's `absorb_slice`.
@@ -50,7 +35,7 @@ void transcript_small(transcript_t* t, uint64_t out[2]);
 uint64_t transcript_work(transcript_t* t);
 
 // Finds and takes the nonce of the opening's proof of work, the hash that starts with `bits`
-// zero bits, as the prover's `Blake3Transcript::grind`.
+// zero bits, as the prover's `Blake2sTranscript::grind`.
 uint64_t transcript_grind(transcript_t* t, uint32_t bits);
 
 #endif

@@ -39,7 +39,7 @@ typedef enum {
 // A run's seeds, all of them secret but `commit.mixer`.
 typedef struct {
   commit_seeds_t commit;
-  uint8_t salts[32];  // The seed of the salts of the opening's second tree.
+  blake2x_t salts;    // The salts of the opening's second tree.
   uint8_t check[32];  // The key of the check of the host's weights.
   uint8_t tags[32];   // The key of the tags on what the host keeps.
 } prove_seeds_t;
@@ -118,8 +118,9 @@ _Static_assert(BIT_STAGE_OUT <= BITZ_STAGE_OUT && BINARY_STAGE_OUT <= BITZ_STAGE
                "a pass's bytes fit");
 
 // Writes the proof for `input` through `link`. Returns 0, or one more than the stage that
-// stopped: a call failed, or the host's data did not pass a check. Clears `p` either way.
-int prove_run(prove_t* p, const witness_input_t* input, const prove_seeds_t* seeds,
+// stopped: a call failed, or the host's data did not pass a check. Clears `p` either way. The
+// seeds are not good for another run: the secret ones are now their streams.
+int prove_run(prove_t* p, const witness_input_t* input, prove_seeds_t* seeds,
               const prove_link_t* link);
 
 #endif

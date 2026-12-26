@@ -8,14 +8,14 @@
 #ifndef COMMIT_ROOT_H
 #define COMMIT_ROOT_H
 
-#include "blake3_chunk.h"
+#include "blake2s.h"
 #include "commit_rows.h"
 #include "host_data.h"
 
 enum { COMMIT_ROOT_LEVELS = 13 };  // The tree's height over the code's 8,192 rows.
 
 typedef struct {
-  blake3_chunk_t salts, leaf, node;
+  const blake2x_t* salts;
   uint32_t rows;   // The rows taken.
   uint32_t lanes;  // The words of a row.
   // For an opening: the rows whose paths are opened, in order, and where the hashes beside
@@ -30,8 +30,9 @@ typedef struct {
   uint8_t waiting[COMMIT_ROOT_LEVELS + 1][32];
 } commit_root_t;
 
-// Starts a tree over rows of `lanes` words, COMMIT_LANES at most, whose salts come from `seed`.
-void commit_root_start(commit_root_t* r, const uint8_t seed[32], uint32_t lanes);
+// Starts a tree over rows of `lanes` words, COMMIT_LANES at most, whose salts are `salts`, which
+// is read until the root is taken.
+void commit_root_start(commit_root_t* r, const blake2x_t* salts, uint32_t lanes);
 
 // Has the tree hand the host the hashes that a verifier needs beside the paths of the rows
 // `opened`, which are in order and read until the root is taken. A tree meets them in another

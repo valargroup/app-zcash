@@ -24,10 +24,10 @@
 // word additions' addresses and then a run of the rest's.
 enum { PROJECT_WORDS = PROJECT_WORDS_END - PROJECT_FIRST, PROJECT_SPANS = 432 };
 
-// What the stage leaves. The target and the seed are public.
+// What the stage leaves. The target and the weights are public.
 typedef struct {
-  gf_t target;       // The binary stage's target with the forms' constants and the bindings'.
-  uint8_t seed[32];  // The key of the bindings' weights.
+  gf_t target;        // The binary stage's target with the forms' constants and the bindings'.
+  blake2x_t weights;  // The bindings' weights.
   // The check's secret key, and what the slots' weights must sum to, each times the key to
   // the power of the slot's address, for the equations to hold. The ring switch's first read
   // of the weights must sum to it: see slot_digest_t.

@@ -11,6 +11,7 @@
 
 #include <stdint.h>
 
+#include "blake2s.h"
 #include "commit_layout.h"
 #include "commit_rows.h"
 #include "witness_bits.h"
@@ -23,15 +24,19 @@ enum {
   COMMIT_MIXED = COMMIT_DATA - COMMIT_DATA % COMMIT_FINAL_LANES,
 };
 
-// The seeds, in the order the prover draws them. All but the mixer's are secret.
+// The seeds, in the order the prover draws them. All but the mixer's are secret, and a run turns
+// each of those into its stream before it reads one (commit_seeds_open).
 typedef struct {
-  uint8_t tail[32];    // The bridge's pads.
-  uint8_t pallas[32];  // The Pallas pads among them.
-  uint8_t masks[32];
+  blake2x_t tail;    // The bridge's pads.
+  blake2x_t pallas;  // The Pallas pads among them.
+  blake2x_t masks;
   uint8_t mixer[32];  // Which pad each word takes and its scale. The proof carries this seed.
-  uint8_t pads[32];
-  uint8_t salts[32];  // The salts of the tree's leaves.
+  blake2x_t pads;
+  blake2x_t salts;  // The salts of the tree's leaves.
 } commit_seeds_t;
+
+// Turns the secret seeds into their streams, in place. The functions below take the streams.
+void commit_seeds_open(commit_seeds_t* seeds);
 
 // Takes a part of the message's word `at`. Parts of a word add up.
 typedef void (*commit_put_t)(void* to, uint32_t at, gf_t word);

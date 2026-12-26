@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <string.h>
 
-#include "blake3_chunk.h"
+#include "blake2s.h"
 #include "os_utils.h"
 
 // The input's bytes that tell a run's from another's: all but what witness_start adds.
@@ -11,24 +11,24 @@ enum { INPUT = 32 + WITNESS_EXTRA + 32 };
 _Static_assert(offsetof(witness_input_t, signed_message) + 32 == INPUT, "an input is its bytes");
 
 void prove_seeds(const witness_input_t* input, prove_seeds_t* seeds) {
-  uint8_t* const secret[] = {seeds->commit.tail, seeds->commit.pallas, seeds->commit.masks,
-                             seeds->commit.pads, seeds->commit.salts,  seeds->salts,
-                             seeds->check,       seeds->tags};
-  blake3_chunk_t mode;
+  void* const secret[] = {&seeds->commit.tail, &seeds->commit.pallas, &seeds->commit.masks,
+                          &seeds->commit.pads, &seeds->commit.salts,  &seeds->salts,
+                          seeds->check,        seeds->tags};
+  blake2s_t h;
   uint8_t key[32];
-  // As halo2's `device_seed` hashes: the seed's number in eight bytes, then its draw.
-  uint8_t drawn[8 + 32] = {0};
-  blake3_chunk_derived(&mode, "zcash/ledger-hinoki/device-seed/v1");
-  blake3_chunk_output(&mode, (const uint8_t*)input, INPUT, 0, key, sizeof(key));
-  blake3_chunk_keyed(&mode, key);
+  blake2s_domain(&h, "zcash/ledger-hinoki/device-seed/v1");
+  blake2s_update(&h, input, INPUT);
+  blake2s_end(&h, key);
   for (uint32_t i = 0; i < sizeof(secret) / sizeof(secret[0]); i++) {
-    drawn[0] = (uint8_t)i;
-    memcpy(drawn + 8, secret[i], 32);
-    blake3_chunk_output(&mode, drawn, sizeof(drawn), 0, secret[i], 32);
+    // As halo2's `device_seed` hashes: the seed's number in eight bytes, then its draw.
+    const uint32_t number[2] = {i};
+    blake2s_keyed(&h, key);
+    blake2s_update(&h, number, sizeof(number));
+    blake2s_update(&h, secret[i], 32);
+    blake2s_end(&h, secret[i]);
   }
-  explicit_bzero(&mode, sizeof(mode));
+  explicit_bzero(&h, sizeof(h));
   explicit_bzero(key, sizeof(key));
-  explicit_bzero(drawn, sizeof(drawn));
 }
 
 // Hands the link the bytes a pass wrote, if any, and counts them. Returns 0, or 1 to stop.
@@ -61,7 +61,7 @@ static int unseeded(const prove_seeds_t* seeds) {
 // glitch kept its counter from moving would send a second value under it, and the two give
 // their difference away. So the passes are counted here too, and before a pass's bytes leave,
 // the stage's own state must be at that count.
-static int stages(prove_t* p, const witness_input_t* input, const prove_seeds_t* seeds,
+static int stages(prove_t* p, const witness_input_t* input, prove_seeds_t* seeds,
                   const prove_link_t* link) {
   const commit_seeds_t* commit = &seeds->commit;
   const host_data_t* host = &link->host;
@@ -83,6 +83,8 @@ static int stages(prove_t* p, const witness_input_t* input, const prove_seeds_t*
   if (unseeded(seeds)) {
     return 1 + PROVE_COMMIT;
   }
+  commit_seeds_open(&seeds->commit);
+  blake2x_open(&seeds->salts, BLAKE2X_SALTS);
 
   commit_stage_t* committing = &p->rest.claims.stage.commit;
   commit_stage_start(committing, commit);
@@ -171,7 +173,7 @@ static int stages(prove_t* p, const witness_input_t* input, const prove_seeds_t*
   // the rows it opens, so each has to start further on than the last did, and a phase or a
   // fold at its first step: a fold that starts later leaves out its pads.
   open_stage_start(&p->rest.open, &p->first.trace, p->root, commit->mixer, p->values,
-                   seeds->salts, host, seeds->tags);
+                   &seeds->salts, host, seeds->tags);
   uint32_t at = 0, last;
   do {
     length = 0;
@@ -192,7 +194,7 @@ static int stages(prove_t* p, const witness_input_t* input, const prove_seeds_t*
   return result == OPEN_STAGE_DONE ? 0 : 1 + PROVE_OPEN;
 }
 
-int prove_run(prove_t* p, const witness_input_t* input, const prove_seeds_t* seeds,
+int prove_run(prove_t* p, const witness_input_t* input, prove_seeds_t* seeds,
               const prove_link_t* link) {
   int result = stages(p, input, seeds, link);
   explicit_bzero(p, sizeof(*p));

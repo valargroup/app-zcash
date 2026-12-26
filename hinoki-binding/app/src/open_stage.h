@@ -55,7 +55,7 @@ typedef struct {
   const uint8_t* key;  // Of the host's tags.
   // The roots of the two levels' trees, which a second run of each tree must give again.
   uint8_t root[2][32];
-  uint8_t salts[32];   // The seed of the second tree's salts. Secret.
+  blake2x_t salts;     // The second tree's salts. Secret.
   // The values that bind the level's message, and for the second level their points.
   gf_t pins[COMMIT_BIND_SAMPLES];
   gf_t pin_points[COMMIT_BIND_SAMPLES];
@@ -109,11 +109,11 @@ typedef struct {
 } open_stage_t;
 
 // Starts the opening for the trace packing's claim, the commitment's root, the mixer's seed
-// and the binding values. `salts` is a new seed, for the salts of the second level's tree.
+// and the binding values. `salts` is the salts of the second level's tree.
 // `key` is the key of the host's tags.
 void open_stage_start(open_stage_t* s, const trace_claim_t* claim, const uint8_t root[32],
                       const uint8_t mixer[32], const uint8_t values[32],
-                      const uint8_t salts[32], const host_data_t* host, const uint8_t key[32]);
+                      const blake2x_t* salts, const host_data_t* host, const uint8_t key[32]);
 
 // Runs the next pass, with the key and the seeds the commit stage had. Sets `out` and `length`
 // to the bytes of the opening's proof that the pass made, which follow the earlier passes'.

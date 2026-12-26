@@ -7,7 +7,7 @@
 void commit_stage_start(commit_stage_t* s, const commit_seeds_t* seeds) {
   memset(s, 0, sizeof(*s));
   commit_basis_start(&s->basis);
-  commit_root_start(&s->root, seeds->salts, COMMIT_LANES);
+  commit_root_start(&s->root, &seeds->salts, COMMIT_LANES);
 }
 
 commit_stage_result_t commit_stage_pass(commit_stage_t* s, const witness_input_t* input,
