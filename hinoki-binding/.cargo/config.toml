@@ -1,0 +1,5 @@
+# Cargo reads every .cargo/config.toml from here up. In the Zcash app's repository the one
+# above this folder sets the app's own release profile, which would replace the level in
+# probe/Cargo.toml. This puts it back. The build scripts clear that file's flags themselves.
+[profile.release]
+opt-level = 3

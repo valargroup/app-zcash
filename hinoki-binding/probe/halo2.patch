@@ -1,0 +1,923 @@
+diff --git a/crates/hinoki/src/circuit/relation/mod.rs b/crates/hinoki/src/circuit/relation/mod.rs
+index a07c8f3..1f4eeb8 100644
+--- a/crates/hinoki/src/circuit/relation/mod.rs
++++ b/crates/hinoki/src/circuit/relation/mod.rs
+@@ -332,6 +332,52 @@ enum Step {
+     Select(u32),
+ }
+ 
++/// Ledger: a step of the witness program: the bits its value is written to, and how the value
++/// is made. See [`Relation::witness_steps`].
++#[allow(missing_docs)]
++#[derive(Debug)]
++pub struct WitnessStep {
++    pub bit: usize,
++    pub width: usize,
++    pub kind: WitnessStepKind,
++}
++
++/// Ledger: a field element's bytes, and a sum of earlier steps' values times such weights.
++pub type WitnessForm = Vec<(usize, [u8; 32])>;
++
++/// Ledger: how a step of the witness program makes its value.
++#[allow(missing_docs)]
++#[derive(Debug)]
++pub enum WitnessStepKind {
++    /// The next advice cell the prover reads.
++    Read,
++    /// A cell of the instance.
++    Public { column: usize, row: usize },
++    /// A constant, a form, and products of forms, each product with a weight.
++    Evaluate {
++        constant: [u8; 32],
++        linear: WitnessForm,
++        products: Vec<([u8; 32], Vec<WitnessForm>)>,
++    },
++    /// Bits written already, read back as a value.
++    View,
++    /// A bit product or a lookup's selector.
++    Other,
++}
++
++/// Ledger: an equation of the gate relation. Its constant, its form and its products of two
++/// forms, each product with a weight, sum to zero, or to the instance cell at the column and
++/// row of `public`. Values are named as a [`WitnessStep`]'s are. The prover takes the products
++/// in the order of the equations.
++#[allow(missing_docs)]
++#[derive(Debug)]
++pub struct GateEquation {
++    pub constant: [u8; 32],
++    pub linear: WitnessForm,
++    pub products: Vec<([u8; 32], [WitnessForm; 2])>,
++    pub public: Option<(usize, usize)>,
++}
++
+ #[cfg_attr(
+     any(feature = "device-key", feature = "device-prover"),
+     derive(serde::Serialize, serde::Deserialize)
+@@ -830,6 +876,118 @@ impl Relation {
+         })
+     }
+ 
++    /// Ledger: the witness program as plain data, for `hinoki-probe` to write the app's tables
++    /// from. A value is named by the index of the step that made it.
++    pub(crate) fn witness_steps(&self) -> Vec<WitnessStep> {
++        let mut made = vec![usize::MAX; self.slots.len()];
++        let form = |made: &[usize], terms: &[(Var, Fp)]| -> WitnessForm {
++            terms
++                .iter()
++                .map(|&(var, weight)| (made[var as usize], weight.to_repr()))
++                .collect()
++        };
++        let mut steps = Vec::with_capacity(self.steps.len());
++        for (index, step) in self.steps.iter().enumerate() {
++            let (var, kind) = match step {
++                Step::Read(var, cell) if (*cell as usize) < self.advice_len => {
++                    (*var, WitnessStepKind::Read)
++                }
++                Step::Read(var, cell) => {
++                    let index = *cell as usize - self.advice_len;
++                    let kind = WitnessStepKind::Public {
++                        column: index / self.rows,
++                        row: index % self.rows,
++                    };
++                    (*var, kind)
++                }
++                Step::Packed(var) => (*var, WitnessStepKind::View),
++                Step::Evaluate(var, poly) => {
++                    let poly = &self.witness_polys[*poly as usize];
++                    let products = poly
++                        .products
++                        .iter()
++                        .map(|term| {
++                            let forms = term.forms().map(|terms| form(&made, terms)).collect();
++                            (term.coefficient.to_repr(), forms)
++                        })
++                        .collect();
++                    let kind = WitnessStepKind::Evaluate {
++                        constant: poly.constant.to_repr(),
++                        linear: form(&made, &poly.linear),
++                        products,
++                    };
++                    (*var, kind)
++                }
++                Step::BitProduct { output, .. } => (*output, WitnessStepKind::Other),
++                Step::Select(_) => {
++                    steps.push(WitnessStep {
++                        bit: 0,
++                        width: 0,
++                        kind: WitnessStepKind::Other,
++                    });
++                    continue;
++                }
++            };
++            made[var as usize] = index;
++            let slot = self.slots[var as usize];
++            steps.push(WitnessStep {
++                bit: slot.bit,
++                width: slot.width,
++                kind,
++            });
++        }
++        steps
++    }
++
++    /// Ledger: the gate equations as plain data, in the prover's order, for `hinoki-probe` to
++    /// write the app's tables from. `None` for a relation with bit products, selections, a
++    /// product of more than two forms or products out of their equations' order, which the
++    /// app's code does not follow.
++    pub(crate) fn gate_equations(&self) -> Option<Vec<GateEquation>> {
++        if !self.bit_products.is_empty()
++            || !self.selections.is_empty()
++            || !self.products.is_sorted_by_key(|product| product.equation)
++        {
++            return None;
++        }
++        let mut made = vec![usize::MAX; self.slots.len()];
++        for (index, step) in self.steps.iter().enumerate() {
++            match step {
++                Step::Read(var, _) | Step::Packed(var) | Step::Evaluate(var, _) => {
++                    made[*var as usize] = index;
++                }
++                Step::BitProduct { .. } | Step::Select(_) => return None,
++            }
++        }
++        let form = |range: &Range<usize>| -> WitnessForm {
++            self.terms(range)
++                .map(|(var, weight)| (made[var as usize], weight.to_repr()))
++                .collect()
++        };
++        let mut equations: Vec<_> = self
++            .equations
++            .iter()
++            .map(|equation| GateEquation {
++                constant: self.coefficient(equation.constant).to_repr(),
++                linear: form(&equation.linear),
++                products: Vec::new(),
++                public: None,
++            })
++            .collect();
++        for product in &self.products {
++            let forms: Vec<_> = product.factors.forms().map(form).collect();
++            let weight = self.coefficient(product.factors.coefficient).to_repr();
++            equations[product.equation]
++                .products
++                .push((weight, forms.try_into().ok()?));
++        }
++        for &(equation, cell) in &self.public {
++            let index = cell as usize - self.advice_len;
++            equations[equation].public = Some((index / self.rows, index % self.rows));
++        }
++        Some(equations)
++    }
++
+     pub(crate) fn witness_from_advice(
+         &self,
+         instance: &[&[Fp]],
+@@ -918,6 +1076,40 @@ impl Relation {
+     }
+ }
+ 
++/// Ledger: for [`DeviceKey::satisfied`](crate::DeviceKey::satisfied). Halo2 has this
++/// in its tests alone.
++impl Relation {
++    /// Whether the values satisfy every equation.
++    pub(crate) fn satisfied(&self, values: &[Fp], instance: &[&[Fp]]) -> bool {
++        let mut equations = self
++            .equations
++            .iter()
++            .map(|equation| {
++                self.coefficient(equation.constant)
++                    + linear_value(self.terms(&equation.linear), values)
++            })
++            .collect::<Vec<_>>();
++        for &(equation, cell) in &self.public {
++            equations[equation] -= self.public_cell(instance, cell);
++        }
++        for product in &self.products {
++            equations[product.equation] += product.factors.forms().fold(
++                self.coefficient(product.factors.coefficient),
++                |value, form| value * linear_value(self.terms(form), values),
++            );
++        }
++        for product in &self.bit_products {
++            equations[product.equation] += values[product.left as usize]
++                * values[product.right as usize]
++                - values[product.output as usize];
++        }
++        for selection in &self.selections {
++            selection.evaluate(&mut equations, values);
++        }
++        equations.iter().all(|&equation| equation == Fp::ZERO)
++    }
++}
++
+ #[cfg(feature = "std")]
+ impl Compiler {
+     fn bind_binary(&mut self, bindings: Vec<(usize, usize, Atom)>) -> Result<(), &'static str> {
+diff --git a/crates/hinoki/src/circuit/relation/split_lookup.rs b/crates/hinoki/src/circuit/relation/split_lookup.rs
+index f822512..621587e 100644
+--- a/crates/hinoki/src/circuit/relation/split_lookup.rs
++++ b/crates/hinoki/src/circuit/relation/split_lookup.rs
+@@ -87,7 +87,7 @@ impl SplitSelection {
+         }
+     }
+ 
+-    #[cfg(test)]
++    // Ledger: halo2 has this in its tests alone.
+     pub(super) fn evaluate(&self, equations: &mut [Fp], witness: &[Fp]) {
+         let value = |slot: Option<Var>| slot.map_or(Fp::ZERO, |slot| witness[slot as usize]);
+         // Each Boolean-index indicator is a linear form in subset monomials.
+diff --git a/crates/hinoki/src/lib.rs b/crates/hinoki/src/lib.rs
+index e195844..df5c589 100644
+--- a/crates/hinoki/src/lib.rs
++++ b/crates/hinoki/src/lib.rs
+@@ -49,6 +49,7 @@ pub use circuit::layout::CellAddress;
+ pub use circuit::synthesis::{CircuitLayout, advice_column_index};
+ pub use instance::{InstanceShape, InstanceValue};
+ pub use lowmem::DeviceKey;
++pub use lowmem::{GateEquation, WitnessStep, WitnessStepKind};
+ #[cfg(feature = "device-prover")]
+ pub use lowmem::{Device, DeviceAdvice};
+ #[cfg(feature = "std")]
+diff --git a/crates/hinoki/src/lowmem/compact.rs b/crates/hinoki/src/lowmem/compact.rs
+index a23280d..cc03ccc 100644
+--- a/crates/hinoki/src/lowmem/compact.rs
++++ b/crates/hinoki/src/lowmem/compact.rs
+@@ -134,6 +134,183 @@ impl core::fmt::Debug for CompactBinary {
+     }
+ }
+ 
++// Ledger: the app reads the schedule from its host as a stream of whole steps, so that it never
++// holds a decoded frame. hinoki-probe writes that stream with this.
++//
++// The stream is a sequence of records, each led by a varint whose low bits say what it is:
++//
++// - A gate, a product gate or a derivation: the low two bits are the step's tag less one, and
++//   the rest is its first form's constant bit and then its length. The form's wires follow. A
++//   product gate has two more forms, each a varint of its length and constant bit, then wires.
++// - An addition (low three bits 3): its output, width, carry width and operand count, then its
++//   bits as runs. A run's varint holds whether it is of slots, a constant's value or whether
++//   the slots are inverted, and from the third bit its length. A run of slots then gives the
++//   distance of its first slot below the output, and each next bit is the next slot.
++// - A repeat (low three bits 7): the fourth bit is the period less one, and the rest a count.
++//   Each of the next `count` steps has the wires of the step `period` back among those that
++//   were not additions, at the same distances from its own counters.
++//
++// A slot wire is its distance below the step's reference: a gate's output, or for a derivation
++// the last slot written. A derived wire is its distance below the count of derived wires so
++// far. No step carries its counters: gates, products and derived wires are numbered in order,
++// and a gate writes the slot after the last one written.
++
++/// The low bits of a repeat record.
++const REPEAT: u64 = 7;
++
++/// Writes the step stream, a step at a time.
++#[derive(Default)]
++struct StepWriter {
++    out: Vec<u8>,
++    gate: u32,
++    product: u32,
++    derived: u32,
++    last_output: u32,
++    /// The records of the last two steps that were not additions, the later one first.
++    recent: [Vec<u8>; 2],
++    /// A repeat not written yet: its count, and whether its period is two.
++    repeat: u64,
++    alternate: bool,
++}
++
++impl StepWriter {
++    /// Writes the repeat that is waiting, if there is one.
++    fn flush(&mut self) {
++        if self.repeat != 0 {
++            varint(
++                &mut self.out,
++                REPEAT | u64::from(self.alternate) << 3 | self.repeat << 4,
++            );
++            self.repeat = 0;
++        }
++    }
++
++    /// Appends a form to `record`: its length and constant, shifted over `tag` if it is the
++    /// step's first, then its wires.
++    fn form(
++        &self,
++        record: &mut Vec<u8>,
++        steps: &Steps,
++        reference: u32,
++        form: Form,
++        tag: Option<u8>,
++    ) {
++        let header = u64::from(form.len) << 1 | u64::from(form.constant);
++        varint(
++            record,
++            tag.map_or(header, |tag| header << 2 | u64::from(tag - 1)),
++        );
++        for &wire in steps.wires(form) {
++            if wire & DERIVED != 0 {
++                varint(
++                    record,
++                    u64::from(self.derived - 1 - (wire & !DERIVED)) << 1 | 1,
++                );
++            } else {
++                varint(record, zigzag(i64::from(reference) - i64::from(wire)) << 1);
++            }
++        }
++    }
++
++    /// Writes a step. The counters a step no longer carries have to run as the app's reader assumes.
++    fn step(&mut self, steps: &Steps, step: Step) {
++        let mut record = Vec::new();
++        match step {
++            Step::Addition {
++                output,
++                width,
++                carry_width,
++                operands,
++                start,
++            } => {
++                self.flush();
++                for value in [
++                    u32::from(ADDITION - 1),
++                    output,
++                    width,
++                    carry_width,
++                    operands,
++                ] {
++                    varint(&mut self.out, value.into());
++                }
++                let bits = &steps.bits[start as usize..][..(width * operands) as usize];
++                let continues = |pair: &[Bit]| match (pair[0], pair[1]) {
++                    (Bit::Constant(a), Bit::Constant(b)) => a == b,
++                    (
++                        Bit::Witness {
++                            slot: a,
++                            inverted: x,
++                        },
++                        Bit::Witness {
++                            slot: b,
++                            inverted: y,
++                        },
++                    ) => a + 1 == b && x == y,
++                    _ => false,
++                };
++                for run in bits.chunk_by(|&a, &b| continues(&[a, b])) {
++                    let len = (run.len() as u64) << 2;
++                    match run[0] {
++                        Bit::Constant(value) => varint(&mut self.out, len | u64::from(value) << 1),
++                        Bit::Witness { slot, inverted } => {
++                            varint(&mut self.out, len | u64::from(inverted) << 1 | 1);
++                            varint(&mut self.out, zigzag(i64::from(output) - i64::from(slot)));
++                        }
++                    }
++                }
++                self.last_output = output + width + carry_width - 1;
++                return;
++            }
++            Step::Derived { index, form } => {
++                assert_eq!(index, self.derived, "derived wires are numbered in order");
++                self.form(&mut record, steps, self.last_output, form, Some(DERIVATION));
++                self.derived += 1;
++            }
++            Step::Gate {
++                index,
++                output,
++                linear,
++                factors,
++            } => {
++                assert_eq!(index, self.gate, "gates are numbered in order");
++                assert_eq!(output, self.last_output + 1, "a gate writes the next slot");
++                let tag = if factors.is_some() {
++                    PRODUCT_GATE
++                } else {
++                    GATE
++                };
++                self.form(&mut record, steps, output, linear, Some(tag));
++                if let Some((product, left, right)) = factors {
++                    assert_eq!(product, self.product, "products are numbered in order");
++                    self.form(&mut record, steps, output, left, None);
++                    self.form(&mut record, steps, output, right, None);
++                    self.product += 1;
++                }
++                self.gate += 1;
++                self.last_output = output;
++            }
++        }
++        if self.repeat != 0 && self.recent[usize::from(self.alternate)] != record {
++            self.flush();
++        }
++        if self.repeat == 0 {
++            match self.recent.iter().position(|recent| *recent == record) {
++                Some(which) => self.alternate = which == 1,
++                None => {
++                    self.out.extend(&record);
++                    self.recent.swap(0, 1);
++                    self.recent[0] = record;
++                    return;
++                }
++            }
++        }
++        self.repeat += 1;
++        if self.alternate {
++            self.recent.swap(0, 1);
++        }
++    }
++}
++
+ #[cfg(feature = "device-key")]
+ fn varint(out: &mut Vec<u8>, mut value: u64) {
+     while value >= 0x80 {
+@@ -729,6 +906,27 @@ impl CompactBinary {
+         Ok(())
+     }
+ 
++    /// Ledger: puts back the frames that [`CompactBinary::take_frames`] moved out, laid out as it
++    /// writes them.
++    pub(crate) fn put_frames(&mut self, frames: &[u8]) {
++        let (lengths, mut frames) = frames[4..].split_at(4 * self.chunks.len());
++        for (chunk, length) in self.chunks.iter_mut().zip(lengths.chunks_exact(4)) {
++            let length = u32::from_le_bytes(length.try_into().expect("four bytes"));
++            let (frame, rest) = frames.split_at(length as usize);
++            chunk.frame = frame.into();
++            frames = rest;
++        }
++    }
++
++    /// Ledger: the schedule as the step stream, every step in evaluation order.
++    pub(crate) fn step_stream(&self) -> Vec<u8> {
++        let mut writer = StepWriter::default();
++        self.for_each_forward(|steps, step| writer.step(steps, step))
++            .expect("the key's own frames decode");
++        writer.flush();
++        writer.out
++    }
++
+     /// Visit every step in evaluation order. Fails at the first chunk whose
+     /// frame doesn't come back, after visiting the chunks before it.
+     pub(crate) fn for_each_forward(
+diff --git a/crates/hinoki/src/lowmem/mod.rs b/crates/hinoki/src/lowmem/mod.rs
+index c69980d..10df4d7 100644
+--- a/crates/hinoki/src/lowmem/mod.rs
++++ b/crates/hinoki/src/lowmem/mod.rs
+@@ -24,6 +24,7 @@ use halo2_proofs::plonk::Circuit;
+ use halo2_proofs::plonk::backend::AdviceSelection;
+ 
+ use super::{HinokiKey, HinokiProof, binary_field::F128};
++pub use super::circuit::relation::{GateEquation, WitnessStep, WitnessStepKind};
+ 
+ /// What a device lends a [`DeviceKey`] proof.
+ #[cfg(feature = "device-prover")]
+@@ -413,6 +414,34 @@ fn unseal(bytes: &[u8]) -> Option<(&[u8], [u8; DIGEST_BYTES])> {
+     (*ending == digest(body)).then_some((body, *ending))
+ }
+ 
++/// Ledger: where the commitment's message holds what, for `hinoki-probe layout` to write the
++/// app's commit_layout.h from. A run of threes is a range of pads or masks whose every third is
++/// the product of the two before it.
++#[allow(missing_docs)]
++#[derive(Debug)]
++pub struct CommitLayout {
++    /// The words at the message's end that hold data, and the mixer's lanes.
++    pub data_words: usize,
++    pub final_lanes: usize,
++    /// The bytes that name the commitment's policy to a transcript.
++    pub frame: [u8; 6],
++    /// Of the data's words: the first the bridge pads, the first that pads a round and how
++    /// many do, and the first of a Pallas pad, which is two words.
++    pub tail: usize,
++    pub rounds: usize,
++    pub round_count: usize,
++    pub pallas: usize,
++    /// The Pallas pads and their runs of threes.
++    pub pallas_count: usize,
++    pub pallas_triples: [(usize, usize); 2],
++    /// The first mask among the data's words, the masks and their runs of threes.
++    pub masks: usize,
++    pub mask_count: usize,
++    pub mask_triples: [(usize, usize); 2],
++    /// The bytes of a nonce in the opening's streams.
++    pub work_bytes: usize,
++}
++
+ /// The prover's key in device form.
+ pub struct DeviceKey {
+     key: HinokiKey,
+@@ -493,6 +522,185 @@ impl DeviceKey {
+         unseal(bytes).map(|(_, digest)| digest)
+     }
+ 
++    /// Ledger: this key with the schedule's frames that [`DeviceKey::into_bytes_and_frames`]
++    /// moved out.
++    pub fn with_frames(mut self, frames: &[u8]) -> Self {
++        let compact = self.key.relation.binary.compact.as_mut();
++        compact.expect("a device key's schedule is compact").put_frames(frames);
++        self
++    }
++
++    /// Ledger: the binary schedule as the stream of steps the app reads.
++    pub fn step_stream(&self) -> Vec<u8> {
++        let compact = self.key.relation.binary.compact.as_ref();
++        compact.expect("a device key's schedule is compact").step_stream()
++    }
++
++    /// Ledger: the advice cells in the order the prover reads them, as columns and rows.
++    pub fn advice_cells(&self) -> Vec<(usize, usize)> {
++        let relation = &self.key.relation;
++        relation.advice_cells().map(|cell| (cell / relation.rows, cell % relation.rows)).collect()
++    }
++
++    /// Ledger: the witness program, for `hinoki-probe` to write the app's cell_steps.h from. See
++    /// [`WitnessStep`].
++    pub fn witness_steps(&self) -> Vec<WitnessStep> {
++        self.key.relation.witness_steps()
++    }
++
++    /// Ledger: the gate equations, for `hinoki-probe` to write the app's gate_steps.h from. See
++    /// [`GateEquation`].
++    pub fn gate_equations(&self) -> Option<Vec<GateEquation>> {
++        self.key.relation.gate_equations()
++    }
++
++    /// Ledger: what a proof's transcript takes from the key before the instance: the relation's
++    /// digest and the base-two logarithm of the witness grid's rows.
++    pub fn transcript_head(&self) -> ([u8; 32], usize) {
++        (self.key.circuit_digest(), self.key.shape.log_rows())
++    }
++
++    /// Ledger: the bit sumcheck's size: the base-two logarithm of the witness grid's bits, how
++    /// many of them the arithmetic slots can be in, and the bits of a bridge column's sum.
++    pub fn bit_layout(&self) -> (usize, usize, usize) {
++        let shape = self.key.shape;
++        let active = self.key.opening.active_columns() * shape.rows();
++        (shape.log_bits(), active, self.key.column_bits())
++    }
++
++    /// Ledger: the packed witness of a tape as its 64-bit words, for `hinoki-probe` to check the
++    /// app's hash_bits.c and cell_bits.c against.
++    pub fn packed_witness(
++        &self,
++        instance: &[&[Fp]],
++        inputs: &[bool],
++        tape: &[Fp],
++    ) -> Result<Vec<u64>, &'static str> {
++        if tape.len() != self.key.relation.advice_cells().count() {
++            return Err("advice tape length differs from the key's advice reads");
++        }
++        let next = core::cell::Cell::new(0);
++        let (packed, _, _) = self.key.relation.witness_from_advice(instance, inputs, |_| {
++            next.set(next.get() + 1);
++            tape[next.get() - 1]
++        })?;
++        Ok(packed.words)
++    }
++
++    /// Ledger: where the commitment's message holds what. See `CommitLayout`.
++    pub fn commit_layout(&self) -> CommitLayout {
++        let (data_words, final_lanes) = self.key.beep.mixer();
++        let ([tail, rounds, pallas, masks], pallas_count, pallas_triples) =
++            self.key.opening.pads();
++        let (mask_count, mask_triples) = self.key.binary_masks.triples();
++        CommitLayout {
++            data_words,
++            final_lanes,
++            frame: self.key.beep.frame(),
++            tail,
++            rounds,
++            round_count: 2 * self.key.shape.log_bits(),
++            pallas,
++            pallas_count,
++            pallas_triples,
++            masks,
++            mask_count,
++            mask_triples,
++            work_bytes: if self.key.relation.compact_opening_work() { 2 } else { 8 },
++        }
++    }
++
++    /// Ledger: what the opening takes from the policy at each of its two levels, and the
++    /// query work. See `Policy::opening_levels`.
++    pub fn opening_levels(&self) -> ([super::pcs::OpeningLevel; 2], usize) {
++        self.key.beep.opening_levels()
++    }
++
++    /// Ledger: the trace's mask and the dual basis of the opening's trace packing.
++    pub fn trace_basis() -> (u128, Vec<[u8; 16]>) {
++        let (trace, dual) = super::pcs::trace_basis();
++        (trace, dual.iter().map(|word| word.to_bytes()).collect())
++    }
++
++    /// The binary circuit's bits for `inputs` in slot order, each with its address in the
++    /// packed witness.
++    ///
++    /// Ledger: `hinoki-probe` checks the app's `hash_bits.c` against these.
++    pub fn binary_witness(&self, inputs: &[bool]) -> Result<Vec<(usize, bool)>, &'static str> {
++        let relation = &self.key.relation;
++        let placement = relation
++            .separated_binary
++            .as_ref()
++            .ok_or("the key's binary witness is not separated")?;
++        let bits = relation.binary.evaluate(inputs)?;
++        Ok(bits
++            .into_iter()
++            .enumerate()
++            .map(|(slot, bit)| (placement.address(slot), bit))
++            .collect())
++    }
++
++    /// The binary circuit's gates, product gates and derived wires.
++    ///
++    /// Ledger: `hinoki-probe schedule` writes the app's schedule.h from these.
++    pub fn binary_counts(&self) -> Option<[usize; 3]> {
++        let compact = self.key.relation.binary.compact.as_ref()?;
++        Some([compact.gates, compact.products, compact.derived])
++    }
++
++    /// The witness address of every slot of the binary circuit, in the slots' order.
++    ///
++    /// Ledger: `hinoki-probe witness` checks the app's hash bits come in this order.
++    pub fn binary_addresses(&self) -> Vec<u32> {
++        let relation = &self.key.relation;
++        let (Some(placement), Some(binary)) =
++            (relation.separated_binary.as_ref(), relation.binary.compact.as_ref())
++        else {
++            return Vec::new();
++        };
++        placement
++            .address_runs(binary.bits)
++            .flat_map(|(start, len)| start as u32..(start + len) as u32)
++            .collect()
++    }
++
++    /// The equalities that tie the binary circuit's bits to the rest of the witness, in order:
++    /// each one's first slot with that slot's address, its width, and what it is tied to, the
++    /// address and width of a cell's bits or a constant's bytes.
++    ///
++    /// Ledger: `hinoki-probe bindings` writes the app's table of them from these.
++    #[allow(clippy::type_complexity)]
++    pub fn binary_bindings(&self) -> Vec<(usize, usize, usize, Result<(usize, usize), [u8; 32]>)> {
++        use crate::circuit::relation::BoundBits;
++        let Some(placement) = self.key.relation.separated_binary.as_ref() else {
++            return Vec::new();
++        };
++        placement
++            .bindings
++            .iter()
++            .map(|binding| {
++                let bits = match &binding.bits {
++                    BoundBits::Cell(slot) => Ok((slot.bit, slot.width)),
++                    BoundBits::Constant(value) => Err(*value),
++                };
++                (binding.start, placement.address(binding.start), binding.width, bits)
++            })
++            .collect()
++    }
++
++    /// Whether a [`DeviceKey::prove_with_tape`] with these values would prove a true statement.
++    ///
++    /// Ledger: for checking the tape the app writes.
++    pub fn satisfied(&self, instance: &[&[Fp]], inputs: &[bool], tape: &[Fp]) -> bool {
++        let relation = &self.key.relation;
++        let next = core::cell::Cell::new(0);
++        let advice = |_| tape[next.replace(next.get() + 1)];
++        tape.len() == relation.advice_cells().count()
++            && relation
++                .witness_from_advice(instance, inputs, advice)
++                .is_ok_and(|(_, values, _)| relation.satisfied(&values, instance))
++    }
++
+     /// Splits the key into the bytes [`DeviceKey::to_bytes`] writes, with the
+     /// binary schedule's zstd frames moved out, and those frames in the form
+     /// a device build reads them back in from: the frame count, each frame's
+diff --git a/crates/hinoki/src/pcs/beep/mod.rs b/crates/hinoki/src/pcs/beep/mod.rs
+index 31f09de..7009279 100644
+--- a/crates/hinoki/src/pcs/beep/mod.rs
++++ b/crates/hinoki/src/pcs/beep/mod.rs
+@@ -62,6 +62,22 @@ pub(crate) struct Policy {
+     data_words: usize,
+ }
+ 
++/// Ledger: a level's code and what its rounds draw. See `Policy::opening_levels`.
++#[allow(missing_docs)]
++#[derive(Debug)]
++pub struct OpeningLevel {
++    /// The rows of the level's code, and how many of them are opened.
++    pub positions: usize,
++    pub queries: usize,
++    /// The bits of work before a fold's challenge and before a batch's.
++    pub fold_work: usize,
++    pub batch_work: usize,
++    /// The points each fold samples the message at.
++    pub fold_samples: Vec<usize>,
++    /// The points that bind the level's message.
++    pub binding_samples: usize,
++}
++
+ struct Security {
+     positions: usize,
+     list: usize,
+@@ -203,6 +219,44 @@ impl Policy {
+         }
+     }
+ 
++    /// Ledger: the data words at the message's end and the mixer's lanes. See
++    /// `DeviceKey::commit_layout`.
++    pub(crate) fn mixer(&self) -> (usize, usize) {
++        let layout = self.mask_layout();
++        (layout.active, layout.final_lanes)
++    }
++
++    /// Ledger: what the opening takes from the policy at each of its two levels, for
++    /// `hinoki-probe opening` to write the app's opening_layout.h from. The second is the
++    /// query work.
++    pub(crate) fn opening_levels(&self) -> ([OpeningLevel; 2], usize) {
++        let mut log = self.packed_log;
++        let levels = core::array::from_fn(|level| {
++            let params = self.params(level, log);
++            let security = self.security(&params, level);
++            let binding_samples = if level == 0 {
++                BINDING_SAMPLES
++            } else {
++                security.binding_samples(log)
++            };
++            let fold_samples = (0..self.levels[level].lanes_log)
++                .map(|_| {
++                    log -= 1;
++                    security.fold_samples(log)
++                })
++                .collect();
++            OpeningLevel {
++                positions: security.positions,
++                queries: security.queries,
++                fold_work: security.fold_work,
++                batch_work: security.batch_work,
++                fold_samples,
++                binding_samples,
++            }
++        });
++        (levels, self.query_work)
++    }
++
+     pub(super) fn initial_params(&self) -> Code {
+         self.params(0, self.packed_log)
+     }
+diff --git a/crates/hinoki/src/pcs/bitz/mod.rs b/crates/hinoki/src/pcs/bitz/mod.rs
+index 56cb28d..e6f9f86 100644
+--- a/crates/hinoki/src/pcs/bitz/mod.rs
++++ b/crates/hinoki/src/pcs/bitz/mod.rs
+@@ -153,6 +153,22 @@ impl Layout {
+         gkr::MaskLayout::new(self.shape).with_tree(arity, 1)
+     }
+ 
++    /// Ledger: of the witness's 128-bit words, the first that `pad` fills, the first of its
++    /// round pads, the first of its Pallas pads and the end, and then how many Pallas pads
++    /// there are and their runs of three. See `DeviceKey::commit_layout`.
++    pub(crate) fn pads(self) -> ([usize; 4], usize, [(usize, usize); 2]) {
++        (
++            [
++                self.first_bit / WORD_BITS,
++                self.round_start() / WORD_BITS,
++                self.pallas_start() / WORD_BITS,
++                self.end_word(),
++            ],
++            self.pallas.words(),
++            self.pallas.triples(),
++        )
++    }
++
+     pub(crate) fn pad(self, data: &Packed) -> Option<Padding> {
+         let mut witness = Packed {
+             words: data.words.clone(),
+diff --git a/crates/hinoki/src/pcs/gkr/transcript_masks.rs b/crates/hinoki/src/pcs/gkr/transcript_masks.rs
+index 57bfa8f..17eac32 100644
+--- a/crates/hinoki/src/pcs/gkr/transcript_masks.rs
++++ b/crates/hinoki/src/pcs/gkr/transcript_masks.rs
+@@ -80,6 +80,12 @@ impl Layout {
+         }
+     }
+ 
++    /// Ledger: the words `prepare` takes in threes, the third the product of the two before
++    /// it. See `DeviceKey::commit_layout`.
++    pub(in crate::pcs) fn triples(self) -> (usize, usize) {
++        (self.round_words, self.words())
++    }
++
+     fn product(self, depth: usize) -> usize {
+         self.round_words + depth * TRIPLE_WORDS
+     }
+diff --git a/crates/hinoki/src/pcs/mod.rs b/crates/hinoki/src/pcs/mod.rs
+index a9b3ffb..e81d074 100644
+--- a/crates/hinoki/src/pcs/mod.rs
++++ b/crates/hinoki/src/pcs/mod.rs
+@@ -10,6 +10,7 @@ mod gkr;
+ mod ring_switch;
+ 
+ pub(super) use self::beep::{Binding, Policy};
++pub(crate) use self::{beep::OpeningLevel, ring_switch::trace_basis};
+ pub(super) use self::gkr::transcript_masks::{
+     Affine as MaskedValue, Layout as CircuitMasks, State as MaskState,
+ };
+@@ -227,6 +228,17 @@ impl BinaryMasks {
+         self.gkr_words() + self.circuit.map_or(0, CircuitMasks::words)
+     }
+ 
++    /// Ledger: how many masks `sample` gives, and the two runs of them it takes in threes. See
++    /// `DeviceKey::commit_layout`.
++    pub(super) fn triples(self) -> (usize, [(usize, usize); 2]) {
++        let start = self.gkr_words();
++        let circuit = self.circuit.map_or((0, 0), CircuitMasks::triples);
++        (
++            self.committed_words() - self.witness_words,
++            [self.gkr.triples(), (start + circuit.0, start + circuit.1)],
++        )
++    }
++
+     fn sample(self) -> Option<Vec<F>> {
+         let mut masks = beep::random_fields(self.committed_words() - self.witness_words - 1)?;
+         self.gkr.prepare(&mut masks);
+diff --git a/crates/hinoki/src/pcs/ring_switch/mod.rs b/crates/hinoki/src/pcs/ring_switch/mod.rs
+index c052d3b..65e45d6 100644
+--- a/crates/hinoki/src/pcs/ring_switch/mod.rs
++++ b/crates/hinoki/src/pcs/ring_switch/mod.rs
+@@ -12,6 +12,7 @@ use super::{
+ use crate::multicore::{TheBestReduce, prelude::*};
+ 
+ pub(super) use self::trace_packing::MASK_WORDS;
++pub(crate) use self::trace_packing::basis as trace_basis;
+ 
+ const LANES: usize = 1 << PACKING_LOG;
+ 
+diff --git a/crates/hinoki/src/pcs/ring_switch/trace_packing.rs b/crates/hinoki/src/pcs/ring_switch/trace_packing.rs
+index a25dd0a..eda7cc8 100644
+--- a/crates/hinoki/src/pcs/ring_switch/trace_packing.rs
++++ b/crates/hinoki/src/pcs/ring_switch/trace_packing.rs
+@@ -69,6 +69,12 @@ impl TraceBasis {
+     }
+ }
+ 
++/// Ledger: the trace's mask and the dual basis, for `hinoki-probe opening` to write the app's
++/// table of them from.
++pub(crate) fn basis() -> (u128, [F; LANES]) {
++    (BASIS.trace, BASIS.dual)
++}
++
+ /// The claim is a tensor-weighted sum of the witness bits plus an ordinary
+ /// field-linear form in the auxiliary sumcheck masks.
+ pub(super) struct Claim<'a> {
+diff --git a/crates/hinoki/src/proof/mod.rs b/crates/hinoki/src/proof/mod.rs
+index 51aeb2f..7f033e5 100644
+--- a/crates/hinoki/src/proof/mod.rs
++++ b/crates/hinoki/src/proof/mod.rs
+@@ -151,6 +151,11 @@ impl HinokiKey {
+         self.digest
+     }
+ 
++    /// Ledger: the bits of a bridge column's sum. See `DeviceKey::bit_layout`.
++    pub(crate) fn column_bits(&self) -> usize {
++        self.bits.column_bits()
++    }
++
+     /// Pin the domain, compiled relation, witness grid, BEEP opening policy
+     /// and its security constants, and the sumcheck proof-of-work threshold.
+     pub fn key_digest(&self) -> [u8; 32] {
+diff --git a/crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs b/crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs
+index 64828db..cdb3e91 100644
+--- a/crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs
++++ b/crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs
+@@ -132,6 +132,11 @@ impl Layout {
+         Ok((Self::new(limb_counts, chunks, column_bits)?, opening))
+     }
+ 
++    /// Ledger: the bits of a bridge column's sum. See `DeviceKey::bit_layout`.
++    pub(crate) fn column_bits(&self) -> usize {
++        self.column_bits
++    }
++
+     fn limbs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+         self.limb_counts
+             .iter()
+diff --git a/crates/hinoki/src/proof/reductions/masked_pallas.rs b/crates/hinoki/src/proof/reductions/masked_pallas.rs
+index cb121b2..b804472 100644
+--- a/crates/hinoki/src/proof/reductions/masked_pallas.rs
++++ b/crates/hinoki/src/proof/reductions/masked_pallas.rs
+@@ -82,6 +82,20 @@ impl Layout {
+         }
+     }
+ 
++    /// Ledger: the two runs of words `prepare` takes in threes, the third the product of the
++    /// two before it. See `DeviceKey::commit_layout`.
++    pub(crate) fn triples(self) -> [(usize, usize); 2] {
++        let sacrifice = if self.batch_products() {
++            SACRIFICE_WORDS
++        } else {
++            0
++        };
++        [
++            (self.messages, self.product_start(self.products)),
++            (self.words() - sacrifice, self.words()),
++        ]
++    }
++
+     pub(crate) fn prepare(self, words: &mut [Fp]) {
+         for i in 0..self.products {
+             let start = self.product_start(i);

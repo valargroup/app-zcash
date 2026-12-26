@@ -1,0 +1,28 @@
+[package]
+name = "hinoki-probe"
+# No version: the Zcash app's changelog check takes a version line in any Cargo.toml for the
+# app's own.
+edition = "2021"
+publish = false
+
+[dependencies]
+# The statement as orchard pins it: its device key and the verifier a phone runs, at the commit
+# the Vizor key switch demo and the Keystone firmware pin.
+orchard = { package = "zakura-orchard", git = "https://github.com/zakura-core/common.git", rev = "5883871c470b27fb898ea641ee1825e21b26df55", features = ["recovery-circuit", "key-switch-device"] }
+# Its prover, patched to show its insides.
+prover = { path = "prover" }
+# For the SDK calls the app's witness.c makes.
+blake2b_simd = "1"
+blake2s_simd = "1"
+ff = { version = "0.14", default-features = false, features = ["alloc"] }
+pasta_curves = { package = "zakura-pasta-curves", git = "https://github.com/zakura-core/common.git", rev = "5883871c470b27fb898ea641ee1825e21b26df55" }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+ruzstd = { version = "0.8", default-features = false }
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+opt-level = 3
+
+[workspace]
