@@ -1,29 +1,15 @@
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/circuit/binary_circuit/mod.rs b/crates/halo2_proofs/src/plonk/hinoki/circuit/binary_circuit/mod.rs
-index 8266731..f4cac05 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/circuit/binary_circuit/mod.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/circuit/binary_circuit/mod.rs
-@@ -985,7 +985,10 @@ impl BinaryCircuit {
-         self.inputs = Vec::new();
-         self.additions = Vec::new();
-         // Only a verifier projects through the plan.
--        self.projection = None;
-+        #[cfg(feature = "std")]
-+        {
-+            self.projection = None;
-+        }
-         self.compact = Some(Box::new(compact));
-     }
- 
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/circuit/relation/mod.rs b/crates/halo2_proofs/src/plonk/hinoki/circuit/relation/mod.rs
-index 05b0bd7..5e23c2c 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/circuit/relation/mod.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/circuit/relation/mod.rs
-@@ -331,6 +331,46 @@ enum Step {
+diff --git a/crates/hinoki/src/circuit/relation/mod.rs b/crates/hinoki/src/circuit/relation/mod.rs
+index a07c8f3..1f4eeb8 100644
+--- a/crates/hinoki/src/circuit/relation/mod.rs
++++ b/crates/hinoki/src/circuit/relation/mod.rs
+@@ -332,6 +332,52 @@ enum Step {
      Select(u32),
  }
  
 +/// Ledger: a step of the witness program: the bits its value is written to, and how the value
 +/// is made. See [`Relation::witness_steps`].
++#[allow(missing_docs)]
++#[derive(Debug)]
 +pub struct WitnessStep {
 +    pub bit: usize,
 +    pub width: usize,
@@ -34,6 +20,8 @@ index 05b0bd7..5e23c2c 100644
 +pub type WitnessForm = Vec<(usize, [u8; 32])>;
 +
 +/// Ledger: how a step of the witness program makes its value.
++#[allow(missing_docs)]
++#[derive(Debug)]
 +pub enum WitnessStepKind {
 +    /// The next advice cell the prover reads.
 +    Read,
@@ -55,6 +43,8 @@ index 05b0bd7..5e23c2c 100644
 +/// forms, each product with a weight, sum to zero, or to the instance cell at the column and
 +/// row of `public`. Values are named as a [`WitnessStep`]'s are. The prover takes the products
 +/// in the order of the equations.
++#[allow(missing_docs)]
++#[derive(Debug)]
 +pub struct GateEquation {
 +    pub constant: [u8; 32],
 +    pub linear: WitnessForm,
@@ -65,7 +55,7 @@ index 05b0bd7..5e23c2c 100644
  #[cfg_attr(
      any(feature = "device-key", feature = "device-prover"),
      derive(serde::Serialize, serde::Deserialize)
-@@ -770,6 +810,118 @@ impl Relation {
+@@ -830,6 +876,118 @@ impl Relation {
          })
      }
  
@@ -184,11 +174,11 @@ index 05b0bd7..5e23c2c 100644
      pub(crate) fn witness_from_advice(
          &self,
          instance: &[&[Fp]],
-@@ -860,6 +1012,40 @@ impl Relation {
+@@ -918,6 +1076,40 @@ impl Relation {
      }
  }
  
-+/// Ledger: for [`DeviceKey::satisfied`](crate::plonk::hinoki::DeviceKey::satisfied). Halo2 has this
++/// Ledger: for [`DeviceKey::satisfied`](crate::DeviceKey::satisfied). Halo2 has this
 +/// in its tests alone.
 +impl Relation {
 +    /// Whether the values satisfy every equation.
@@ -225,11 +215,11 @@ index 05b0bd7..5e23c2c 100644
  #[cfg(feature = "std")]
  impl Compiler {
      fn bind_binary(&mut self, bindings: Vec<(usize, usize, Atom)>) -> Result<(), &'static str> {
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/circuit/relation/split_lookup.rs b/crates/halo2_proofs/src/plonk/hinoki/circuit/relation/split_lookup.rs
-index 7a526bf..f509ca2 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/circuit/relation/split_lookup.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/circuit/relation/split_lookup.rs
-@@ -54,7 +54,7 @@ impl SplitSelection {
+diff --git a/crates/hinoki/src/circuit/relation/split_lookup.rs b/crates/hinoki/src/circuit/relation/split_lookup.rs
+index f822512..621587e 100644
+--- a/crates/hinoki/src/circuit/relation/split_lookup.rs
++++ b/crates/hinoki/src/circuit/relation/split_lookup.rs
+@@ -87,7 +87,7 @@ impl SplitSelection {
          }
      }
  
@@ -238,11 +228,23 @@ index 7a526bf..f509ca2 100644
      pub(super) fn evaluate(&self, equations: &mut [Fp], witness: &[Fp]) {
          let value = |slot: Option<Var>| slot.map_or(Fp::ZERO, |slot| witness[slot as usize]);
          // Each Boolean-index indicator is a linear form in subset monomials.
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/lowmem/compact.rs b/crates/halo2_proofs/src/plonk/hinoki/lowmem/compact.rs
-index 70660e0..96eb651 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/lowmem/compact.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/lowmem/compact.rs
-@@ -133,6 +133,183 @@ impl core::fmt::Debug for CompactBinary {
+diff --git a/crates/hinoki/src/lib.rs b/crates/hinoki/src/lib.rs
+index e195844..df5c589 100644
+--- a/crates/hinoki/src/lib.rs
++++ b/crates/hinoki/src/lib.rs
+@@ -49,6 +49,7 @@ pub use circuit::layout::CellAddress;
+ pub use circuit::synthesis::{CircuitLayout, advice_column_index};
+ pub use instance::{InstanceShape, InstanceValue};
+ pub use lowmem::DeviceKey;
++pub use lowmem::{GateEquation, WitnessStep, WitnessStepKind};
+ #[cfg(feature = "device-prover")]
+ pub use lowmem::{Device, DeviceAdvice};
+ #[cfg(feature = "std")]
+diff --git a/crates/hinoki/src/lowmem/compact.rs b/crates/hinoki/src/lowmem/compact.rs
+index a23280d..cc03ccc 100644
+--- a/crates/hinoki/src/lowmem/compact.rs
++++ b/crates/hinoki/src/lowmem/compact.rs
+@@ -134,6 +134,183 @@ impl core::fmt::Debug for CompactBinary {
      }
  }
  
@@ -426,13 +428,13 @@ index 70660e0..96eb651 100644
  #[cfg(feature = "device-key")]
  fn varint(out: &mut Vec<u8>, mut value: u64) {
      while value >= 0x80 {
-@@ -707,6 +884,26 @@ impl CompactBinary {
-         }
+@@ -729,6 +906,27 @@ impl CompactBinary {
+         Ok(())
      }
  
 +    /// Ledger: puts back the frames that [`CompactBinary::take_frames`] moved out, laid out as it
 +    /// writes them.
-+    pub(in crate::plonk::hinoki) fn put_frames(&mut self, frames: &[u8]) {
++    pub(crate) fn put_frames(&mut self, frames: &[u8]) {
 +        let (lengths, mut frames) = frames[4..].split_at(4 * self.chunks.len());
 +        for (chunk, length) in self.chunks.iter_mut().zip(lengths.chunks_exact(4)) {
 +            let length = u32::from_le_bytes(length.try_into().expect("four bytes"));
@@ -443,35 +445,38 @@ index 70660e0..96eb651 100644
 +    }
 +
 +    /// Ledger: the schedule as the step stream, every step in evaluation order.
-+    pub(in crate::plonk::hinoki) fn step_stream(&self) -> Vec<u8> {
++    pub(crate) fn step_stream(&self) -> Vec<u8> {
 +        let mut writer = StepWriter::default();
-+        self.for_each_forward(|steps, step| writer.step(steps, step));
++        self.for_each_forward(|steps, step| writer.step(steps, step))
++            .expect("the key's own frames decode");
 +        writer.flush();
 +        writer.out
 +    }
 +
-     /// Visit every step in evaluation order.
-     pub(in crate::plonk::hinoki) fn for_each_forward(&self, mut visit: impl FnMut(&Steps, Step)) {
-         let mut scratch = Scratch::default();
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/lowmem/mod.rs b/crates/halo2_proofs/src/plonk/hinoki/lowmem/mod.rs
-index 10a95aa..2d4022c 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/lowmem/mod.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/lowmem/mod.rs
-@@ -24,6 +24,7 @@ use crate::plonk::Circuit;
- use crate::plonk::witness::AdviceSelection;
+     /// Visit every step in evaluation order. Fails at the first chunk whose
+     /// frame doesn't come back, after visiting the chunks before it.
+     pub(crate) fn for_each_forward(
+diff --git a/crates/hinoki/src/lowmem/mod.rs b/crates/hinoki/src/lowmem/mod.rs
+index c69980d..10df4d7 100644
+--- a/crates/hinoki/src/lowmem/mod.rs
++++ b/crates/hinoki/src/lowmem/mod.rs
+@@ -24,6 +24,7 @@ use halo2_proofs::plonk::Circuit;
+ use halo2_proofs::plonk::backend::AdviceSelection;
  
  use super::{HinokiKey, HinokiProof, binary_field::F128};
 +pub use super::circuit::relation::{GateEquation, WitnessStep, WitnessStepKind};
  
  /// What a device lends a [`DeviceKey`] proof.
  #[cfg(feature = "device-prover")]
-@@ -350,6 +351,32 @@ impl LiveMap {
- #[cfg(any(feature = "device-key", feature = "device-prover"))]
- const DEVICE_KEY_VERSION: u8 = 1;
+@@ -413,6 +414,34 @@ fn unseal(bytes: &[u8]) -> Option<(&[u8], [u8; DIGEST_BYTES])> {
+     (*ending == digest(body)).then_some((body, *ending))
+ }
  
 +/// Ledger: where the commitment's message holds what, for `hinoki-probe layout` to write the
 +/// app's commit_layout.h from. A run of threes is a range of pads or masks whose every third is
 +/// the product of the two before it.
++#[allow(missing_docs)]
++#[derive(Debug)]
 +pub struct CommitLayout {
 +    /// The words at the message's end that hold data, and the mixer's lanes.
 +    pub data_words: usize,
@@ -498,8 +503,8 @@ index 10a95aa..2d4022c 100644
  /// The prover's key in device form.
  pub struct DeviceKey {
      key: HinokiKey,
-@@ -400,6 +427,182 @@ impl DeviceKey {
-             .expect("the key serializes")
+@@ -493,6 +522,185 @@ impl DeviceKey {
+         unseal(bytes).map(|(_, digest)| digest)
      }
  
 +    /// Ledger: this key with the schedule's frames that [`DeviceKey::into_bytes_and_frames`]
@@ -632,11 +637,14 @@ index 10a95aa..2d4022c 100644
 +    ///
 +    /// Ledger: `hinoki-probe witness` checks the app's hash bits come in this order.
 +    pub fn binary_addresses(&self) -> Vec<u32> {
-+        let Some(placement) = self.key.relation.separated_binary.as_ref() else {
++        let relation = &self.key.relation;
++        let (Some(placement), Some(binary)) =
++            (relation.separated_binary.as_ref(), relation.binary.compact.as_ref())
++        else {
 +            return Vec::new();
 +        };
 +        placement
-+            .address_runs()
++            .address_runs(binary.bits)
 +            .flat_map(|(start, len)| start as u32..(start + len) as u32)
 +            .collect()
 +    }
@@ -648,7 +656,7 @@ index 10a95aa..2d4022c 100644
 +    /// Ledger: `hinoki-probe bindings` writes the app's table of them from these.
 +    #[allow(clippy::type_complexity)]
 +    pub fn binary_bindings(&self) -> Vec<(usize, usize, usize, Result<(usize, usize), [u8; 32]>)> {
-+        use crate::plonk::hinoki::circuit::relation::BoundBits;
++        use crate::circuit::relation::BoundBits;
 +        let Some(placement) = self.key.relation.separated_binary.as_ref() else {
 +            return Vec::new();
 +        };
@@ -681,27 +689,17 @@ index 10a95aa..2d4022c 100644
      /// Splits the key into the bytes [`DeviceKey::to_bytes`] writes, with the
      /// binary schedule's zstd frames moved out, and those frames in the form
      /// a device build reads them back in from: the frame count, each frame's
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/mod.rs b/crates/halo2_proofs/src/plonk/hinoki/mod.rs
-index 8a3d8f9..b861aa0 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/mod.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/mod.rs
-@@ -27,6 +27,7 @@ pub use circuit::layout::CellAddress;
- pub use circuit::synthesis::{CircuitLayout, advice_column_index};
- pub use instance::{InstanceShape, InstanceValue};
- pub use lowmem::DeviceKey;
-+pub use lowmem::{GateEquation, WitnessStep, WitnessStepKind};
- #[cfg(feature = "device-prover")]
- pub use lowmem::{Device, DeviceAdvice};
- pub use proof::{HinokiKey, HinokiProof, OpeningProfile};
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/pcs/beep/mod.rs b/crates/halo2_proofs/src/plonk/hinoki/pcs/beep/mod.rs
-index d18ecbc..9baab7c 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/pcs/beep/mod.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/pcs/beep/mod.rs
-@@ -62,6 +62,20 @@ pub(in crate::plonk::hinoki) struct Policy {
+diff --git a/crates/hinoki/src/pcs/beep/mod.rs b/crates/hinoki/src/pcs/beep/mod.rs
+index 31f09de..7009279 100644
+--- a/crates/hinoki/src/pcs/beep/mod.rs
++++ b/crates/hinoki/src/pcs/beep/mod.rs
+@@ -62,6 +62,22 @@ pub(crate) struct Policy {
      data_words: usize,
  }
  
 +/// Ledger: a level's code and what its rounds draw. See `Policy::opening_levels`.
++#[allow(missing_docs)]
++#[derive(Debug)]
 +pub struct OpeningLevel {
 +    /// The rows of the level's code, and how many of them are opened.
 +    pub positions: usize,
@@ -718,13 +716,13 @@ index d18ecbc..9baab7c 100644
  struct Security {
      positions: usize,
      list: usize,
-@@ -202,6 +216,44 @@ impl Policy {
+@@ -203,6 +219,44 @@ impl Policy {
          }
      }
  
 +    /// Ledger: the data words at the message's end and the mixer's lanes. See
 +    /// `DeviceKey::commit_layout`.
-+    pub(in crate::plonk::hinoki) fn mixer(&self) -> (usize, usize) {
++    pub(crate) fn mixer(&self) -> (usize, usize) {
 +        let layout = self.mask_layout();
 +        (layout.active, layout.final_lanes)
 +    }
@@ -732,7 +730,7 @@ index d18ecbc..9baab7c 100644
 +    /// Ledger: what the opening takes from the policy at each of its two levels, for
 +    /// `hinoki-probe opening` to write the app's opening_layout.h from. The second is the
 +    /// query work.
-+    pub(in crate::plonk::hinoki) fn opening_levels(&self) -> ([OpeningLevel; 2], usize) {
++    pub(crate) fn opening_levels(&self) -> ([OpeningLevel; 2], usize) {
 +        let mut log = self.packed_log;
 +        let levels = core::array::from_fn(|level| {
 +            let params = self.params(level, log);
@@ -763,10 +761,10 @@ index d18ecbc..9baab7c 100644
      pub(super) fn initial_params(&self) -> Code {
          self.params(0, self.packed_log)
      }
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/pcs/bitz/mod.rs b/crates/halo2_proofs/src/plonk/hinoki/pcs/bitz/mod.rs
-index 63fe82b..60d6371 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/pcs/bitz/mod.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/pcs/bitz/mod.rs
+diff --git a/crates/hinoki/src/pcs/bitz/mod.rs b/crates/hinoki/src/pcs/bitz/mod.rs
+index 56cb28d..e6f9f86 100644
+--- a/crates/hinoki/src/pcs/bitz/mod.rs
++++ b/crates/hinoki/src/pcs/bitz/mod.rs
 @@ -153,6 +153,22 @@ impl Layout {
          gkr::MaskLayout::new(self.shape).with_tree(arity, 1)
      }
@@ -774,7 +772,7 @@ index 63fe82b..60d6371 100644
 +    /// Ledger: of the witness's 128-bit words, the first that `pad` fills, the first of its
 +    /// round pads, the first of its Pallas pads and the end, and then how many Pallas pads
 +    /// there are and their runs of three. See `DeviceKey::commit_layout`.
-+    pub(in crate::plonk::hinoki) fn pads(self) -> ([usize; 4], usize, [(usize, usize); 2]) {
++    pub(crate) fn pads(self) -> ([usize; 4], usize, [(usize, usize); 2]) {
 +        (
 +            [
 +                self.first_bit / WORD_BITS,
@@ -787,39 +785,39 @@ index 63fe82b..60d6371 100644
 +        )
 +    }
 +
-     pub(in crate::plonk::hinoki) fn pad(self, data: &Packed) -> Option<Padding> {
+     pub(crate) fn pad(self, data: &Packed) -> Option<Padding> {
          let mut witness = Packed {
              words: data.words.clone(),
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/pcs/gkr/transcript_masks.rs b/crates/halo2_proofs/src/plonk/hinoki/pcs/gkr/transcript_masks.rs
-index 550d0ee..41ed298 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/pcs/gkr/transcript_masks.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/pcs/gkr/transcript_masks.rs
-@@ -67,6 +67,12 @@ impl Layout {
+diff --git a/crates/hinoki/src/pcs/gkr/transcript_masks.rs b/crates/hinoki/src/pcs/gkr/transcript_masks.rs
+index 57bfa8f..17eac32 100644
+--- a/crates/hinoki/src/pcs/gkr/transcript_masks.rs
++++ b/crates/hinoki/src/pcs/gkr/transcript_masks.rs
+@@ -80,6 +80,12 @@ impl Layout {
          }
      }
  
 +    /// Ledger: the words `prepare` takes in threes, the third the product of the two before
 +    /// it. See `DeviceKey::commit_layout`.
-+    pub(in crate::plonk::hinoki::pcs) fn triples(self) -> (usize, usize) {
++    pub(in crate::pcs) fn triples(self) -> (usize, usize) {
 +        (self.round_words, self.words())
 +    }
 +
      fn product(self, depth: usize) -> usize {
          self.round_words + depth * TRIPLE_WORDS
      }
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/pcs/mod.rs b/crates/halo2_proofs/src/plonk/hinoki/pcs/mod.rs
-index 95dae05..0a41048 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/pcs/mod.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/pcs/mod.rs
+diff --git a/crates/hinoki/src/pcs/mod.rs b/crates/hinoki/src/pcs/mod.rs
+index a9b3ffb..e81d074 100644
+--- a/crates/hinoki/src/pcs/mod.rs
++++ b/crates/hinoki/src/pcs/mod.rs
 @@ -10,6 +10,7 @@ mod gkr;
  mod ring_switch;
  
  pub(super) use self::beep::{Binding, Policy};
-+pub(in crate::plonk::hinoki) use self::{beep::OpeningLevel, ring_switch::trace_basis};
- pub(super) use self::gkr::transcript_masks::{Layout as CircuitMasks, State as MaskState};
- use self::{
-     beep::PackedClaim,
-@@ -213,6 +214,17 @@ impl BinaryMasks {
++pub(crate) use self::{beep::OpeningLevel, ring_switch::trace_basis};
+ pub(super) use self::gkr::transcript_masks::{
+     Affine as MaskedValue, Layout as CircuitMasks, State as MaskState,
+ };
+@@ -227,6 +228,17 @@ impl BinaryMasks {
          self.gkr_words() + self.circuit.map_or(0, CircuitMasks::words)
      }
  
@@ -837,78 +835,78 @@ index 95dae05..0a41048 100644
      fn sample(self) -> Option<Vec<F>> {
          let mut masks = beep::random_fields(self.committed_words() - self.witness_words - 1)?;
          self.gkr.prepare(&mut masks);
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/mod.rs b/crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/mod.rs
-index 5a3347e..b2c0f69 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/mod.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/mod.rs
-@@ -14,6 +14,7 @@ use super::{
- };
+diff --git a/crates/hinoki/src/pcs/ring_switch/mod.rs b/crates/hinoki/src/pcs/ring_switch/mod.rs
+index c052d3b..65e45d6 100644
+--- a/crates/hinoki/src/pcs/ring_switch/mod.rs
++++ b/crates/hinoki/src/pcs/ring_switch/mod.rs
+@@ -12,6 +12,7 @@ use super::{
+ use crate::multicore::{TheBestReduce, prelude::*};
  
  pub(super) use self::trace_packing::MASK_WORDS;
-+pub(in crate::plonk::hinoki) use self::trace_packing::basis as trace_basis;
++pub(crate) use self::trace_packing::basis as trace_basis;
  
  const LANES: usize = 1 << PACKING_LOG;
  
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/trace_packing.rs b/crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/trace_packing.rs
-index 57b2937..7812a84 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/trace_packing.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/pcs/ring_switch/trace_packing.rs
-@@ -68,6 +68,12 @@ impl TraceBasis {
+diff --git a/crates/hinoki/src/pcs/ring_switch/trace_packing.rs b/crates/hinoki/src/pcs/ring_switch/trace_packing.rs
+index a25dd0a..eda7cc8 100644
+--- a/crates/hinoki/src/pcs/ring_switch/trace_packing.rs
++++ b/crates/hinoki/src/pcs/ring_switch/trace_packing.rs
+@@ -69,6 +69,12 @@ impl TraceBasis {
      }
  }
  
 +/// Ledger: the trace's mask and the dual basis, for `hinoki-probe opening` to write the app's
 +/// table of them from.
-+pub(in crate::plonk::hinoki) fn basis() -> (u128, [F; LANES]) {
++pub(crate) fn basis() -> (u128, [F; LANES]) {
 +    (BASIS.trace, BASIS.dual)
 +}
 +
  /// The claim is a tensor-weighted sum of the witness bits plus an ordinary
  /// field-linear form in the auxiliary sumcheck masks.
  pub(super) struct Claim<'a> {
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/proof/mod.rs b/crates/halo2_proofs/src/plonk/hinoki/proof/mod.rs
-index 7596377..7e2961e 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/proof/mod.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/proof/mod.rs
-@@ -109,6 +109,11 @@ impl HinokiKey {
+diff --git a/crates/hinoki/src/proof/mod.rs b/crates/hinoki/src/proof/mod.rs
+index 51aeb2f..7f033e5 100644
+--- a/crates/hinoki/src/proof/mod.rs
++++ b/crates/hinoki/src/proof/mod.rs
+@@ -151,6 +151,11 @@ impl HinokiKey {
          self.digest
      }
  
 +    /// Ledger: the bits of a bridge column's sum. See `DeviceKey::bit_layout`.
-+    pub(in crate::plonk::hinoki) fn column_bits(&self) -> usize {
++    pub(crate) fn column_bits(&self) -> usize {
 +        self.bits.column_bits()
 +    }
 +
-     /// A digest of everything verification takes from this key: the domain,
-     /// the compiled relation, the witness grid, and the opening parameters.
+     /// Pin the domain, compiled relation, witness grid, BEEP opening policy
+     /// and its security constants, and the sumcheck proof-of-work threshold.
      pub fn key_digest(&self) -> [u8; 32] {
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/proof/reductions/fp64_bit_sumcheck.rs b/crates/halo2_proofs/src/plonk/hinoki/proof/reductions/fp64_bit_sumcheck.rs
-index 42d3c99..0f43321 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/proof/reductions/fp64_bit_sumcheck.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/proof/reductions/fp64_bit_sumcheck.rs
+diff --git a/crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs b/crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs
+index 64828db..cdb3e91 100644
+--- a/crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs
++++ b/crates/hinoki/src/proof/reductions/fp64_bit_sumcheck.rs
 @@ -132,6 +132,11 @@ impl Layout {
          Ok((Self::new(limb_counts, chunks, column_bits)?, opening))
      }
  
 +    /// Ledger: the bits of a bridge column's sum. See `DeviceKey::bit_layout`.
-+    pub(in crate::plonk::hinoki) fn column_bits(&self) -> usize {
++    pub(crate) fn column_bits(&self) -> usize {
 +        self.column_bits
 +    }
 +
      fn limbs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
          self.limb_counts
              .iter()
-diff --git a/crates/halo2_proofs/src/plonk/hinoki/proof/reductions/masked_pallas.rs b/crates/halo2_proofs/src/plonk/hinoki/proof/reductions/masked_pallas.rs
-index 6a4a0bf..5077b55 100644
---- a/crates/halo2_proofs/src/plonk/hinoki/proof/reductions/masked_pallas.rs
-+++ b/crates/halo2_proofs/src/plonk/hinoki/proof/reductions/masked_pallas.rs
+diff --git a/crates/hinoki/src/proof/reductions/masked_pallas.rs b/crates/hinoki/src/proof/reductions/masked_pallas.rs
+index cb121b2..b804472 100644
+--- a/crates/hinoki/src/proof/reductions/masked_pallas.rs
++++ b/crates/hinoki/src/proof/reductions/masked_pallas.rs
 @@ -82,6 +82,20 @@ impl Layout {
          }
      }
  
 +    /// Ledger: the two runs of words `prepare` takes in threes, the third the product of the
 +    /// two before it. See `DeviceKey::commit_layout`.
-+    pub(in crate::plonk::hinoki) fn triples(self) -> [(usize, usize); 2] {
++    pub(crate) fn triples(self) -> [(usize, usize); 2] {
 +        let sacrifice = if self.batch_products() {
 +            SACRIFICE_WORDS
 +        } else {
@@ -920,6 +918,6 @@ index 6a4a0bf..5077b55 100644
 +        ]
 +    }
 +
-     pub(in crate::plonk::hinoki) fn prepare(self, words: &mut [Fp]) {
+     pub(crate) fn prepare(self, words: &mut [Fp]) {
          for i in 0..self.products {
              let start = self.product_start(i);

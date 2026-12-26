@@ -22,6 +22,7 @@ struct Input {
     key: [u8; 32],
     extra: [u8; 36],
     signed_message: [u8; 32],
+    trapdoor: [u8; 32],
     ak: [[u8; 32]; 2],
     slopes: [[u64; 4]; 63],
 }
@@ -29,7 +30,7 @@ struct Input {
 impl Input {
     /// An input as the app has it when a run starts.
     fn new(key: [u8; 32], extra: [u8; 36], signed_message: [u8; 32]) -> Self {
-        let mut input = Self { key, extra, signed_message, ak: [[0; 32]; 2], slopes: [[0; 4]; 63] };
+        let mut input = Self { key, extra, signed_message, trapdoor: [0; 32], ak: [[0; 32]; 2], slopes: [[0; 4]; 63] };
         // SAFETY: the input is laid out as witness.h's.
         assert_eq!(unsafe { witness_start(&mut input) }, 0, "the calls below do not fail");
         input
@@ -439,14 +440,14 @@ extern "C" {
     fn glitch(memory: *mut c_void, stage: u32, which: u32) -> i32;
     fn glitch_step(memory: *const c_void, stage: u32) -> u32;
     /// Returns 0, or one more than the stage that stopped.
-    fn prove_run(memory: *mut c_void, input: *const Input, seeds: *const [[u8; 32]; 9], link: *const Link) -> i32;
+    fn prove_run(memory: *mut c_void, input: *const Input, seeds: *mut [[u8; 32]; 9], link: *const Link) -> i32;
     /// Makes a run's seeds of what was drawn for them, in place.
     fn prove_seeds(input: *const Input, seeds: *mut [[u8; 32]; 9]);
 }
 
 /// The seeds that prove.c's `prove_seeds` makes of `drawn` for a key: prove.h's nine.
 pub fn app_seeds(key: [u8; 32], extra: [u8; 36], signed_message: [u8; 32], drawn: &[[u8; 32]; 9]) -> [[u8; 32]; 9] {
-    let input = Input { key, extra, signed_message, ak: [[0; 32]; 2], slopes: [[0; 4]; 63] };
+    let input = Input { key, extra, signed_message, trapdoor: [0; 32], ak: [[0; 32]; 2], slopes: [[0; 4]; 63] };
     let mut seeds = *drawn;
     // SAFETY: the input and the seeds are laid out as the app's.
     unsafe { prove_seeds(&input, &mut seeds) };
@@ -472,7 +473,7 @@ pub fn app_run(
     let link = Link { host: HostData::new(host), proof: run_proof, pass: run_pass, to: (&mut run as *mut Run).cast() };
     // SAFETY: the memory has room, and the input, the seeds and the link are laid out as the
     // app's.
-    run.stopped = unsafe { prove_run(memory, &input, seeds, &link) };
+    run.stopped = unsafe { prove_run(memory, &input, &mut seeds.clone(), &link) };
     run
 }
 
@@ -631,7 +632,7 @@ pub fn app_hostile(
     let mut memory = vec![0u64; 8192];
     // SAFETY: the memory has room, and the input, the seeds and the link are laid out as the
     // app's.
-    let stopped = unsafe { prove_run(memory.as_mut_ptr().cast(), &input, seeds, &link) };
+    let stopped = unsafe { prove_run(memory.as_mut_ptr().cast(), &input, &mut seeds.clone(), &link) };
     // However the run ended, prove.c left nothing in the memory it worked in.
     assert!(memory.iter().all(|word| *word == 0), "the prover's memory is wiped");
     Told { sent: hostile.sent, answers: hostile.answers, stopped }
@@ -640,7 +641,7 @@ pub fn app_hostile(
 extern "C" {
     /// `prove_run` in the view build (build.rs): its transcript ignores its messages, and it
     /// calls view/edges.c at each branch.
-    fn view_prove_run(memory: *mut c_void, input: *const Input, seeds: *const [[u8; 32]; 9], link: *const Link) -> i32;
+    fn view_prove_run(memory: *mut c_void, input: *const Input, seeds: *mut [[u8; 32]; 9], link: *const Link) -> i32;
     fn view_branches() -> u32;
     fn view_branches_count(taken: *mut u64);
     fn view_branches_take(out: *mut [u64; 2]);
@@ -649,6 +650,11 @@ extern "C" {
 
 /// The bytes of a record's tag, as host_data.h's `HOST_TAG`.
 const TAG: usize = 16;
+
+/// BLAKE2s of `bytes` under `key`, as host_data.c hashes a record.
+fn keyed_hash(key: &[u8; 32], bytes: &[u8]) -> [u8; 32] {
+    *blake2s_simd::Params::new().key(key).hash(bytes).as_array()
+}
 
 /// What a stage of a run showed its host.
 #[derive(Clone, Default)]
@@ -681,8 +687,8 @@ struct Watch<'a> {
     host: Host<'a>,
     run: Run,
     tags: [u8; 32],
-    requests: blake3::Hasher,
-    work: blake3::Hasher,
+    requests: blake2s_simd::State,
+    work: blake2s_simd::State,
     taken: Vec<u64>,
     view: View,
 }
@@ -717,12 +723,12 @@ impl Watch<'_> {
     fn stage_end(&mut self) {
         self.call(&[]);
         self.view.stages.push(StageView {
-            requests: *self.requests.finalize().as_bytes(),
-            work: *self.work.finalize().as_bytes(),
+            requests: *self.requests.finalize().as_array(),
+            work: *self.work.finalize().as_array(),
             taken: self.taken.clone(),
         });
-        self.requests.reset();
-        self.work.reset();
+        self.requests = blake2s_simd::State::new();
+        self.work = blake2s_simd::State::new();
         self.taken.fill(0);
     }
 }
@@ -763,7 +769,7 @@ extern "C" fn view_write(to: *mut c_void, stream: u32, offset: u32, data: *const
     tagged.extend((offset / length).to_le_bytes());
     tagged.extend(record);
     watch.view.records.push((stream, record.to_vec()));
-    watch.view.bad_tags += usize::from(blake3::keyed_hash(&watch.tags, &tagged).as_bytes()[..TAG] != *tag);
+    watch.view.bad_tags += usize::from(keyed_hash(&watch.tags, &tagged)[..TAG] != *tag);
     watch.call(&[b"write", &stream.to_le_bytes(), &offset.to_le_bytes(), &length.to_le_bytes()]);
     host_write((&mut watch.host as *mut Host).cast(), stream, offset, data, length)
 }
@@ -803,8 +809,8 @@ pub fn app_view(
         host: Host::new(steps, addresses),
         run: Run::default(),
         tags: seeds[8],
-        requests: blake3::Hasher::new(),
-        work: blake3::Hasher::new(),
+        requests: blake2s_simd::State::new(),
+        work: blake2s_simd::State::new(),
         taken: vec![0; branches + 1],
         view: View { stages: Vec::new(), proof: Vec::new(), records: Vec::new(), bad_tags: 0, calls: Vec::new() },
     };
@@ -822,7 +828,7 @@ pub fn app_view(
     let stopped = unsafe {
         view_branches_count(watch.taken.as_mut_ptr());
         view_branches_take(&mut branches);
-        let stopped = view_prove_run(memory.as_mut_ptr().cast(), &input, seeds, &link);
+        let stopped = view_prove_run(memory.as_mut_ptr().cast(), &input, &mut seeds.clone(), &link);
         watch.stage_end();
         view_branches_count(core::ptr::null_mut());
         stopped
@@ -839,44 +845,46 @@ pub fn app_view(
 }
 
 extern "C" {
+    fn blake2x_open(seed: *mut [u8; 32], label: *const c_char);
+    fn commit_seeds_open(seeds: *mut [[u8; 32]; 9]);
     fn commit_mask(seeds: *const [[u8; 32]; 9], index: u32) -> Gf;
     fn commit_pallas_pad(seeds: *const [[u8; 32]; 9], index: u32, value: *mut u64);
     fn commit_tail(seeds: *const [[u8; 32]; 9], offset: u32, out: *mut u8, length: u32);
 }
 
 /// The masks the C draws from a run's seeds: commit_layout.h's 751, its 31 Pallas pads, and
-/// the 150 words of the bridge's pads.
-pub fn app_masks(seeds: &[[u8; 32]; 9]) -> (Vec<u128>, Vec<[u64; 4]>, Vec<u64>) {
+/// the 150 words of the bridge's pads. Then the streams that prove.c turns the seeds into.
+#[allow(clippy::type_complexity)]
+pub fn app_masks(seeds: &[[u8; 32]; 9]) -> (Vec<u128>, Vec<[u64; 4]>, Vec<u64>, [[u8; 32]; 9]) {
+    let mut seeds = *seeds;
     // SAFETY: a commit_seeds_t is the first six of the seeds, and each buffer is as long as
     // what is written.
     unsafe {
-        let masks = (0..751).map(|i| commit_mask(seeds, i)).map(|mask| u128::from(mask.hi) << 64 | u128::from(mask.lo));
+        commit_seeds_open(&mut seeds);
+        blake2x_open(&mut seeds[6], c"Hinoki/S1/row-salts".as_ptr());
+        let masks = (0..751).map(|i| commit_mask(&seeds, i)).map(|mask| u128::from(mask.hi) << 64 | u128::from(mask.lo));
         let pad = |i| {
             let mut pad = [0; 4];
-            commit_pallas_pad(seeds, i, pad.as_mut_ptr());
+            commit_pallas_pad(&seeds, i, pad.as_mut_ptr());
             pad
         };
         let mut tail = vec![0; 300];
-        commit_tail(seeds, 0, tail.as_mut_ptr().cast(), 2400);
-        (masks.collect(), (0..31).map(pad).collect(), tail)
+        commit_tail(&seeds, 0, tail.as_mut_ptr().cast(), 2400);
+        (masks.collect(), (0..31).map(pad).collect(), tail, seeds)
     }
 }
 
 /// The C's transcript_grind on the transcript at `at` in a copy of the device's memory. Returns
 /// `None` if what is there cannot be one.
 pub fn app_grind(ram: &mut [u8], at: usize, bits: u32) -> Option<u64> {
-    /// transcript.h's `transcript_t`, which has the same layout there.
+    /// blake2s.h's `blake2s_t`, which has the same layout there.
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct Transcript {
-        mode: [u32; 9],
         chain: [u32; 8],
         block: [u8; 64],
         filled: u32,
-        blocks: u32,
-        chunks: u32,
-        height: u32,
-        subtrees: [[u32; 8]; 12],
+        before: u32,
     }
     extern "C" {
         fn transcript_grind(transcript: *mut Transcript, bits: u32) -> u64;
@@ -884,8 +892,7 @@ pub fn app_grind(ram: &mut [u8], at: usize, bits: u32) -> Option<u64> {
     let bytes = ram.get_mut(at..at.checked_add(size_of::<Transcript>())?)?;
     // SAFETY: any bytes are a `Transcript`, and these are as many.
     let mut transcript: Transcript = unsafe { bytes.as_ptr().cast::<Transcript>().read_unaligned() };
-    let Transcript { filled, blocks, height, .. } = transcript;
-    if filled > 64 || blocks > 15 || height > 11 || !(1..=20).contains(&bits) {
+    if transcript.filled > 64 || !(1..=20).contains(&bits) {
         return None;
     }
     // SAFETY: the counts are in range, so the C stays inside the transcript.

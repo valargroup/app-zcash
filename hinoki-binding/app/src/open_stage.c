@@ -182,7 +182,7 @@ static void absorb(open_stage_t* s, gf_t value) {
 
 void open_stage_start(open_stage_t* s, const trace_claim_t* claim, const uint8_t root[32],
                       const uint8_t mixer[32], const uint8_t values[32],
-                      const uint8_t salts[32], const host_data_t* host, const uint8_t key[32]) {
+                      const blake2x_t* salts, const host_data_t* host, const uint8_t key[32]) {
   const uint8_t data_words[8] = {(uint8_t)COMMIT_DATA_WORDS, COMMIT_DATA_WORDS >> 8};
   gf_t points[COMMIT_BIND_SAMPLES];
   transcript_t* t = &s->stream.transcript;
@@ -190,7 +190,7 @@ void open_stage_start(open_stage_t* s, const trace_claim_t* claim, const uint8_t
   s->host = host;
   s->key = key;
   memcpy(s->root[0], root, 32);
-  memcpy(s->salts, salts, 32);
+  s->salts = *salts;
   commit_basis_start(&s->basis);
   open_weights_start(&s->work.folds.weights, claim, host, key);
   transcript_start(t, "Halo2 BEEP opening v1");
@@ -443,7 +443,7 @@ static void second_rows(open_stage_t* s, uint32_t first) {
 static void tree_pass(open_stage_t* s) {
   commit_root_t* tree = &s->work.second.tree;
   if (s->window == 0) {
-    commit_root_start(tree, s->salts, OPEN_SECOND_LANES);
+    commit_root_start(tree, &s->salts, OPEN_SECOND_LANES);
   }
   for (uint32_t i = 0; i < TREE_STEP; i++, s->window++) {
     second_rows(s, s->window * SECOND_ROWS);
@@ -526,7 +526,7 @@ static void rows_pass(open_stage_t* s, const witness_input_t* input,
   if (first == 0 && !s->pending) {
     explicit_bzero(&s->work, sizeof(s->work));
     positions(s, s->work.rows.opened, OPENING_QUERIES[0]);
-    commit_root_start(tree, seeds->salts, COMMIT_LANES);
+    commit_root_start(tree, &seeds->salts, COMMIT_LANES);
     commit_root_open(tree, s->work.rows.opened, OPENING_QUERIES[0], s->host, s->key, 0);
     s->emitted = 0;
   }
@@ -694,7 +694,7 @@ static void second_rows_pass(open_stage_t* s) {
     s->level = 1;
     exchange_grind(&s->stream, OPENING_QUERY_WORK);
     positions(s, opened, OPENING_QUERIES[1]);
-    commit_root_start(tree, s->salts, OPEN_SECOND_LANES);
+    commit_root_start(tree, &s->salts, OPEN_SECOND_LANES);
     commit_root_open(tree, opened, OPENING_QUERIES[1], s->host, s->key, SECOND_SIBLINGS);
     s->emitted = 0;
   }

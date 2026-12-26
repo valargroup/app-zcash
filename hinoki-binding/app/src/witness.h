@@ -16,17 +16,16 @@
 
 #include <stdint.h>
 
-#include "call.h"
-
-#define WITNESS_EXTRA BONSAI_PUBLIC_KEY
+#define WITNESS_EXTRA 36
 #define WITNESS_SLOPES 63
 
 typedef struct {
   uint8_t key[32];               // The spending key.
-  uint8_t extra[WITNESS_EXTRA];  // The Bonsai public key committed beside the keys.
+  uint8_t extra[WITNESS_EXTRA];  // What is committed beside the keys: the first nullifier and zeros.
   uint8_t signed_message[32];    // The message the proof signs.
   // From witness_start, and as secret as the key.
-  uint8_t ak[2][32];  // The x of ak = ask G and 1 / its y, as the SDK has them.
+  uint8_t trapdoor[32];  // The commitment's.
+  uint8_t ak[2][32];     // The x of ak = ask G and 1 / its y, as the SDK has them.
   uint64_t slopes[WITNESS_SLOPES][4];  // Of the additions that make ak, each times 2^256.
 } witness_input_t;
 
@@ -37,9 +36,10 @@ typedef enum {
   WITNESS_PARTS,
 } witness_part_t;
 
-// Sets the input's `ak` and `slopes` from its key, before the first witness_write. So the key's own
-// scalar goes through the SDK's multiplication once in a run and not once in a pass. Returns 0, or
-// 1 when a cryptographic call failed or the slopes do not lead to `ak`.
+// Sets the input's `trapdoor` from its key and `extra`, and its `ak` and `slopes` from its key,
+// before the first witness_write. So the key's own scalar goes through the SDK's multiplication
+// once in a run and not once in a pass. Returns 0, or 1 when a cryptographic call failed or the
+// slopes do not lead to `ak`.
 int witness_start(witness_input_t* input);
 
 // Hands each part of the witness to `put`, front to back. Returns 0, or 1 when a cryptographic

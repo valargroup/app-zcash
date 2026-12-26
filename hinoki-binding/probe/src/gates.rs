@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use ff::{Field, PrimeField};
 use pasta_curves::pallas::Base;
 
-use crate::plonk::hinoki::{DeviceKey, GateEquation, WitnessStep, WitnessStepKind as Kind};
+use prover::{DeviceKey, GateEquation, WitnessStep, WitnessStepKind as Kind};
 
 /// The widths a slot can have, which a slot's record names by its place here.
 const WIDTHS: [usize; 9] = [1, 2, 4, 8, 20, 23, 40, 64, 255];

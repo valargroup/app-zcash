@@ -14,7 +14,7 @@ python3 app/gf_tables.py build/fuzz/gf_powers.h
 "$clang" -O1 -g -fsanitize=fuzzer,address,undefined -fno-sanitize-recover=all \
     -Iprobe/sdk -Iapp/src -Ibuild/fuzz \
     probe/fuzz/host_data.c app/src/project_stage.c app/src/steps.c app/src/host_data.c \
-    app/src/weight_check.c app/src/hash_bits.c app/src/blake3_chunk.c app/src/transcript.c \
+    app/src/weight_check.c app/src/hash_bits.c app/src/blake2s.c app/src/transcript.c \
     app/src/gf_ops.c app/src/field.c app/src/gf.c -o build/fuzz/host_data
 # A first input that leaves the schedule as it is, for the fuzzer to change. libFuzzer writes
 # each process's log where it runs.

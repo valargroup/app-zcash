@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-#include "blake3_chunk.h"
+#include "blake2s.h"
 #include "hash_bits.h"
 #include "os_utils.h"
 
@@ -111,10 +111,8 @@ gf_t project_power(gf_t key, uint32_t exponent) {
 }
 
 gf_t project_binding(const project_claim_t* claim, uint32_t index) {
-  blake3_chunk_t mode;
   gf_t value;
-  blake3_chunk_keyed(&mode, claim->seed);
-  blake3_chunk_output(&mode, NULL, 0, 16 * (uint64_t)index, (uint8_t*)&value, sizeof(value));
+  blake2x_read(&claim->weights, index * sizeof(value), &value, sizeof(value));
   return value;
 }
 
@@ -128,13 +126,11 @@ int project_stage_run(project_stage_t* s, project_claim_t* claim, transcript_t* 
   s->claim = claim;
   s->blocks[0] = s->blocks[1] = UINT32_MAX;
   transcript_absorb(opening, BINDINGS_DOMAIN, sizeof(BINDINGS_DOMAIN) - 1);
-  transcript_sample(opening, claim->seed, sizeof(claim->seed));
+  transcript_sample(opening, claim->weights.root, sizeof(claim->weights.root));
+  blake2x_open(&claim->weights, BLAKE2X_WEIGHTS);
 
   // The check's secret key.
-  blake3_chunk_t mode;
-  blake3_chunk_keyed(&mode, random);
-  blake3_chunk_output(&mode, NULL, 0, 0, (uint8_t*)&claim->key, sizeof(claim->key));
-  explicit_bzero(&mode, sizeof(mode));
+  memcpy(&claim->key, random, sizeof(claim->key));
   weight_point_fill(&s->point, claim->key);
 
   // Where the slots are. hash_bits.c gives each slot's address whatever it hashes.

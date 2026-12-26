@@ -59,7 +59,7 @@ include $(BOLOS_SDK)/Makefile.standard_app
 
 CFLAGS += -Oz
 # A run is these files' loops, and there is flash to spare.
-FAST = gf blake3_chunk field witness witness_bits witness_window hash_bits cell_bits \
+FAST = gf blake2s field witness witness_bits witness_window hash_bits cell_bits \
     commit_message commit_rows commit_root commit_bind commit_stage transcript exchange gf_ops \
     gate_key gate_stage bit_stage bitz_checks bitz_stage binary_stage host_data steps \
     weight_check project_stage ring_stage trace_stage open_weights open_stage

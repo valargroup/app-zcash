@@ -13,17 +13,18 @@ use ff::PrimeField;
 use orchard::circuit::{
     KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor, KeySwitchAuthKey, KeySwitchAuthProof,
 };
-use orchard::hardware_wallet::device::{Device, KeySwitchDeviceKey, FRAMES, KEY};
+use orchard::hardware_wallet::{
+    device::{Device, KeySwitchDeviceKey, FRAMES, KEY},
+    TrapdoorSecret,
+};
 use orchard::keys::{FullViewingKey, SpendingKey};
 use pasta_curves::pallas::Base;
-use plonk::hinoki::DeviceKey;
+use prover::DeviceKey;
 
 extern crate alloc;
 
 mod arm;
 mod gates;
-mod multicore;
-mod plonk;
 mod sdk;
 
 /// The schedule and the randomness the checks share.
@@ -42,7 +43,7 @@ mod hinoki {
     /// Seed `index` of those the prover draws here, made up so that a check can give the
     /// app's code the same ones.
     pub(crate) fn seed(index: u64) -> [u8; 32] {
-        *blake3::Hasher::new().update(b"a seed").update(&index.to_le_bytes()).finalize().as_bytes()
+        crate::made(b"a seed", &index.to_le_bytes())
     }
 
     /// Fills `bytes` with the next seed.
@@ -52,11 +53,18 @@ mod hinoki {
     }
 }
 
-/// The bytes of the Bonsai public key that a commitment binds.
+/// `N` made-up bytes, 64 at most, which follow from `name` and `number` alone.
+fn made<const N: usize>(name: &[u8], number: &[u8]) -> [u8; N] {
+    let hash = blake2b_simd::State::new().update(name).update(number).finalize();
+    hash.as_bytes()[..N].try_into().expect("64 bytes at most")
+}
+
+/// The bytes that a commitment binds beside the keys: a key switch's first nullifier and zeros.
+/// The statement takes any, and so do the checks.
 const EXTRA: usize = 36;
 
-/// Made-up inputs, with a spending key of `byte` repeated: the key, a Bonsai public key and the
-/// signed message.
+/// Made-up inputs, with a spending key of `byte` repeated: the key, what is committed beside
+/// it and the signed message.
 fn inputs(byte: u8) -> ([u8; 32], [u8; EXTRA], [u8; 32]) {
     ([byte; 32], [0x2a; EXTRA], [0x5c; 32])
 }
@@ -64,11 +72,13 @@ fn inputs(byte: u8) -> ([u8; 32], [u8; EXTRA], [u8; 32]) {
 /// The commitment that `key` and `extra` open.
 fn commitment(key: [u8; 32], extra: [u8; EXTRA]) -> KeyCommitment {
     let sk = SpendingKey::from_bytes(key).expect("a valid spending key");
-    KeyCommitment::derive(
-        &FullViewingKey::from(&sk),
-        &KeyCommitmentExtra::from_bytes(extra),
-        &KeyCommitmentTrapdoor::from_spending_key(&sk),
-    )
+    let extra = KeyCommitmentExtra::from_bytes(extra);
+    KeyCommitment::derive(&FullViewingKey::from(&sk), &extra, &trapdoor(&sk, &extra))
+}
+
+/// The trapdoor of the commitment that `sk` makes for `extra`.
+fn trapdoor(sk: &SpendingKey, extra: &KeyCommitmentExtra) -> KeyCommitmentTrapdoor {
+    TrapdoorSecret::from_spending_key(sk).trapdoor(extra)
 }
 
 /// The app's witness as the prover takes it: the public values' two columns, the hashes' input
@@ -103,16 +113,10 @@ fn check_witness(
     witness[0] == expected && device.satisfied(&instance, &bits, &cells)
 }
 
-/// Made-up spending keys from a counter, each with a Bonsai public key to commit beside it and
-/// a message to sign.
+/// Made-up spending keys from a counter, each with bytes to commit beside it and a message to
+/// sign.
 fn made_up() -> impl Iterator<Item = ([u8; 32], [u8; EXTRA], [u8; 32])> {
-    let part = |name: &[u8], i: u32| {
-        let mut bytes = [0; EXTRA];
-        blake3::Hasher::new().update(name).update(&i.to_le_bytes()).finalize_xof().fill(&mut bytes);
-        bytes
-    };
-    let half = move |name: &[u8], i: u32| -> [u8; 32] { part(name, i)[..32].try_into().expect("32") };
-    let inputs = (0..).map(move |i| (half(b"key", i), part(b"extra", i), half(b"message", i)));
+    let inputs = (0u32..).map(|i| i.to_le_bytes()).map(|i| (made(b"key", &i), made(b"extra", &i), made(b"message", &i)));
     inputs.filter(|(key, _, _)| bool::from(SpendingKey::from_bytes(*key).is_some()))
 }
 
@@ -172,12 +176,14 @@ fn fan_out(jobs: usize, arguments: impl Fn(usize) -> Vec<String>) -> Vec<String>
     children.into_iter().map(output).collect()
 }
 
-/// Lends halo2's device prover frame `index` of the schedule: orchard's `FRAMES` are their
-/// count, each one's length and then the frames, the lengths in four bytes.
-fn schedule_frame(index: usize, visit: &mut dyn FnMut(&[u8])) {
-    let word = |at: usize| u32::from_le_bytes(FRAMES[4 * at..][..4].try_into().expect("four bytes")) as usize;
-    let start = 4 * (1 + word(0)) + (1..=index).map(word).sum::<usize>();
-    visit(&FRAMES[start..][..word(1 + index)]);
+/// The personalization of the prover's labeled hashes, as its suite.rs has it.
+const SUITE: &[u8; 8] = b"HinokiS1";
+
+/// The prover's hash for the inputs that `label` names, as its `suite::domain`.
+fn suite_domain(label: &str) -> blake2s_simd::State {
+    let mut state = blake2s_simd::Params::new().personal(SUITE).to_state();
+    state.update(&(label.len() as u64).to_le_bytes()).update(label.as_bytes());
+    state
 }
 
 /// The proof that halo2's own device prover writes for a key, as orchard ships it and with
@@ -194,13 +200,12 @@ fn upstream_proof(
     (key, extra, message): ([u8; 32], [u8; EXTRA], [u8; 32]),
     (instance, bits, tape): (&[Vec<Base>], &[bool], &[Base]),
 ) -> (Vec<u8>, [[u8; 32]; 7]) {
-    let device = Device { fill_random: hinoki::fill_random, image_cache_buffers: |_| Vec::new(), schedule_frame };
+    let device = Device { fill_random: hinoki::fill_random, image_cache_buffers: |_| Vec::new() };
     let upstream = KeySwitchDeviceKey::decode(KEY).expect("orchard's device key");
     let sk = SpendingKey::from_bytes(key).expect("a valid spending key");
-    let trapdoor = KeyCommitmentTrapdoor::from_spending_key(&sk);
+    let extra = KeyCommitmentExtra::from_bytes(extra);
     let drawn = hinoki::DRAWN.load(Ordering::Relaxed);
-    let witness =
-        upstream.synthesize(&sk, &KeyCommitmentExtra::from_bytes(extra), &trapdoor, &message).expect("a witness");
+    let witness = upstream.synthesize(&sk, &extra, &trapdoor(&sk, &extra), &message).expect("a witness");
     let proof = witness.prove(&upstream, device).expect("a proof");
     // commit_message.h's six and one for the second tree's salts.
     assert_eq!(hinoki::DRAWN.load(Ordering::Relaxed), drawn + 7, "one chance in 2^52");
@@ -209,8 +214,9 @@ fn upstream_proof(
     let mut order: Vec<usize> = (0..cells.len()).collect();
     order.sort_by_key(|&i| cells[i]);
     let advice: Vec<Base> = order.into_iter().map(|i| tape[i]).collect();
-    let mut hasher = blake3::Hasher::new_derive_key("zcash/halo2-hinoki/device-seed/v1");
+    let mut hasher = suite_domain("zcash/halo2-hinoki/device-seed/v1");
     hasher.update(&digest);
+    hasher.update(&(instance.len() as u64).to_le_bytes());
     for column in instance.iter().map(Vec::as_slice).chain([advice.as_slice()]) {
         hasher.update(&(column.len() as u64).to_le_bytes());
         for value in column {
@@ -220,20 +226,17 @@ fn upstream_proof(
     for &bit in bits {
         hasher.update(&[u8::from(bit)]);
     }
-    let seed_key = *hasher.finalize().as_bytes();
+    let seed_key = hasher.finalize();
     let seeds = core::array::from_fn(|i| {
-        let seed = blake3::Hasher::new_keyed(&seed_key)
-            .update(&(i as u64).to_le_bytes())
-            .update(&hinoki::seed(drawn + i as u64))
-            .finalize();
-        *seed.as_bytes()
+        let mut hasher = blake2s_simd::Params::new().key(seed_key.as_bytes()).personal(SUITE).to_state();
+        *hasher.update(&(i as u64).to_le_bytes()).update(&hinoki::seed(drawn + i as u64)).finalize().as_array()
     });
     (proof, seeds)
 }
 
 /// Whether prove.c writes the proof of halo2's own device prover, byte for byte, for the
 /// made-up keys `first` to `first + count`, each from the seeds that prover made, which differ
-/// for every key. With `edges`, for keys, public keys and messages of all zeros and all ones
+/// for every key. With `edges`, for keys, extras and messages of all zeros and all ones
 /// as well. Prints a line for each proof that differs, then the count of those that are the
 /// same.
 fn check_same(first: u32, count: u32, edges: bool) -> bool {
@@ -247,7 +250,7 @@ fn check_same(first: u32, count: u32, edges: bool) -> bool {
     if edges {
         for key in [0x00, 0xff, 0x01, 0x80] {
             for (extra, message) in [(0x00, 0x00), (0xff, 0xff), (0x00, 0xff)] {
-                let name = format!("key of {key:#04x}, public key of {extra:#04x}, message of {message:#04x}");
+                let name = format!("key of {key:#04x}, extra of {extra:#04x}, message of {message:#04x}");
                 if bool::from(SpendingKey::from_bytes([key; 32]).is_some()) {
                     inputs.push((name, ([key; 32], [extra; EXTRA], [message; 32])));
                 }
@@ -291,10 +294,11 @@ fn check_seeds() -> bool {
     let drawn = [hinoki::seed(0); 9];
     let seeds = |byte: u8| {
         let (key, extra, message) = inputs(byte);
-        let input = [&key[..], &extra, &message].concat();
-        let hash_key = blake3::derive_key("zcash/ledger-hinoki/device-seed/v1", &input);
+        let mut hasher = suite_domain("zcash/ledger-hinoki/device-seed/v1");
+        let hash_key = hasher.update(&key).update(&extra).update(&message).finalize();
         let hashed = |number: u64| {
-            *blake3::Hasher::new_keyed(&hash_key).update(&number.to_le_bytes()).update(&drawn[0]).finalize().as_bytes()
+            let mut hasher = blake2s_simd::Params::new().key(hash_key.as_bytes()).to_state();
+            *hasher.update(&number.to_le_bytes()).update(&drawn[0]).finalize().as_array()
         };
         let expected =
             [hashed(0), hashed(1), hashed(2), drawn[3], hashed(3), hashed(4), hashed(5), hashed(6), hashed(7)];
@@ -450,9 +454,7 @@ fn hostile_cases(honest: &sdk::Told, other: &sdk::Told) -> Vec<(String, &'static
 
 /// The seeds of a run of prove.c on a hostile host: prove.h's nine.
 fn hostile_seeds(set: u8) -> [[u8; 32]; 9] {
-    core::array::from_fn(|i| {
-        *blake3::Hasher::new().update(b"a hostile seed").update(&[set, i as u8]).finalize().as_bytes()
-    })
+    core::array::from_fn(|i| made(b"a hostile seed", &[set, i as u8]))
 }
 
 /// Runs prove.c on a host that lies, for the cases of `hostile_cases` whose number is `part`
@@ -636,8 +638,7 @@ const VIEW_RUNS: [(usize, u8); 5] = [(0, 0), (0, 1), (0, 2), (1, 0), (2, 0)];
 
 /// A set of their seeds: commit_message.h's, with the mixer's fourth, then prove.h's three.
 fn view_seeds(set: u8) -> [[u8; 32]; 9] {
-    let seed = |i| *blake3::Hasher::new().update(b"a view seed").update(&[set, i as u8]).finalize().as_bytes();
-    let mut seeds: [[u8; 32]; 9] = core::array::from_fn(seed);
+    let mut seeds: [[u8; 32]; 9] = core::array::from_fn(|i| made(b"a view seed", &[set, i as u8]));
     seeds[3] = [0x3c; 32];
     seeds
 }
@@ -1127,7 +1128,10 @@ const SAMPLES: u32 = 128;
 /// spending key's inputs repeat their domain bytes.
 fn hash_input(i: u32) -> [u8; INPUT_BYTES] {
     let mut input = [0; INPUT_BYTES];
-    blake3::Hasher::new().update(b"hash input").update(&i.to_le_bytes()).finalize_xof().fill(&mut input);
+    for (part, bytes) in (0u32..).zip(input.chunks_mut(64)) {
+        let hash: [u8; 64] = made(b"hash input", &[i.to_le_bytes(), part.to_le_bytes()].concat());
+        bytes.copy_from_slice(&hash[..bytes.len()]);
+    }
     input
 }
 
@@ -1149,7 +1153,7 @@ fn prover_hash_bits(key: &DeviceKey, input: &[u8; INPUT_BYTES]) -> Vec<(usize, b
 /// A view is left out, because its bits are written by the step it looks at. A value is kept
 /// only if a later one reads it, and is then named by how many values were kept since.
 fn cell_steps() -> String {
-    use plonk::hinoki::WitnessStepKind as Kind;
+    use prover::WitnessStepKind as Kind;
     const WIDTHS: [usize; 4] = [1, 4, 64, 255];
     let steps = core_key().witness_steps();
     // Where each public value is among those witness.c writes: the instance's columns one

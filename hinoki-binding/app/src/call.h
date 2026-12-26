@@ -20,17 +20,15 @@
 // What Ledger's own apps give as the library call's identifier.
 #define CALL_ID 0x100
 // Commands, clear of the ones that the Exchange app calls coin apps with. The first only returns:
-// the operating system throws at the caller if this app isn't installed. 0x4b530001 and 0x4b530002
+// the operating system throws at the caller if this app isn't installed. 0x4b530001 to 0x4b530003
 // were calls of other forms.
 #define CALL_CHECK_PRESENCE 0x4b530000
-#define CALL_PROVE_KEY_SWITCH 0x4b530003
+#define CALL_PROVE_KEY_SWITCH 0x4b530004
 
-// A W375 Bonsai public key: the public seed and the root.
-#define BONSAI_PUBLIC_KEY 36
-
-// The key switch to prove: the key whose commitment it registers, and its SigHash.
+// The key switch to prove: its first nullifier, which its key commitment is made for, and its
+// SigHash.
 typedef struct {
-  uint8_t public_key[BONSAI_PUBLIC_KEY];
+  uint8_t nullifier[32];
   uint8_t sighash[32];
 } key_switch_t;
 

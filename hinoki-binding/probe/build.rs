@@ -56,7 +56,7 @@ fn main() {
         "../app/src/commit_bind.c",
         "../app/src/commit_stage.c",
         "../app/src/witness_bits.c",
-        "../app/src/blake3_chunk.c",
+        "../app/src/blake2s.c",
         "../app/src/transcript.c",
         "../app/src/witness_window.c",
         "../app/src/gate_key.c",
