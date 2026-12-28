@@ -30,7 +30,8 @@ stated again with the command that returns it.
 | `0x6986` | `ConditionsOfUseNotSatisfied` | The request contradicts what the user approved — chiefly a change output whose account is not the one being spent. |
 | `0xB007` | `BadState` | The command has no meaning in the current phase: a continuation opened before the review, or any round resuming a finished transaction. |
 | `0x6A80` | `IncorrectData` | Malformed payload, or a derivation path outside the shape the command accepts — including a malformed output extension block or user address receivers, a shielded output declared for an account it does not decrypt under or for the account being spent, and user address receivers on a declared output that pays an internal address of its account. |
-| `0x6A84` | `NotEnoughMemorySpace` | An allocation the device refused: retained memo text past its per-transaction budget, a shielded action's ciphertext buffer the heap cannot hold, an Orchard derivation past the per-run cap, outputs declared for more than four other accounts, or a transaction whose remaining parse the heap cannot hold. Where the outcome depends on which shielded outputs belong to the account (the output budgets, a review the heap cannot draw), the transaction is refused with `Deny` instead. |
+| `0x6A82` | `ProofAppNotInstalled` | The "Zcash Prover" app, which proves a key switch, is not on the device. |
+| `0x6A84` | `NotEnoughMemorySpace` | An allocation the device refused: retained memo text past its per-transaction budget, a shielded action's ciphertext buffer the heap cannot hold, an Orchard derivation past the per-run cap, outputs declared for more than four other accounts, a key switch whose review the heap cannot hold, or a transaction whose remaining parse it cannot hold. Where the outcome depends on which shielded outputs belong to the account (the output budgets, a review the heap cannot draw), the transaction is refused with `Deny` instead. |
 | `0x6B00` | `WrongP1P2` | The P1/P2 combination has no meaning for this command. |
 | `0x6F03` | `RngFailure` | The hardware random number generator reported a failure. No signature is produced. |
 | `0x6985` | `Deny` | The user rejected the review, or the warning shown before it when an output address cannot be checked against the one the user entered, or the device refused the transaction with `Transaction cannot be verified` where the review would start (see `PCZT_APDU.md`). |
@@ -447,3 +448,82 @@ must be the one this action spends from; otherwise the command returns
 `ConditionsOfUseNotSatisfied` (`0x6986`) and no signature is produced — the same
 binding as on the Orchard and transparent signing paths, and an Ironwood output
 decrypting under the internal viewing key is change just as an Orchard one is.
+
+## INS_KEY_SWITCH
+
+A prototype. Prepares a key switch, or builds, shows and approves the transaction that makes one: it
+moves account 0's Ironwood and Orchard notes to addresses that commit to the account's Bonsai
+(post-quantum) key. Both the spending key and the Bonsai key come from the seed. The transaction
+format is that of Vizor's key switch demo, not of Zcash.
+
+- INS: `0x5F`
+- P1:
+  - `0x00`: first piece of a request
+  - `0x80`: next piece
+- P2:
+  - `0x00`: more pieces follow
+  - `0x01`: last piece
+- Data: the next piece of the request, at least one byte. A request is at most 4561 bytes in all,
+  with its numbers in little endian and its values in zatoshis. To prepare a key switch it is the
+  byte `0x00`. For a key switch it is:
+  - `0x03`
+  - the expiry height `u32`
+  - the number of JoinSplits `u8`, 1 to 3
+  - for each JoinSplit the bytes `0A 02`, then its 10 inputs and 2 outputs. An input is
+    `address [u8; 43]`, `value u64`, `rho [u8; 32]` and `rseed [u8; 32]`. An output is
+    `address [u8; 43]`, `value u64`, `rseed [u8; 32]`, the hash of its payload `[u8; 32]`, and an
+    extension block with its length `u8` in front. The block is a PCZT output's, and may only have
+    the user address receivers (tag `0x02`)
+  - the number of proofs of old Orchard notes `u8`, then ten notes for each, laid out as an input is.
+    JoinSplits and these proofs are at most 3 together
+
+  Notes of value 0 fill the places that are left over.
+- Response:
+  - Before the last piece: empty.
+  - To prepare one: the secret that the trapdoors of the account's key commitments come from
+    `[u8; 32]` and the Bonsai public key `[u8; 36]`.
+  - For a key switch: its SigHash `[u8; 32]`. `0x9000` says that the user approved it.
+
+To build a key switch, a wallet also needs account 0's Orchard viewing key,
+which it gets from `INS_GET_VK`. This command doesn't return it. For a few
+seconds after that one's answer the app shows that it is done, and refuses the
+next command with `0x6901`. The wallet sends it again.
+
+Each key switch has a key commitment of its own, so that nobody can link two by
+one account. Its trapdoor comes from the secret above and the transaction's
+first nullifier, which the commitment also binds.
+
+The app builds the transaction from the request's notes and the account's own keys, as the wallet
+does: the nullifiers, the output commitments and their encryption, the key commitment, the balances
+and the fee. The wallet never sends the transaction. It compares the SigHash that comes
+back with its own, and has nothing to submit if they differ. An output's `rho` is the nullifier of
+the input in the same place, and its memo is empty.
+
+The app asks before it derives anything: each time whether to prepare a key switch, and for a key
+switch whether to check it, unless the user agreed to either earlier in the run. The first
+derivation of a run also works out the Bonsai public key, under a screen that says "Checking the
+request". A rejection there or in the review returns `Deny`. A key switch on a device without the
+"Zcash Prover" app returns `ProofAppNotInstalled` before any question.
+
+A key switch that spends a note twice or one that isn't the account's, that has an output anywhere
+but at the Bonsai key's addresses or none of any value, or whose fee is over 0.005 ZEC returns
+`IncorrectData`. The app works out those addresses itself and takes none from the wallet. It can't
+check what an output's payload hash is of, and only binds it in the signed message. The
+transaction's tree roots are not in the request, since the signed message doesn't cover them.
+
+The review shows the whole address of an output to one of the account's external addresses, with the
+user address receivers that the wallet sent for it. Those are refused with `IncorrectData` on an
+output that the review leaves out, which is one of no value or to an address for change.
+
+Every request draws on the same per-run derivation cap as `INS_GET_SHIELD_ADDR`. A next piece with
+no first one returns `BadState`, and any other command drops the pieces that came before it. A
+review that is too long for the app's memory returns `NotEnoughMemorySpace` before it is shown.
+Under swap, in the testnet app, and always on a Nano X, whose RAM is too small for the proof, the
+command returns `InsNotSupported`.
+
+After it answers `0x9000` for a key switch, the app calls the "Zcash Prover"
+app (`hinoki-binding/app/src/call.h`), which asks the user nothing more and
+takes over the link with a protocol of its own
+(`hinoki-binding/app/src/session.h`). The host opens the link again after about
+three seconds, when that app is up. When the proof is done or refused, the Zcash
+app closes.
