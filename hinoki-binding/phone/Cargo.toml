@@ -1,0 +1,29 @@
+[package]
+name = "hinoki-phone"
+# No version: the Zcash app's changelog check takes a version line in any Cargo.toml for the
+# app's own.
+edition = "2021"
+publish = false
+
+[dependencies]
+# Vizor's key switch, and its demo of it, with a phone and a chain. phone/build.sh fetches them.
+hw_demo = { path = "../build/vizor-wallet/rust/hw_demo" }
+key_switch = { path = "../build/vizor-wallet/rust/key_switch" }
+hex = "0.4"
+# For the key switches that the Zcash app must refuse, at the demo's version.
+orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.10", default-features = false, features = ["hardware-wallet"] }
+serde_json = "1"
+# The QR codes the demo's phone shows and scans, at its versions.
+ur = { git = "https://github.com/KeystoneHQ/ur-rs", tag = "0.3.3" }
+ur-registry = { git = "https://github.com/valargroup/keystone-sdk-rust.git", rev = "c2119436f5246be05b1ba877a7e6b63f51c01339", default-features = false, features = ["std"] }
+
+[workspace]
+
+# The Common commit that the proof app follows, for every crate that the Vizor workspace's manifest
+# pins to one.
+[patch.crates-io]
+zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "18b3a519bfa398097485f03e39470a23138e93bd" }
+zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "18b3a519bfa398097485f03e39470a23138e93bd" }
+zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "18b3a519bfa398097485f03e39470a23138e93bd" }
+zakura-primitives = { git = "https://github.com/zakura-core/common.git", rev = "18b3a519bfa398097485f03e39470a23138e93bd" }
+zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "18b3a519bfa398097485f03e39470a23138e93bd" }

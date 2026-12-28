@@ -43,7 +43,7 @@ A wrong answer stops the run.
 - **Its own arithmetic and some of its own hashing.** The Pallas field, the binary field and BLAKE2s are the app's here, and so is the BLAKE2b that gives the witness a hash's inner bits (`hash_bits.c`). They are in C but for the binary field's product (`gf.c`), whose loop is in assembly. The SDK's multiplication in the binary field takes 1.56 ms on a Flex against 0.015 ms here, and a run makes about 15 million. It has no BLAKE2s, and its BLAKE2b only gives the digest. With its field multiplication a witness took 3.8 s on a Flex against 0.73 s. A run makes 674. Only the first takes the inversions for the key's curve additions, half of that 0.73 s, and the rest check the slopes it kept (`witness.h`). Key derivation, BLAKE2b where the digest is enough, the random generator, inversion and the curve multiplication of the spending key are the SDK's.
 - **36 KB of RAM**, against the 24 KB that the guidelines plan for. This is why there is no Nano X build.
 - **The spending key stays in RAM for the whole run**, since each pass makes the witness from it again. Every way out wipes it, a quit command from the host too. A crash does not, and whether the operating system clears the RAM then is a question for Ledger.
-- **No Ragger tests, and no manifest of its own.** Ragger's screen tests cover the Zcash app's side. The proof app has only a waiting screen and a progress screen. Where a second app of the Zcash app should live is a question for Ledger.
+- **No Ragger tests, and no manifest of its own.** Ragger's screen tests cover the Zcash app's side. `host/speculos.sh` runs both apps, and the proof app has only a waiting screen and a progress screen. Where a second app of the Zcash app should live is a question for Ledger.
 
 ## Reading the code
 
@@ -79,7 +79,8 @@ Each stage's header says what halo2's prover keeps in memory and how the stage h
 | Folder | |
 | --- | --- |
 | `app/` | The proof app, in C. `main.c` and `prove_session.c` are the app around the prover, `call.c` checks a call, and `prove.c` and the files under it are the prover |
-| `host/` | `weights.c`, the one computation a host has to do: it works out the circuit's weights, puts them in order and folds them |
+| `host/` | The host's side: `serve.py` carries a request and serves a run, and `weights.c` works out the circuit's weights, puts them in order and folds them. `speculos.sh` runs both apps in Ledger's emulator, and `device.sh` on a Ledger |
+| `phone/` | A demo wallet and chain, from the Zcash wallet Vizor. They take the two apps for a Keystone, another hardware wallet. |
 | `probe/` | The checks of the C on a computer, against halo2's prover and orchard. `halo2.patch` adds ways to read what that prover holds, writes the schedule in the format that the app reads, and changes nothing that the prover computes |
 
 Each table in `app/src` says at its top what wrote it, from orchard's relation: a command of `probe/`, or a script in `app/`. `gate_steps.h`, the gate equations, is most of them.
@@ -92,11 +93,19 @@ The proof app needs Docker and nothing else, for `flex`, `stax`, `apex_p` or `na
 app/build.sh flex
 ```
 
-The checks need a Mac with Rust 1.97.1, Clang and Python 3. This also writes `data/`, which a host serves:
+The checks and the demo wallet need a Mac with Rust 1.97.1, Clang and Python 3. This one also writes `data/`, which the host serves:
 
 ```bash
 probe/build.sh
 ```
+
+For a whole key switch in the emulator, first build the Zcash app in the repository's root, with `cargo ledger build flex` in the same Docker image, `ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest`. Then this pairs the demo wallet through the Zcash app's normal viewing key export, sends key switches that the Zcash app has to refuse, and makes the real one, of 20 Ironwood notes and 5 old Orchard ones. It takes about ten minutes.
+
+```bash
+host/speculos.sh flex
+```
+
+`host/device.sh` does the same on a Ledger over USB. Its header says what it needs.
 
 ## Checks
 
