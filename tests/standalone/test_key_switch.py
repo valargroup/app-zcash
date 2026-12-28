@@ -1,5 +1,5 @@
-"""The key switch command (INS_KEY_SWITCH in docs/APDU.md), as far as it goes with no proof app, and
-the payments that it approves, which need none.
+"""The key switch command (INS_KEY_SWITCH in docs/APDU.md), as far as it goes with no proof app, the
+payments that it approves, which need none, and the address that both lead to.
 
 A whole key switch needs the "Zcash Prover" app beside this one, and Speculos stops at a call to an
 app that it was not given. `hinoki-binding/host/speculos.sh` runs both, with key switches that this app
@@ -12,7 +12,15 @@ from contextlib import AbstractContextManager
 
 import pytest
 from application_client.pczt import user_address_extension
-from application_client.zcash_command_sender import CLA, P1, Errors, InsType
+from application_client.zcash_command_sender import (
+    CLA,
+    P1,
+    Errors,
+    GetShieldedAddressMode,
+    InsType,
+    ZcashCommandSender,
+)
+from application_client.zcash_response_unpacker import unpack_len_prefixed_utf8_response
 from ledgered.devices import Device, DeviceType
 from ragger.backend.interface import BackendInterface
 from ragger.error import ExceptionRAPDU
@@ -40,6 +48,10 @@ BONSAI_PUBLIC_KEY = bytes.fromhex(
 # The first address of that account that commits to the Bonsai key.
 OWN_ADDRESS = bytes.fromhex(
     "8fcbe37e39d1c2c07a5716d9680dd3c904b34949b7ef3a87f5c09d04f2b6389f59a2e7b90c377d3fc76492"
+)
+# As `zcash_address` writes it.
+OWN_UNIFIED_ADDRESS = (
+    "u17ems9g2apgs95gw5gsqvp6uhs7pq9nmu2k54e7wy8e0k6djeh0jmmmxnvhfy5s8zktdaqsw394r3weyvcds67a34scuw0nvx2sepe2wd"
 )
 # What the key switch demo's own code has for `payment`: the SigHash, and what `zpq-blake2-144` signs
 # it and its two inputs with.
@@ -232,6 +244,63 @@ def test_payment_rejected(backend: BackendInterface, scenario_navigator: Navigat
     assert refusal(backend, NEXT_SIGNATURE_PART, 0, b"") == Errors.SW_BAD_STATE
 
 
-# A Nano X has too little RAM for the proof, so it refuses the command before it reads the request.
+def new_address(backend: BackendInterface, account: int = 0) -> AbstractContextManager[None]:
+    """Has the app show the account's address that commits to its Bonsai key."""
+    return ZcashCommandSender(backend).get_shielded_address_with_confirmation(
+        path=f"m/32'/133'/{account}'",
+        transparent_path=f"m/44'/133'/{account}'/0/0",
+        mode=GetShieldedAddressMode.BONSAI_UADDRESS,
+    )
+
+
+def review_new_address(backend: BackendInterface, scenario_navigator: NavigateWithScenario, approve: bool) -> None:
+    """Goes through the review of the address, comparing its screens."""
+    # The app first works out its Bonsai key.
+    backend.wait_for_text_on_screen("Verify", timeout=60)
+    scenario = NavigationScenarioData(scenario_navigator.device, backend, UseCase.ADDRESS_CONFIRMATION, approve)
+    scenario_navigator.navigator.navigate_until_text_and_compare(
+        navigate_instruction=scenario.navigation,
+        validation_instructions=scenario.validation,
+        text=scenario.pattern,
+        path=scenario_navigator.screenshot_path,
+        test_case_name=f"new_address_{'approve' if approve else 'reject'}",
+        screen_change_before_first_instruction=False,
+    )
+
+
+def test_new_address(backend: BackendInterface, scenario_navigator: NavigateWithScenario) -> None:
+    with new_address(backend):
+        review_new_address(backend, scenario_navigator, approve=True)
+    response = backend.last_async_response
+    assert response is not None
+    assert unpack_len_prefixed_utf8_response(response.data) == OWN_UNIFIED_ADDRESS
+
+
+def test_new_address_rejected(backend: BackendInterface, scenario_navigator: NavigateWithScenario) -> None:
+    with pytest.raises(ExceptionRAPDU) as e, new_address(backend):
+        review_new_address(backend, scenario_navigator, approve=False)
+    assert e.value.status == Errors.SW_DENY
+    assert not e.value.data
+
+
+def test_new_address_refused(backend: BackendInterface) -> None:
+    """Of an account that has none, or with no screen to approve it on."""
+    with pytest.raises(ExceptionRAPDU) as e, new_address(backend, account=1):
+        pass
+    assert e.value.status == Errors.SW_INVALID_TRANSACTION
+    with pytest.raises(ExceptionRAPDU) as e:
+        ZcashCommandSender(backend).get_shielded_address(
+            path="m/32'/133'/0'",
+            transparent_path="m/44'/133'/0'/0/0",
+            mode=GetShieldedAddressMode.BONSAI_UADDRESS,
+        )
+    assert e.value.status == Errors.SW_WRONG_P1P2
+
+
+# A Nano X has too little RAM for the proof, so it refuses the command before it reads the request,
+# and has no address that a key switch would lead to.
 def test_key_switch_refused_on_nanox(backend: BackendInterface) -> None:
     assert refusal(backend, P1.P1_FIRST, LAST_PIECE, PREPARE_REQUEST) == Errors.SW_INS_NOT_SUPPORTED
+    with pytest.raises(ExceptionRAPDU) as e, new_address(backend):
+        pass
+    assert e.value.status == Errors.SW_INS_NOT_SUPPORTED

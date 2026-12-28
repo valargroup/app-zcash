@@ -7,6 +7,10 @@ use ledger_device_sdk::log::{error, info};
 use crate::consts::{UNHARDENED_MASK, ZCASH_NETWORK};
 
 use crate::app_ui::address::ui_display_shielded_address;
+use crate::app_ui::key_switch::ui_show_checking;
+use crate::handlers::key_switch::has_key_switch;
+use crate::key_switch::Keys;
+use crate::tx::TxContext;
 use crate::utils::base58_address::{Base58Address, ToBase58Address};
 use crate::utils::bip32_path::Bip32Path;
 use crate::utils::hashers::ToHash160;
@@ -29,7 +33,7 @@ fn parse_shielded_paths(
 ) -> Result<(Bip32Path, Option<Bip32Path>), AppSW> {
     match mode {
         P2ShieldedAddrMode::OrchardAddress => Ok((Bip32Path::try_from(data)?, None)),
-        P2ShieldedAddrMode::UAddress => {
+        P2ShieldedAddrMode::UAddress | P2ShieldedAddrMode::Bonsai => {
             let (orchard_path, remaining) = Bip32Path::from_prefixed_bytes(data)?;
             let (transparent_path, remaining) = Bip32Path::from_prefixed_bytes(remaining)?;
             if !remaining.is_empty() {
@@ -43,6 +47,7 @@ fn parse_shielded_paths(
 
 pub fn handler_get_shielded_addr<'a>(
     command: Command<'a>,
+    ctx: &TxContext,
     mode: P2ShieldedAddrMode,
     display: bool,
 ) -> Result<CommandResponse<'a>, AppSW> {
@@ -55,6 +60,17 @@ pub fn handler_get_shielded_addr<'a>(
         error!("Raw Orchard receiver cannot be displayed for verification");
         return Err(AppSW::WrongP1P2);
     }
+    let is_bonsai = matches!(mode, P2ShieldedAddrMode::Bonsai);
+    if is_bonsai {
+        if !has_key_switch(ctx) {
+            return Err(AppSW::InsNotSupported);
+        }
+        // A wallet that prepared a key switch works this address out itself, and needs the device
+        // only to show it. Another one learns it, and that the account has it, if the user agrees.
+        if !display {
+            return Err(AppSW::WrongP1P2);
+        }
+    }
 
     let data = command.get_data();
 
@@ -65,8 +81,7 @@ pub fn handler_get_shielded_addr<'a>(
         return Err(AppSW::IncorrectData);
     }
 
-    if let P2ShieldedAddrMode::UAddress = mode {
-        let transparent_path = transparent_path.as_ref().ok_or(AppSW::WrongApduLength)?;
+    if let Some(transparent_path) = &transparent_path {
         if !check_bip44_compliance(
             transparent_path,
             Bip44CheckMode::Full {
@@ -83,44 +98,37 @@ pub fn handler_get_shielded_addr<'a>(
             return Err(AppSW::IncorrectData);
         }
     }
-
-    let orchard_fvk = derive_orchard_fvk(&path)?;
+    if is_bonsai && path.as_slice()[2] & UNHARDENED_MASK != 0 {
+        error!("Only account 0 has a Bonsai key");
+        return Err(AppSW::IncorrectData);
+    }
 
     let comm = command.into_comm();
-    let resp = match mode {
-        P2ShieldedAddrMode::OrchardAddress => {
-            let ivk = orchard_fvk
-                .to_ivk_ledger(Scope::External)
-                .map_err(map_ledger_crypto_error)?;
+    let receiver = if is_bonsai {
+        ui_show_checking();
+        Keys::derive(&mut || {
+            let _ = comm.next_event();
+        })?
+        .new_address()?
+    } else {
+        derive_orchard_fvk(&path)?
+            .to_ivk_ledger(Scope::External)
+            .and_then(|ivk| ivk.address_at_ledger(0u32))
+            .map_err(map_ledger_crypto_error)?
+            .to_raw_address_bytes()
+    };
+    let resp = match &transparent_path {
+        None => {
+            info!("Orchard raw address: {}", HexSlice(&receiver));
 
-            let orchard_address = ivk
-                .address_at_ledger(0u32)
-                .map_err(map_ledger_crypto_error)?;
-            info!(
-                "Orchard raw address: {}",
-                HexSlice(&orchard_address.to_raw_address_bytes())
-            );
-
-            orchard_address.to_raw_address_bytes().to_vec()
+            receiver.to_vec()
         }
-        P2ShieldedAddrMode::UAddress => {
-            let transparent_path = transparent_path.as_ref().ok_or(AppSW::WrongApduLength)?;
-
-            let ivk = orchard_fvk
-                .to_ivk_ledger(Scope::External)
-                .map_err(map_ledger_crypto_error)?;
-
-            let orchard_address = ivk
-                .address_at_ledger(0u32)
-                .map_err(map_ledger_crypto_error)?;
-
+        Some(transparent_path) => {
             let network = ZCASH_NETWORK;
 
             let orchard_address = UnifiedAddress::try_from_items(
                 Revision::R0,
-                alloc::vec![Uitem::Data(Receiver::Orchard(
-                    orchard_address.to_raw_address_bytes(),
-                ))],
+                alloc::vec![Uitem::Data(Receiver::Orchard(receiver))],
             )
             .map_err(|_| AppSW::TechnicalProblem)?;
 
@@ -132,7 +140,17 @@ pub fn handler_get_shielded_addr<'a>(
                 let transparent_address = transparent_account_address(transparent_path)?;
                 info!("Transparent address: {}", transparent_address);
 
-                if !ui_display_shielded_address(comm, &orchard_address_str, &transparent_address)? {
+                let kind = if is_bonsai {
+                    "Private address of your Bonsai key"
+                } else {
+                    "Private address"
+                };
+                if !ui_display_shielded_address(
+                    comm,
+                    kind,
+                    &orchard_address_str,
+                    &transparent_address,
+                )? {
                     return Err(AppSW::Deny);
                 }
             }

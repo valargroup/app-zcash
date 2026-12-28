@@ -434,7 +434,7 @@ fn show_status_and_home_if_needed(
         (
             Instruction::GetShieldedAddr {
                 display: true,
-                mode: P2ShieldedAddrMode::UAddress,
+                mode: P2ShieldedAddrMode::UAddress | P2ShieldedAddrMode::Bonsai,
             },
             AppSW::Deny | AppSW::Ok,
         ) => (true, StatusType::Address),
@@ -661,7 +661,7 @@ fn handle_apdu<'a>(
             continue_response,
         } => handler_get_vk(command, ctx, *mode, *continue_response),
         Instruction::GetShieldedAddr { mode, display } => {
-            handler_get_shielded_addr(command, *mode, *display)
+            handler_get_shielded_addr(command, ctx, *mode, *display)
         }
         Instruction::GetTrustedInput { first, next } => {
             handler_get_trusted_input(command, ctx, *first, *next)

@@ -238,15 +238,17 @@ per-run derivation cap as `INS_GET_SHIELD_ADDR` and answers
 - INS: `0x51`
 - P1:
   - `0x00`: derive without displaying the address
-  - `0x01`: display the address for user approval, accepted with P2 `0x00` only
+  - `0x01`: display the address for user approval, accepted with P2 `0x00` and `0x02` only
 - P2:
   - `0x00`: unified address string response
   - `0x01`: raw Orchard address bytes
+  - `0x02`: as `0x00`, with the account's address that commits to its Bonsai key. A prototype, see
+    [INS_KEY_SWITCH](#ins_key_switch)
 - Data:
-  - P2 `0x00`: Orchard BIP32 account path followed by transparent BIP32 address path.
+  - P2 `0x00` and `0x02`: Orchard BIP32 account path followed by transparent BIP32 address path.
   - P2 `0x01`: Orchard BIP32 account path.
 - Response:
-  - P2 `0x00`: string response containing the unified address.
+  - P2 `0x00` and `0x02`: string response containing the unified address.
   - P2 `0x01`: raw Orchard address bytes.
 
 If P1 is `0x01` and the user rejects the address, the command returns `Deny`
@@ -259,7 +261,12 @@ has no encoding the holder could read back against their own wallet, so there
 is no screen this mode could show, and answering a request for the user's
 confirmation without asking for it is what the refusal prevents.
 
-Both P2 modes derive an Orchard key, and the Secure Element does not reclaim
+P2 `0x02` is for account 0 only, and returns `IncorrectData` for any other. With
+P1 `0x00` it returns `WrongP1P2`: a wallet that prepared a key switch works the
+address out itself, and needs the device only to show it. Where
+`INS_KEY_SWITCH` isn't supported, neither is this mode.
+
+Every P2 mode derives an Orchard key, and the Secure Element does not reclaim
 what such a derivation consumes until the next power cycle. The app therefore
 caps the derivations of one run and answers `NotEnoughMemorySpace` (`0x6A84`)
 past the cap. The ceiling sits well above a session of normal use.

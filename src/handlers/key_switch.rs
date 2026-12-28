@@ -39,6 +39,13 @@ pub struct KeySwitchState {
     pub approved: Option<Approved>,
 }
 
+/// Whether this build of the app, as it was opened, has key switches and the addresses they lead to.
+pub fn has_key_switch(ctx: &TxContext) -> bool {
+    // The proof needs more RAM than a Nano X has, so there is no second app for it. That app only
+    // has mainnet's keys. And under swap the Exchange app approved a payment, not this.
+    !cfg!(any(ledger_device = "nanox", feature = "variant_testnet")) && ctx.swap_params.is_none()
+}
+
 /// Takes the next piece of a wallet's request, and with the last one answers it.
 ///
 /// A pairing is answered here. For a transaction the reply has its SigHash and says that the user
@@ -50,10 +57,7 @@ pub fn handler_key_switch<'a>(
     first: bool,
     last: bool,
 ) -> Result<CommandResponse<'a>, AppSW> {
-    // The proof needs more RAM than a Nano X has, so there is no second app for it. That app only
-    // has mainnet's keys. And under swap the Exchange app approved a payment, not this.
-    if cfg!(any(ledger_device = "nanox", feature = "variant_testnet")) || ctx.swap_params.is_some()
-    {
+    if !has_key_switch(ctx) {
         return Err(AppSW::InsNotSupported);
     }
     let state = &mut ctx.key_switch;

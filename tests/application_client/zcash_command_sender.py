@@ -135,6 +135,7 @@ class GetVkMode(IntEnum):
 class GetShieldedAddressMode(IntEnum):
     UADDRESS = 0x00
     ORCHARD_RAW_ADDRESS = 0x01
+    BONSAI_UADDRESS = 0x02
 
 
 class Errors(IntEnum):

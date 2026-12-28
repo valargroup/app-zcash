@@ -38,8 +38,10 @@ pub fn ui_display_pk(comm: &mut Comm, addr: &str) -> Result<bool, AppSW> {
     display_address(comm, "Verify address", addr)
 }
 
+/// Shows both addresses of an account to receive at. `kind` says which one `shielded_addr` is.
 pub fn ui_display_shielded_address(
     comm: &mut Comm,
+    kind: &str,
     shielded_addr: &str,
     transparent_addr: &str,
 ) -> Result<bool, AppSW> {
@@ -51,7 +53,7 @@ pub fn ui_display_shielded_address(
     Ok(NbglAddressReview::new()
         .glyph(load_glyph())
         .review_title("Verify Zcash addresses")
-        .review_subtitle("Private address")
+        .review_subtitle(kind)
         .set_tag_value_list(&public_address)
         .show(comm, shielded_addr))
 }

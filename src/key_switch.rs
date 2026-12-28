@@ -30,7 +30,7 @@ use ledger_zcash_crypto::orchard::{
 use ledger_zcash_crypto::{
     DiversifiedBase, orchard_dk_ovk, orchard_ivk, orchard_rivk_internal, prf_expand,
 };
-use orchard::keys::Scope;
+use orchard::keys::{IncomingViewingKey, Scope};
 use zcash_protocol::value::MAX_MONEY;
 use zeroize::Zeroizing;
 
@@ -286,8 +286,31 @@ impl Keys {
 
     /// The keys of both scopes of the addresses that commit to the device's Bonsai key.
     fn new_scopes(&self) -> Result<[ScopeKeys; 2], AppSW> {
+        self.scopes(&*self.new_rivk()?)
+    }
+
+    /// The `rivk` of those addresses.
+    fn new_rivk(&self) -> Result<Zeroizing<[u8; 32]>, AppSW> {
         let [ak, nk, _] = &*self.viewing_key;
-        self.scopes(&*bonsai_rivk(&self.public_key, ak, nk).map_err(map_ledger_crypto_error)?)
+        bonsai_rivk(&self.public_key, ak, nk).map_err(map_ledger_crypto_error)
+    }
+
+    /// The first of those addresses, which is the one to receive at.
+    #[inline(never)]
+    pub fn new_address(&self) -> Result<[u8; ORCHARD_RAW_ADDRESS_SIZE], AppSW> {
+        let [ak, nk, _] = &*self.viewing_key;
+        let rivk = self.new_rivk()?;
+        let (dk, _) = orchard_dk_ovk(&rivk, ak, nk).map_err(map_ledger_crypto_error)?;
+        let ivk = orchard_ivk(ak, nk, &rivk).map_err(map_ledger_crypto_error)?;
+        let mut key = Zeroizing::new([[0; 32]; 2]);
+        *key = [*dk, *ivk];
+        let key = key.as_flattened().try_into().ok();
+        let key = key.and_then(|key| IncomingViewingKey::from_bytes(key).into_option());
+        let address = key
+            .ok_or(AppSW::TechnicalProblem)?
+            .address_at_ledger(0u32)
+            .map_err(map_ledger_crypto_error)?;
+        Ok(address.to_raw_address_bytes())
     }
 
     /// The keys of both scopes of the account's viewing key with `rivk`.

@@ -211,6 +211,8 @@ impl TryFrom<u8> for P2VkMode {
 pub enum P2ShieldedAddrMode {
     UAddress = 0x0,
     OrchardAddress = 0x1,
+    /// As [`Self::UAddress`], at the address that commits to the account's Bonsai key.
+    Bonsai = 0x2,
 }
 
 impl TryFrom<u8> for P2ShieldedAddrMode {
@@ -220,6 +222,7 @@ impl TryFrom<u8> for P2ShieldedAddrMode {
         match value {
             0x00 => Ok(P2ShieldedAddrMode::UAddress),
             0x01 => Ok(P2ShieldedAddrMode::OrchardAddress),
+            0x02 => Ok(P2ShieldedAddrMode::Bonsai),
             _ => Err(AppSW::WrongP1P2),
         }
     }
