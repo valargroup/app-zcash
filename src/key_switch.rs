@@ -306,7 +306,9 @@ fn derive_public_key(
 ) -> Result<[u8; BONSAI_PUBLIC_KEY_SIZE], AppSW> {
     let secret = expand(sk, BONSAI_SECRET_DOMAIN, &[])?;
     let seed: Zeroizing<[u8; BONSAI_SEED_SIZE]> = expand(sk, BONSAI_SEED_DOMAIN, &[])?;
-    bonsai_public_key(&secret, &seed, stay_responsive).map_err(map_ledger_crypto_error)
+    bonsai_public_key(&secret, &seed, stay_responsive)
+        .map(|key| key.bytes)
+        .map_err(map_ledger_crypto_error)
 }
 
 /// An output with value.
