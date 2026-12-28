@@ -7,9 +7,12 @@ use orchard::keys::Scope;
 
 use crate::AppSW;
 use crate::app_ui::load_glyph;
-use crate::app_ui::sign::{REVIEW_TITLES_HEAP, format_zec_amount, review_build_heap, try_format};
-use crate::key_switch::Review;
+use crate::app_ui::sign::{
+    REVIEW_TITLES_HEAP, format_zec_amount, review_build_heap, try_format, ui_display_tx,
+};
+use crate::key_switch::{Kind, Review, ReviewedOutput};
 use crate::parser::encode_user_address;
+use crate::tx::{OutputAddressKind, TransferType, TxOutput, TxPool};
 use crate::utils::{HexSlice, ensure_heap_headroom};
 
 /// Asks whether to share what the wallet needs to build a key switch. That lets a wallet with the
@@ -27,13 +30,16 @@ pub fn ui_confirm_prepare(comm: &mut Comm) -> bool {
     )
 }
 
-/// Asks whether to check a key switch from a wallet that didn't prepare one in this run of the app.
-/// The answer tells it if the notes in it are the account's.
+/// Asks whether to check a transaction from a wallet that didn't prepare a key switch in this run of
+/// the app. The answer tells it if the notes in it are the account's.
 #[inline(never)]
-pub fn ui_confirm_check(comm: &mut Comm) -> bool {
+pub fn ui_confirm_check(comm: &mut Comm, kind: Kind) -> bool {
     NbglChoice::new().glyph(load_glyph()).show(
         comm,
-        "Check a key switch?",
+        match kind {
+            Kind::KeySwitch => "Check a key switch?",
+            Kind::Payment => "Check a payment?",
+        },
         "This wallet will learn if the notes in it belong to your 1st Account.",
         "Check",
         "Reject",
@@ -45,6 +51,63 @@ pub fn ui_show_checking() {
     // The SDK's `NbglSpinner` keeps its texts on the heap for good, in the way of the next request.
     // SAFETY: the text is a static, which NBGL may go on reading.
     unsafe { nbgl_useCaseSpinner(c"Checking the request".as_ptr()) };
+}
+
+/// Shows that the app signs, until [`crate::handlers::key_switch::serve_signature`] is done.
+pub fn ui_show_signing() {
+    // SAFETY: as in [`ui_show_checking`].
+    unsafe { nbgl_useCaseSpinner(c"Signing the payment".as_ptr()) };
+}
+
+/// The unified address that the user entered for `output`, or the one with only its receiver when
+/// the wallet didn't send the others.
+fn encode_address(output: &ReviewedOutput) -> Result<String, AppSW> {
+    encode_user_address(
+        output.receivers.as_ref().unwrap_or(&Default::default()),
+        output.address,
+    )
+}
+
+/// Shows a payment as the app shows every other one, and returns whether the user approved it.
+#[inline(never)]
+pub fn ui_review_payment(comm: &mut Comm, review: &Review) -> Result<bool, AppSW> {
+    let mut outputs = Vec::new();
+    outputs
+        .try_reserve_exact(review.outputs.len())
+        .map_err(|_| AppSW::NotEnoughMemorySpace)?;
+    let is_change = |output: &ReviewedOutput| output.scope == Some(Scope::Internal);
+    // Change is left out, but not when there is nothing else to show: see
+    // `reveal_self_transfer_outputs`.
+    let has_payee = !review.outputs.iter().all(is_change);
+    for output in &review.outputs {
+        let address_kind = match (output.scope, &output.receivers) {
+            (Some(Scope::Internal), _) => OutputAddressKind::Internal,
+            (_, Some(_)) => OutputAddressKind::UserEntered,
+            (Some(Scope::External), None) => OutputAddressKind::Owned,
+            (None, None) => OutputAddressKind::ShieldedReceiverOnly,
+        };
+        let address = match address_kind {
+            OutputAddressKind::Internal => String::new(),
+            _ => encode_address(output)?,
+        };
+        outputs.push(TxOutput {
+            amount: output.value,
+            address,
+            is_change: has_payee && is_change(output),
+            memo: None,
+            pool: TxPool::Orchard,
+            own_account: output.scope.map(|_| 0),
+            address_kind,
+        });
+    }
+    ui_display_tx(
+        comm,
+        &outputs,
+        review.fee,
+        TransferType::PrivateToPrivate,
+        0,
+        review.expiry_height,
+    )
 }
 
 /// Shows a key switch and returns whether the user approved it.
@@ -64,23 +127,20 @@ pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, Ap
     }
     for (i, output) in review.outputs.iter().enumerate() {
         let name = match output.scope {
-            Scope::Internal => "Keep",
-            Scope::External => "Pay yourself",
+            Some(Scope::Internal) => "Keep",
+            Some(Scope::External) => "Pay yourself",
+            // The checks refuse a key switch that pays someone else.
+            None => return Err(AppSW::TechnicalProblem),
         };
         rows.push((
             try_format(format_args!("{} (output {})", name, i + 1))?,
             format_zec_amount(output.value)?,
         ));
         // An address of the account that no wallet shows its user tells them nothing.
-        if output.scope == Scope::External {
+        if output.scope == Some(Scope::External) {
             rows.push((
                 try_format(format_args!("Output {} address", i + 1))?,
-                // The one that the user knows, or the one with only its receiver when the wallet didn't
-                // send the others.
-                encode_user_address(
-                    output.receivers.as_ref().unwrap_or(&Default::default()),
-                    output.address,
-                )?,
+                encode_address(output)?,
             ));
         }
     }

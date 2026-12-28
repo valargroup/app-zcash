@@ -25,8 +25,13 @@ def _warning_is_shown(scenario_navigator: NavigateWithScenario, timeout: float =
     return False
 
 
-def unverified_address_consent(scenario_navigator: NavigateWithScenario, snapshot_test_name: str, approve: bool = True) -> None:
-    """Navigate the warning screen, comparing it with its golden snapshots."""
+def unverified_address_consent(
+    scenario_navigator: NavigateWithScenario, snapshot_test_name: str, approve: bool = True, is_shown: bool = False
+) -> None:
+    """Navigate the warning screen, comparing it with its golden snapshots.
+
+    Waits for the screen to change first, unless the caller says that the warning already `is_shown`.
+    """
     navigator = scenario_navigator.navigator
     snapshots = f"{snapshot_test_name}_unverified_address_{'continue' if approve else 'reject'}"
     if scenario_navigator.device.touchable:
@@ -34,6 +39,7 @@ def unverified_address_consent(scenario_navigator: NavigateWithScenario, snapsho
             path=scenario_navigator.screenshot_path,
             test_case_name=snapshots,
             instructions=[NavInsID.USE_CASE_CHOICE_CONFIRM if approve else NavInsID.USE_CASE_CHOICE_REJECT],
+            screen_change_before_first_instruction=not is_shown,
             screen_change_after_last_instruction=False,
         )
         return
@@ -44,6 +50,7 @@ def unverified_address_consent(scenario_navigator: NavigateWithScenario, snapsho
         text="^Continue$" if approve else "^Reject transaction$",
         path=scenario_navigator.screenshot_path,
         test_case_name=snapshots,
+        screen_change_before_first_instruction=not is_shown,
         screen_change_after_last_instruction=False,
     )
 

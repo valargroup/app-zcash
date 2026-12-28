@@ -1,21 +1,32 @@
-"""The key switch command (INS_KEY_SWITCH in docs/APDU.md), as far as it goes with no proof app.
+"""The key switch command (INS_KEY_SWITCH in docs/APDU.md), as far as it goes with no proof app, and
+the payments that it approves, which need none.
 
 A whole key switch needs the "Zcash Prover" app beside this one, and Speculos stops at a call to an
 app that it was not given. `hinoki-binding/host/speculos.sh` runs both, with key switches that this app
-has to refuse.
+has to refuse, and payments that a demo chain accepts.
 """
 
+import hashlib
+import struct
+from contextlib import AbstractContextManager
+
 import pytest
+from application_client.pczt import user_address_extension
 from application_client.zcash_command_sender import CLA, P1, Errors, InsType
 from ledgered.devices import Device, DeviceType
 from ragger.backend.interface import BackendInterface
 from ragger.error import ExceptionRAPDU
 from ragger.navigator import NavigateWithScenario, NavInsID
+from ragger.navigator.navigation_scenario import NavigationScenarioData, UseCase
+
+from .test_pczt_user_address import SHIELDED_ITEMS, VECTOR_ORCHARD
+from .unverified_address_consent import unverified_address_consent
 
 MORE_PIECES = 0x00
 LAST_PIECE = 0x01
+NEXT_SIGNATURE_PART = 0x02
 
-PREPARE_REQUEST = b"\x00"
+PREPARE_REQUEST, PAYMENT_REQUEST, KEY_SWITCH_REQUEST = b"\x00", b"\x01", b"\x03"
 MAX_REQUEST_SIZE = 4561
 
 # Account 0 of the emulator's seed, as the `orchard` crate derives it.
@@ -26,6 +37,54 @@ BONSAI_PUBLIC_KEY = bytes.fromhex(
     "e1285de0110b5d9a762daf4c553608657f57d8e34a5bf6ce3a8df2f80270def8f9fa459c"
 )
 
+# The first address of that account that commits to the Bonsai key.
+OWN_ADDRESS = bytes.fromhex(
+    "8fcbe37e39d1c2c07a5716d9680dd3c904b34949b7ef3a87f5c09d04f2b6389f59a2e7b90c377d3fc76492"
+)
+# What the key switch demo's own code has for `payment`: the SigHash, and what `zpq-blake2-144` signs
+# it and its two inputs with.
+PAYMENT_SIGHASH = bytes.fromhex("04d765fc647a9a2efda5870f09ad9e79f20be8d1adf1b3f9827ebbb31de261f3")
+LARGEST_PAYMENT_SIGHASH = bytes.fromhex("b1960b9fe655d1e798ffdad59e2325e3e5ef5ca5e6b18e0afb2340af2bdece53")
+SIGNATURE_SIZE = 8954
+SIGNING = "Signing the payment"
+SIGNATURE_SHA256 = "35e47a7f22aa6329d00c8503114c27e67a8ea8f7bad3d946fc830afd38947333"
+
+
+def request(joinsplits: list[tuple[list[bytes], list[bytes]]]) -> bytes:
+    """A payment of the given inputs and outputs, which expires at height 1000."""
+    encoded = [PAYMENT_REQUEST, struct.pack("<IB", 1000, len(joinsplits))]
+    for inputs, outputs in joinsplits:
+        encoded += [bytes([len(inputs), len(outputs)]), *inputs, *outputs]
+    return b"".join(encoded)
+
+
+def own_note(value: int, rho: int) -> bytes:
+    """An input: a note of the account's."""
+    return OWN_ADDRESS + struct.pack("<Q", value) + bytes([rho]) * 32 + bytes([rho + 1]) * 32
+
+
+def output(address: bytes, value: int, rseed: int, payload_hash: int, extensions: bytes = b"") -> bytes:
+    """An output, with the other receivers of the address that the user entered in `extensions`."""
+    note = address + struct.pack("<Q", value) + bytes([rseed]) * 32
+    return note + bytes([payload_hash]) * 32 + bytes([len(extensions)]) + extensions
+
+
+def payment(extensions: bytes) -> bytes:
+    """2.5 ZEC to someone else and 0.49936 ZEC to the account's own address, for a fee of 0.00064 ZEC."""
+    inputs = [own_note(200_000_000, 1), own_note(100_000_000, 3)]
+    payee = output(VECTOR_ORCHARD, 250_000_000, 5, 7, extensions)
+    return request([(inputs, [payee, output(OWN_ADDRESS, 49_936_000, 6, 8)])])
+
+
+def largest_payment() -> bytes:
+    """Fifteen notes of 1 ZEC in three JoinSplits: 1 ZEC to someone else five times, and what the fee of
+    0.0024 ZEC leaves to the account's own address."""
+    inputs = [[own_note(100_000_000, 16 + 2 * (5 * i + j)) for j in range(5)] for i in range(3)]
+    extensions = user_address_extension(SHIELDED_ITEMS)
+    payees = [output(VECTOR_ORCHARD, 100_000_000, 64 + i, 96 + i, extensions) for i in range(5)]
+    own = [output(OWN_ADDRESS, 0 if i else 999_760_000, 69 + i, 101 + i) for i in range(10)]
+    return request([(inputs[0], payees), (inputs[1], own[:5]), (inputs[2], own[5:])])
+
 
 @pytest.fixture(name="with_proof_ram", autouse=True)
 def with_proof_ram_fixture(request: pytest.FixtureRequest, device: Device) -> None:
@@ -34,10 +93,10 @@ def with_proof_ram_fixture(request: pytest.FixtureRequest, device: Device) -> No
         pytest.skip("not for this model")
 
 
-def answer_prepare(scenario_navigator: NavigateWithScenario, approve: bool) -> None:
+def answer_question(scenario_navigator: NavigateWithScenario, name: str, yes: str, approve: bool) -> None:
     """Answers the question that comes before anything is derived, comparing its screens."""
     navigator = scenario_navigator.navigator
-    snapshots = f"key_switch_prepare_{'approve' if approve else 'reject'}"
+    snapshots = f"{name}_{'approve' if approve else 'reject'}"
     if scenario_navigator.device.touchable:
         navigator.navigate_and_compare(
             path=scenario_navigator.screenshot_path,
@@ -49,7 +108,7 @@ def answer_prepare(scenario_navigator: NavigateWithScenario, approve: bool) -> N
     navigator.navigate_until_text_and_compare(
         navigate_instruction=NavInsID.RIGHT_CLICK,
         validation_instructions=[NavInsID.BOTH_CLICK],
-        text="^Share$" if approve else "^Reject$",
+        text=f"^{yes}$" if approve else "^Reject$",
         path=scenario_navigator.screenshot_path,
         test_case_name=snapshots,
         screen_change_after_last_instruction=False,
@@ -65,7 +124,7 @@ def refusal(backend: BackendInterface, p1: int, p2: int, data: bytes) -> int:
 
 def test_key_switch_prepare(backend: BackendInterface, scenario_navigator: NavigateWithScenario) -> None:
     with backend.exchange_async(CLA, InsType.KEY_SWITCH, P1.P1_FIRST, LAST_PIECE, PREPARE_REQUEST):
-        answer_prepare(scenario_navigator, approve=True)
+        answer_question(scenario_navigator, "key_switch_prepare", "Share", approve=True)
     response = backend.last_async_response
     assert response is not None
     assert response.data == TRAPDOOR_SECRET + BONSAI_PUBLIC_KEY
@@ -76,7 +135,7 @@ def test_key_switch_prepare_rejected(backend: BackendInterface, scenario_navigat
         pytest.raises(ExceptionRAPDU) as e,
         backend.exchange_async(CLA, InsType.KEY_SWITCH, P1.P1_FIRST, LAST_PIECE, PREPARE_REQUEST),
     ):
-        answer_prepare(scenario_navigator, approve=False)
+        answer_question(scenario_navigator, "key_switch_prepare", "Share", approve=False)
     assert e.value.status == Errors.SW_DENY
     assert not e.value.data
 
@@ -100,6 +159,77 @@ def test_key_switch_pieces(backend: BackendInterface) -> None:
         backend.exchange(CLA, InsType.KEY_SWITCH, P1.P1_NEXT, MORE_PIECES, piece)
     assert refusal(backend, P1.P1_NEXT, MORE_PIECES, piece) == Errors.SW_INVALID_TRANSACTION
     assert refusal(backend, P1.P1_NEXT, LAST_PIECE, piece) == Errors.SW_BAD_STATE
+
+
+def send_payment(backend: BackendInterface, payment_request: bytes) -> AbstractContextManager[None]:
+    """Sends the payment, whose last piece the app answers once the user did."""
+    pieces = [payment_request[at : at + 255] for at in range(0, len(payment_request), 255)]
+    for i, piece in enumerate(pieces[:-1]):
+        backend.exchange(CLA, InsType.KEY_SWITCH, P1.P1_NEXT if i else P1.P1_FIRST, MORE_PIECES, piece)
+    return backend.exchange_async(CLA, InsType.KEY_SWITCH, P1.P1_NEXT, LAST_PIECE, pieces[-1])
+
+
+def approve_payment(
+    backend: BackendInterface, scenario_navigator: NavigateWithScenario, payment_request: bytes, name: str
+) -> bytes:
+    """Approves the payment, whose review has each payee's whole address, comparing its screens. Returns
+    the SigHash that the app approved."""
+    with send_payment(backend, payment_request):
+        answer_question(scenario_navigator, "payment_check", "Check", approve=True)
+        # The app first works out its Bonsai key.
+        backend.wait_for_text_on_screen("Review", timeout=60)
+        scenario = NavigationScenarioData(
+            scenario_navigator.device, backend, UseCase.TX_REVIEW, True, post_validation_spinner=SIGNING
+        )
+        scenario_navigator.navigator.navigate_until_text_and_compare(
+            navigate_instruction=scenario.navigation,
+            validation_instructions=scenario.validation,
+            text=scenario.pattern,
+            path=scenario_navigator.screenshot_path,
+            test_case_name=name,
+            screen_change_before_first_instruction=False,
+            screen_change_after_last_instruction=False,
+        )
+        backend.wait_for_text_on_screen(SIGNING)
+    response = backend.last_async_response
+    assert response is not None
+    return response.data
+
+
+def test_payment(backend: BackendInterface, scenario_navigator: NavigateWithScenario) -> None:
+    request_with_address = payment(user_address_extension(SHIELDED_ITEMS))
+    sighash = approve_payment(backend, scenario_navigator, request_with_address, "payment_approve")
+    assert sighash == PAYMENT_SIGHASH
+    signature = b""
+    while len(signature) < SIGNATURE_SIZE:
+        signature += backend.exchange(CLA, InsType.KEY_SWITCH, NEXT_SIGNATURE_PART).data
+    assert len(signature) == SIGNATURE_SIZE
+    assert hashlib.sha256(signature).hexdigest() == SIGNATURE_SHA256
+    # It is given out once.
+    backend.wait_for_home_screen()
+    assert refusal(backend, NEXT_SIGNATURE_PART, 0, b"") == Errors.SW_BAD_STATE
+
+
+def test_largest_payment_whose_signature_another_command_ends(
+    backend: BackendInterface, scenario_navigator: NavigateWithScenario
+) -> None:
+    assert refusal(backend, NEXT_SIGNATURE_PART, 0, b"") == Errors.SW_BAD_STATE
+    sighash = approve_payment(backend, scenario_navigator, largest_payment(), "payment_largest")
+    assert sighash == LARGEST_PAYMENT_SIGHASH
+    assert len(backend.exchange(CLA, InsType.KEY_SWITCH, NEXT_SIGNATURE_PART).data) == 255
+    assert refusal(backend, P1.P1_FIRST, MORE_PIECES, payment(b"")[:255]) == Errors.SW_BAD_STATE
+    assert refusal(backend, NEXT_SIGNATURE_PART, 0, b"") == Errors.SW_BAD_STATE
+
+
+# Without the rest of the address that the user entered, the review starts with a warning.
+def test_payment_rejected(backend: BackendInterface, scenario_navigator: NavigateWithScenario) -> None:
+    with pytest.raises(ExceptionRAPDU) as e, send_payment(backend, payment(b"")):
+        answer_question(scenario_navigator, "payment_check", "Check", approve=True)
+        backend.wait_for_text_on_screen("Address cannot", timeout=60)
+        unverified_address_consent(scenario_navigator, "payment", is_shown=True)
+        scenario_navigator.review_reject(test_name="payment_reject")
+    assert e.value.status == Errors.SW_DENY
+    assert refusal(backend, NEXT_SIGNATURE_PART, 0, b"") == Errors.SW_BAD_STATE
 
 
 # A Nano X has too little RAM for the proof, so it refuses the command before it reads the request.

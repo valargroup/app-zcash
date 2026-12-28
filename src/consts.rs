@@ -164,6 +164,8 @@ pub const INS_HEAP_PROBE: u8 = 0xF0;
 pub const P1_FIRST: u8 = 0x00;
 pub const P1_NEXT: u8 = 0x80;
 pub const P1_LAST: u8 = 0x01;
+/// Asks for the next part of the signature of a payment that `INS_KEY_SWITCH` had approved.
+pub const P1_KEY_SWITCH_SIGNATURE: u8 = 0x02;
 
 pub const P1_GET_PUBLIC_KEY_NO_DISPLAY: u8 = 0x00;
 pub const P1_GET_PUBLIC_KEY_DISPLAY: u8 = 0x01;

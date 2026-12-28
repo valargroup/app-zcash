@@ -1,36 +1,51 @@
 use alloc::vec::Vec;
 use arrayvec::ArrayVec;
-use ledger_device_sdk::io::{Comm, Command, CommandResponse};
-use ledger_zcash_crypto::bonsai::BONSAI_PUBLIC_KEY_SIZE;
+use ledger_device_sdk::io::{Comm, Command, CommandResponse, Event};
+use ledger_device_sdk::nbgl::{NbglReviewStatus, StatusType};
+use ledger_zcash_crypto::bonsai::{BONSAI_SIGNATURE_SIZE, BonsaiPublicKey};
 
-use crate::AppSW;
 use crate::app_ui::key_switch::{
-    ui_confirm_check, ui_confirm_prepare, ui_review_key_switch, ui_show_checking,
+    ui_confirm_check, ui_confirm_prepare, ui_review_key_switch, ui_review_payment,
+    ui_show_checking, ui_show_signing,
 };
 use crate::key_switch::{
-    Keys, MAX_REQUEST_SIZE, PREPARE_RESPONSE_SIZE, Request, Review, VouchedKeySwitch, build,
-    is_proof_app_installed,
+    Keys, Kind, MAX_REQUEST_SIZE, PAYMENT_MESSAGE_SIZE, PREPARE_RESPONSE_SIZE, Request, Review,
+    VouchedKeySwitch, build, is_proof_app_installed, sign_payment,
 };
 use crate::tx::TxContext;
+use crate::{AppSW, Instruction};
+
+/// Bytes of a signature in one reply.
+const SIGNATURE_PART_SIZE: usize = 255;
+/// How long the app waits for a wallet to ask for the next part, in tickers of 100 ms.
+const SIGNATURE_PATIENCE: u32 = 30 * 10;
+
+/// What the user approved, for the main loop to act on once the wallet has the reply.
+pub enum Approved {
+    /// A key switch, for the second app to prove.
+    KeySwitch(VouchedKeySwitch),
+    /// What the signature of a payment signs, for [`serve_signature`].
+    Payment([u8; PAYMENT_MESSAGE_SIZE]),
+}
 
 /// What the key switch keeps between commands.
 #[derive(Default)]
 pub struct KeySwitchState {
     /// The request so far. Any other command drops it, since it holds most of the heap.
     pub request: Vec<u8>,
-    /// Whether the user agreed to prepare a key switch with the wallet, or to check one for it, in
-    /// this run of the app.
+    /// Whether the user agreed to prepare a key switch with the wallet, or to check a transaction for
+    /// it, in this run of the app.
     is_allowed: bool,
     /// The account's Bonsai public key, once worked out.
-    public_key: Option<[u8; BONSAI_PUBLIC_KEY_SIZE]>,
-    /// What the user approved, for the main loop to hand to the app that proves it.
-    pub approved: Option<VouchedKeySwitch>,
+    public_key: Option<BonsaiPublicKey>,
+    pub approved: Option<Approved>,
 }
 
 /// Takes the next piece of a wallet's request, and with the last one answers it.
 ///
-/// A pairing is answered here. For a key switch the reply has its SigHash and says that the user
-/// approved it. The proof then comes from the second app, over the same link.
+/// A pairing is answered here. For a transaction the reply has its SigHash and says that the user
+/// approved it. The proof of a key switch then comes from the second app, over the same link, and
+/// [`serve_signature`] gives out the signature of a payment.
 pub fn handler_key_switch<'a>(
     command: Command<'a>,
     ctx: &mut TxContext,
@@ -83,7 +98,7 @@ fn receive(
 
 /// Answers a whole request, and returns the reply's data.
 ///
-/// Nothing is derived before the user agrees: whether a key switch can be built already tells the
+/// Nothing is derived before the user agrees: whether a transaction can be built already tells the
 /// wallet if the notes in it are the account's.
 #[inline(never)]
 fn answer(
@@ -93,12 +108,16 @@ fn answer(
 ) -> Result<ArrayVec<u8, PREPARE_RESPONSE_SIZE>, AppSW> {
     let parsed = Request::parse(&request)?;
     // Before the user is asked anything, since there would be no proof.
-    if matches!(parsed, Request::KeySwitch(_)) && !is_proof_app_installed() {
+    let kind = match parsed {
+        Request::Prepare => None,
+        Request::Approve { kind, .. } => Some(kind),
+    };
+    if kind == Some(Kind::KeySwitch) && !is_proof_app_installed() {
         return Err(AppSW::ProofAppNotInstalled);
     }
-    state.is_allowed = match parsed {
-        Request::Prepare => ui_confirm_prepare(comm),
-        Request::KeySwitch(_) => state.is_allowed || ui_confirm_check(comm),
+    state.is_allowed = match kind {
+        None => ui_confirm_prepare(comm),
+        Some(kind) => state.is_allowed || ui_confirm_check(comm, kind),
     };
     if !state.is_allowed {
         return Err(AppSW::Deny);
@@ -112,19 +131,89 @@ fn answer(
     };
     let keys = Keys::derive(&mut state.public_key, &mut stay_responsive)?;
     let mut data = ArrayVec::new();
-    let Request::KeySwitch(notes) = parsed else {
+    let Request::Approve { kind, notes } = parsed else {
         data.extend(keys.prepare_response());
         return Ok(data);
     };
     let mut review = Review::EMPTY;
-    build(&keys, notes, &mut review, &mut stay_responsive)?;
+    build(&keys, kind, notes, &mut review, &mut stay_responsive)?;
     // The review needs the request's memory.
     drop(keys);
     drop(request);
-    if !ui_review_key_switch(comm, &review)? {
-        return Err(AppSW::Deny);
-    }
     data.extend(review.approving.sighash);
-    state.approved = Some(review.approving.vouch()?);
+    state.approved = Some(match kind {
+        Kind::KeySwitch => {
+            if !ui_review_key_switch(comm, &review)? {
+                return Err(AppSW::Deny);
+            }
+            Approved::KeySwitch(review.approving.vouch()?)
+        }
+        Kind::Payment => {
+            if !ui_review_payment(comm, &review)? {
+                return Err(AppSW::Deny);
+            }
+            ui_show_signing();
+            Approved::Payment(review.payment_message())
+        }
+    });
     Ok(data)
+}
+
+/// Signs `message`, of a payment that the user approved, and gives the wallet the signature in the
+/// parts it asks for. It is signed and checked before the first part goes out, and is gone
+/// when this returns. Any other command ends it, and so does a wallet that stops asking.
+///
+/// The signature takes more memory than the heap has. So this keeps it on the stack, and has to be
+/// called where little of that is in use.
+#[inline(never)]
+pub fn serve_signature(
+    comm: &mut Comm,
+    state: &KeySwitchState,
+    message: &[u8; PAYMENT_MESSAGE_SIZE],
+) {
+    let Some(public_key) = &state.public_key else {
+        return;
+    };
+    let mut signature = [0; BONSAI_SIGNATURE_SIZE];
+    // How much of it the wallet has, once there is one.
+    let mut sent = None;
+    let mut waited = 0;
+    while waited < SIGNATURE_PATIENCE {
+        let command = match comm.next_event() {
+            Event::Command(command) => command,
+            Event::Ticker => {
+                waited += 1;
+                continue;
+            }
+            _ => continue,
+        };
+        let is_next = matches!(command.decode(), Ok(Instruction::KeySwitchSignature));
+        let comm = command.into_comm();
+        let signed = if !is_next {
+            Err(AppSW::BadState)
+        } else if sent.is_some() {
+            Ok(())
+        } else {
+            sign_payment(public_key, message, &mut signature, &mut || {
+                let _ = comm.next_event();
+            })
+        };
+        if let Err(status) = signed {
+            let _ = comm.send(&[], status);
+            return;
+        }
+        let start = sent.unwrap_or(0);
+        let end = signature.len().min(start + SIGNATURE_PART_SIZE);
+        if comm.send(&signature[start..end], AppSW::Ok).is_err() {
+            return;
+        }
+        sent = Some(end);
+        waited = 0;
+        if end == signature.len() {
+            NbglReviewStatus::new()
+                .status_type(StatusType::Transaction)
+                .show(comm, true);
+            return;
+        }
+    }
 }

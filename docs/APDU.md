@@ -453,36 +453,40 @@ decrypting under the internal viewing key is change just as an Orchard one is.
 
 A prototype. Prepares a key switch, or builds, shows and approves the transaction that makes one: it
 moves account 0's Ironwood and Orchard notes to addresses that commit to the account's Bonsai
-(post-quantum) key. Both the spending key and the Bonsai key come from the seed. The transaction
-format is that of Vizor's key switch demo, not of Zcash.
+(post-quantum) key. Also does so for a payment from those addresses, and signs it with that key.
+Both the spending key and the Bonsai key come from the seed. The transaction format is that of
+Vizor's key switch demo, not of Zcash.
 
 - INS: `0x5F`
 - P1:
   - `0x00`: first piece of a request
   - `0x80`: next piece
+  - `0x02`: the next part of an approved payment's signature, with P2 `0x00` and no data
 - P2:
   - `0x00`: more pieces follow
   - `0x01`: last piece
 - Data: the next piece of the request, at least one byte. A request is at most 4561 bytes in all,
   with its numbers in little endian and its values in zatoshis. To prepare a key switch it is the
-  byte `0x00`. For a key switch it is:
-  - `0x03`
+  byte `0x00`. For a transaction it is:
+  - `0x01` for a payment, or `0x03` for a key switch
   - the expiry height `u32`
   - the number of JoinSplits `u8`, 1 to 3
-  - for each JoinSplit the bytes `0A 02`, then its 10 inputs and 2 outputs. An input is
+  - for each JoinSplit how many inputs and outputs it has, `u8` each, then the inputs and the
+    outputs. A key switch's has 10 and 2, and a payment's has 2 and 2 or 5 and 5. An input is
     `address [u8; 43]`, `value u64`, `rho [u8; 32]` and `rseed [u8; 32]`. An output is
     `address [u8; 43]`, `value u64`, `rseed [u8; 32]`, the hash of its payload `[u8; 32]`, and an
     extension block with its length `u8` in front. The block is a PCZT output's, and may only have
     the user address receivers (tag `0x02`)
-  - the number of proofs of old Orchard notes `u8`, then ten notes for each, laid out as an input is.
-    JoinSplits and these proofs are at most 3 together
+  - for a key switch, the number of proofs of old Orchard notes `u8`, then ten notes for each, laid
+    out as an input is. JoinSplits and these proofs are at most 3 together
 
   Notes of value 0 fill the places that are left over.
 - Response:
   - Before the last piece: empty.
   - To prepare one: the secret that the trapdoors of the account's key commitments come from
     `[u8; 32]` and the Bonsai public key `[u8; 36]`.
-  - For a key switch: its SigHash `[u8; 32]`. `0x9000` says that the user approved it.
+  - For a transaction: its SigHash `[u8; 32]`. `0x9000` says that the user approved it.
+  - For the next part of a signature: up to 255 bytes. All 8954 take 36 commands.
 
 To build a key switch, a wallet also needs account 0's Orchard viewing key,
 which it gets from `INS_GET_VK`. This command doesn't return it. For a few
@@ -494,26 +498,23 @@ one account. Its trapdoor comes from the secret above and the transaction's
 first nullifier, which the commitment also binds.
 
 The app builds the transaction from the request's notes and the account's own keys, as the wallet
-does: the nullifiers, the output commitments and their encryption, the key commitment, the balances
-and the fee. The wallet never sends the transaction. It compares the SigHash that comes
+does: the nullifiers, the output commitments and their encryption, a key switch's key commitment,
+the balances and the fee. The wallet never sends the transaction. It compares the SigHash that comes
 back with its own, and has nothing to submit if they differ. An output's `rho` is the nullifier of
 the input in the same place, and its memo is empty.
 
-The app asks before it derives anything: each time whether to prepare a key switch, and for a key
-switch whether to check it, unless the user agreed to either earlier in the run. The first
+The app asks before it derives anything: each time whether to prepare a key switch, and for a
+transaction whether to check it, unless the user agreed to either earlier in the run. The first
 derivation of a run also works out the Bonsai public key, under a screen that says "Checking the
 request". A rejection there or in the review returns `Deny`. A key switch on a device without the
 "Zcash Prover" app returns `ProofAppNotInstalled` before any question.
 
-A key switch that spends a note twice or one that isn't the account's, that has an output anywhere
-but at the Bonsai key's addresses or none of any value, or whose fee is over 0.005 ZEC returns
-`IncorrectData`. The app works out those addresses itself and takes none from the wallet. It can't
+A transaction that spends a note twice or one that isn't the account's, that has no output of any
+value or more than six, or whose fee is over 0.005 ZEC returns `IncorrectData`. So does a key switch
+that has an output anywhere but at the Bonsai key's addresses, and a payment that spends a note of
+any other address. The app works out those addresses itself and takes none from the wallet. It can't
 check what an output's payload hash is of, and only binds it in the signed message. The
 transaction's tree roots are not in the request, since the signed message doesn't cover them.
-
-The review shows the whole address of an output to one of the account's external addresses, with the
-user address receivers that the wallet sent for it. Those are refused with `IncorrectData` on an
-output that the review leaves out, which is one of no value or to an address for change.
 
 Every request draws on the same per-run derivation cap as `INS_GET_SHIELD_ADDR`. A next piece with
 no first one returns `BadState`, and any other command drops the pieces that came before it. A
@@ -527,3 +528,21 @@ takes over the link with a protocol of its own
 (`hinoki-binding/app/src/session.h`). The host opens the link again after about
 three seconds, when that app is up. When the proof is done or refused, the Zcash
 app closes.
+
+A payment is reviewed as every other one is: its change is shown only when it pays nothing else.
+With the user address receivers of an output, an empty list if the address has only the paid one,
+the app shows the whole address that the user entered. Without them, an address of someone else
+comes with the warning that the device can't check it. They are refused with `IncorrectData` on an
+output that the review leaves out, which is one of no value or to an address for change.
+
+The signature is over the SigHash, then the numbers 0 and how many inputs the JoinSplits have, `u16`
+each, under the context `Zcash Ironwood spend`. The second and third say which inputs it authorizes,
+which is all of them, since the app takes only the account's own notes.
+
+After the app answers `0x9000`, the wallet asks for the signature part by part.
+The app makes it when it is first asked, checks the whole of it, and only then
+gives out the first part. Any other command ends that with `BadState`, as does
+the command after the last part, and the app drops the signature when no
+command comes for 30 seconds. Signing again takes a new approval. A payment
+needs no proof from the device, so not the "Zcash Prover" app either. The
+wallet makes that proof, with the signature.
