@@ -928,7 +928,7 @@ impl PcztParser {
             return Ok(None);
         };
 
-        memo_display(tx_info, memo)
+        memo_display(&mut tx_info.retained_memo_bytes, memo)
     }
 
     fn push_deciphered_ironwood_output(

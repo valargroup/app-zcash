@@ -20,7 +20,10 @@ pub use legacy::{
     LegacyOutputParser, LegacyOutputParserCtx, LegacyParser, LegacyParserCtx, LegacyParserMode,
 };
 pub use pczt::{PcztParser, PcztParserCtx};
-pub(crate) use pczt::{UserAddressReceivers, encode_user_address, parse_user_address_extension};
+pub(crate) use pczt::{
+    UserAddressReceivers, ZCASH_MEMO_EMPTY_TAG, encode_user_address, memo_display,
+    parse_user_address_extension,
+};
 
 pub(crate) const HASH_SIZE: usize = 32;
 pub(crate) const ORCHARD_MEMO_SIZE: usize = 512;

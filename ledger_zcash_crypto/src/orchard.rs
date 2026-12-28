@@ -45,8 +45,6 @@ pub const ORCHARD_OUT_CIPHERTEXT_SIZE: usize = ORCHARD_OUT_PLAINTEXT_SIZE + ORCH
 pub const ORCHARD_RAW_ADDRESS_SIZE: usize = 43;
 
 const HASH_SIZE: usize = 32;
-/// The first byte of ZIP 302's empty memo, whose other bytes are zero.
-const EMPTY_MEMO_TAG: u8 = 0xf6;
 const DIVERSIFIER_SIZE: usize = 11;
 const VALUE_SIZE: usize = 8;
 const NOTE_VALUE_OFFSET: usize = 1 + DIVERSIFIER_SIZE;
@@ -1047,8 +1045,8 @@ impl JoinSplitOutput {
 }
 
 /// Makes the V3 note of `value` to `raw_address` under `rseed` and `rho` into the empty `output`,
-/// encrypted to that address with the empty memo (ZIP 302), and to the sender so that `ovk` recovers
-/// it. What an error leaves there is no output.
+/// encrypted to that address with `memo`, and to the sender so that `ovk` recovers it. What an error
+/// leaves there is no output.
 #[inline(never)]
 pub fn joinsplit_output(
     output: &mut JoinSplitOutput,
@@ -1057,6 +1055,7 @@ pub fn joinsplit_output(
     value: u64,
     rho: &[u8; HASH_SIZE],
     rseed: &[u8; HASH_SIZE],
+    memo: &[u8; ORCHARD_MEMO_SIZE],
 ) -> Result<(), Error> {
     let rho_base = pallas_base_from_repr(*rho)?;
     let esk = orchard_esk(rseed, &rho_base)?;
@@ -1090,7 +1089,7 @@ pub fn joinsplit_output(
     note[1..NOTE_VALUE_OFFSET].copy_from_slice(diversifier);
     note[NOTE_VALUE_OFFSET..RSEED_OFFSET].copy_from_slice(&value.to_le_bytes());
     note[RSEED_OFFSET..ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE].copy_from_slice(rseed);
-    note[ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE] = EMPTY_MEMO_TAG;
+    note[ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE..ORCHARD_NOTE_PLAINTEXT_SIZE].copy_from_slice(memo);
     let k_enc = Zeroizing::new(kdf_orchard(&shared_secret, &output.ephemeral_key)?);
     chacha20poly1305_encrypt(&k_enc, note)
 }

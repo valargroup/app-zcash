@@ -4,10 +4,10 @@
 
 - Prototype: build and show a wallet's request to move account 0's Ironwood and Orchard notes to
   addresses of its Bonsai (post-quantum) key (`INS_KEY_SWITCH`, `0x5F`), then have the "Zcash Prover"
-  app prove it. Build, show and sign payments from those addresses with that key. Show the first of
-  those addresses to receive at (`INS_GET_SHIELD_ADDR`, `0x51`, with P2 `0x02`). The transaction
-  format is that of a demo chain, not of Zcash. A Nano X refuses all three, since its RAM is too
-  small for the proof
+  app prove it. Build, show and sign payments from those addresses with that key, memos included.
+  Show the first of those addresses to receive at (`INS_GET_SHIELD_ADDR`, `0x51`, with P2 `0x02`).
+  The transaction format is that of a demo chain, not of Zcash. A Nano X refuses all three, since its
+  RAM is too small for the proof
 
 ## 3.12.0
 

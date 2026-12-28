@@ -35,7 +35,7 @@ LAST_PIECE = 0x01
 NEXT_SIGNATURE_PART = 0x02
 
 PREPARE_REQUEST, PAYMENT_REQUEST, KEY_SWITCH_REQUEST = b"\x00", b"\x01", b"\x03"
-MAX_REQUEST_SIZE = 4561
+MAX_REQUEST_SIZE = 4573
 
 # Account 0 of the emulator's seed, as the `orchard` crate derives it.
 TRAPDOOR_SECRET = bytes.fromhex(
@@ -53,13 +53,14 @@ OWN_ADDRESS = bytes.fromhex(
 OWN_UNIFIED_ADDRESS = (
     "u17ems9g2apgs95gw5gsqvp6uhs7pq9nmu2k54e7wy8e0k6djeh0jmmmxnvhfy5s8zktdaqsw394r3weyvcds67a34scuw0nvx2sepe2wd"
 )
-# What the key switch demo's own code has for `payment`: the SigHash, and what `zpq-blake2-144` signs
-# it and its two inputs with.
-PAYMENT_SIGHASH = bytes.fromhex("04d765fc647a9a2efda5870f09ad9e79f20be8d1adf1b3f9827ebbb31de261f3")
-LARGEST_PAYMENT_SIGHASH = bytes.fromhex("b1960b9fe655d1e798ffdad59e2325e3e5ef5ca5e6b18e0afb2340af2bdece53")
+# What the key switch demo's own code has for `payment` with `MEMO`, which `orchard` encrypts: the
+# SigHash, and what `zpq-blake2-144` signs it and its two inputs with. Then for `largest_payment`.
+MEMO = b"Thanks for lunch"
+PAYMENT_SIGHASH = bytes.fromhex("4af2ba80286e5d5958168e14bb606dba255905b2e87e269904da7c50c2e7acf7")
+LARGEST_PAYMENT_SIGHASH = bytes.fromhex("239a3f0edf9a44a4a6aa3ac99a8b2fb8f10c7681a715ad60d6932987d469332d")
 SIGNATURE_SIZE = 8954
 SIGNING = "Signing the payment"
-SIGNATURE_SHA256 = "35e47a7f22aa6329d00c8503114c27e67a8ea8f7bad3d946fc830afd38947333"
+SIGNATURE_SHA256 = "7f132f63d60b2e621496482de01958809514c3bc5748f90f9f6a824cee36b988"
 
 
 def request(joinsplits: list[tuple[list[bytes], list[bytes]]]) -> bytes:
@@ -75,26 +76,29 @@ def own_note(value: int, rho: int) -> bytes:
     return OWN_ADDRESS + struct.pack("<Q", value) + bytes([rho]) * 32 + bytes([rho + 1]) * 32
 
 
-def output(address: bytes, value: int, rseed: int, payload_hash: int, extensions: bytes = b"") -> bytes:
+def output(
+    address: bytes, value: int, rseed: int, payload_hash: int, extensions: bytes = b"", memo: bytes = b""
+) -> bytes:
     """An output, with the other receivers of the address that the user entered in `extensions`."""
-    note = address + struct.pack("<Q", value) + bytes([rseed]) * 32
-    return note + bytes([payload_hash]) * 32 + bytes([len(extensions)]) + extensions
+    note = address + struct.pack("<Q", value) + bytes([rseed]) * 32 + bytes([payload_hash]) * 32
+    return note + bytes([len(extensions)]) + extensions + struct.pack("<H", len(memo)) + memo
 
 
-def payment(extensions: bytes) -> bytes:
+def payment(extensions: bytes, memo: bytes) -> bytes:
     """2.5 ZEC to someone else and 0.49936 ZEC to the account's own address, for a fee of 0.00064 ZEC."""
     inputs = [own_note(200_000_000, 1), own_note(100_000_000, 3)]
-    payee = output(VECTOR_ORCHARD, 250_000_000, 5, 7, extensions)
+    payee = output(VECTOR_ORCHARD, 250_000_000, 5, 7, extensions, memo)
     return request([(inputs, [payee, output(OWN_ADDRESS, 49_936_000, 6, 8)])])
 
 
 def largest_payment() -> bytes:
-    """Fifteen notes of 1 ZEC in three JoinSplits: 1 ZEC to someone else five times, and what the fee of
-    0.0024 ZEC leaves to the account's own address."""
+    """Fifteen notes of 1 ZEC in three JoinSplits: 1 ZEC to someone else four times and only a memo, which
+    is no text, once, and what the fee of 0.0024 ZEC leaves to the account's own address."""
     inputs = [[own_note(100_000_000, 16 + 2 * (5 * i + j)) for j in range(5)] for i in range(3)]
     extensions = user_address_extension(SHIELDED_ITEMS)
     payees = [output(VECTOR_ORCHARD, 100_000_000, 64 + i, 96 + i, extensions) for i in range(5)]
-    own = [output(OWN_ADDRESS, 0 if i else 999_760_000, 69 + i, 101 + i) for i in range(10)]
+    payees[1] = output(VECTOR_ORCHARD, 0, 65, 97, extensions, b"\xff\x01\x02\x03")
+    own = [output(OWN_ADDRESS, 0 if i else 1_099_760_000, 69 + i, 101 + i) for i in range(10)]
     return request([(inputs[0], payees), (inputs[1], own[:5]), (inputs[2], own[5:])])
 
 
@@ -209,7 +213,7 @@ def approve_payment(
 
 
 def test_payment(backend: BackendInterface, scenario_navigator: NavigateWithScenario) -> None:
-    request_with_address = payment(user_address_extension(SHIELDED_ITEMS))
+    request_with_address = payment(user_address_extension(SHIELDED_ITEMS), MEMO)
     sighash = approve_payment(backend, scenario_navigator, request_with_address, "payment_approve")
     assert sighash == PAYMENT_SIGHASH
     signature = b""
@@ -229,13 +233,14 @@ def test_largest_payment_whose_signature_another_command_ends(
     sighash = approve_payment(backend, scenario_navigator, largest_payment(), "payment_largest")
     assert sighash == LARGEST_PAYMENT_SIGHASH
     assert len(backend.exchange(CLA, InsType.KEY_SWITCH, NEXT_SIGNATURE_PART).data) == 255
-    assert refusal(backend, P1.P1_FIRST, MORE_PIECES, payment(b"")[:255]) == Errors.SW_BAD_STATE
+    assert refusal(backend, P1.P1_FIRST, MORE_PIECES, payment(b"", b"")[:255]) == Errors.SW_BAD_STATE
     assert refusal(backend, NEXT_SIGNATURE_PART, 0, b"") == Errors.SW_BAD_STATE
 
 
-# Without the rest of the address that the user entered, the review starts with a warning.
+# Without the rest of the address that the user entered, the review starts with a warning. This one has
+# the longest memo.
 def test_payment_rejected(backend: BackendInterface, scenario_navigator: NavigateWithScenario) -> None:
-    with pytest.raises(ExceptionRAPDU) as e, send_payment(backend, payment(b"")):
+    with pytest.raises(ExceptionRAPDU) as e, send_payment(backend, payment(b"", b"x" * 512)):
         answer_question(scenario_navigator, "payment_check", "Check", approve=True)
         backend.wait_for_text_on_screen("Address cannot", timeout=60)
         unverified_address_consent(scenario_navigator, "payment", is_shown=True)

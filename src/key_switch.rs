@@ -23,7 +23,7 @@ use ledger_zcash_crypto::bonsai::{
     BONSAI_SIGNATURE_SIZE, BonsaiPublicKey, bonsai_public_key, bonsai_rivk, bonsai_sign,
 };
 use ledger_zcash_crypto::orchard::{
-    JoinSplitOutput, ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE, ORCHARD_NOTE_PLAINTEXT_SIZE,
+    JoinSplitOutput, ORCHARD_MEMO_SIZE, ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE,
     ORCHARD_RAW_ADDRESS_SIZE, ValidatedRecipient, joinsplit_output, spend_nullifier_for_recipient,
     spend_nullifier_v3_for_recipient, unused_orchard_input,
 };
@@ -39,8 +39,11 @@ use crate::consts::{
     UA_SHIELDED_RECEIVER_LEN, UA_TRANSPARENT_RECEIVER_LEN, UNHARDENED_MASK, ZCASH_BIP44_COIN_TYPE,
     ZIP32_PURPOSE,
 };
-use crate::parser::{UserAddressReceivers, parse_user_address_extension};
+use crate::parser::{
+    UserAddressReceivers, ZCASH_MEMO_EMPTY_TAG, memo_display, parse_user_address_extension,
+};
 use crate::settings::{BONSAI_KEY_TAG_SIZE, Settings};
+use crate::tx::TxOutputMemo;
 use crate::utils::bip32_path::Bip32Path;
 use crate::utils::blake2b_256_pers::Blake2b256Personalization as _;
 use crate::utils::secure_memcmp;
@@ -60,14 +63,16 @@ const MAX_REVIEWED_OUTPUTS: usize = 6;
 
 /// Bytes of a note that is spent: its address, value, `rho` and `rseed`.
 const INPUT_SIZE: usize = ORCHARD_RAW_ADDRESS_SIZE + 8 + 32 + 32;
-/// The most bytes of a note that is made: its address, value, `rseed` and payload hash, and the
-/// extension block with the receivers that a transparent and a Sapling address add.
+/// The most bytes of a note that is made: its address, value, `rseed` and payload hash, the extension
+/// block with the receivers that a transparent and a Sapling address add, and the length of its memo.
 const MAX_OUTPUT_SIZE: usize = ORCHARD_RAW_ADDRESS_SIZE
     + 8
     + 32
     + 32
-    + (1 + 2 + 1 + UA_TRANSPARENT_RECEIVER_LEN + 1 + UA_SHIELDED_RECEIVER_LEN);
-/// The most bytes a request may have, which a key switch with [`MAX_PROOFS`] JoinSplits takes.
+    + (1 + 2 + 1 + UA_TRANSPARENT_RECEIVER_LEN + 1 + UA_SHIELDED_RECEIVER_LEN)
+    + 2;
+/// The most bytes a request may have, which a key switch with [`MAX_PROOFS`] JoinSplits takes. A
+/// payment, which has fewer notes, has room for memos.
 pub const MAX_REQUEST_SIZE: usize =
     1 + 4 + 1 + MAX_PROOFS * (2 + MAX_INPUTS * INPUT_SIZE + 2 * MAX_OUTPUT_SIZE) + 1;
 
@@ -419,6 +424,8 @@ pub struct ReviewedOutput {
     pub scope: Option<Scope>,
     /// What else the unified address has that the user entered, if the wallet sent it.
     pub receivers: Option<UserAddressReceivers>,
+    /// Only on an output that a payment makes to an address for receiving.
+    pub memo: Option<TxOutputMemo>,
 }
 
 /// The notes with value that a transaction spends from one pool.
@@ -431,13 +438,16 @@ impl Spent {
     const EMPTY: Self = Self { notes: 0, value: 0 };
 }
 
-/// A transaction as the user reviews it. Notes of no value only fill the places that a proof's size
-/// leaves over, so they are not here. It is large for a stack, so [`build`] fills it in place.
+/// A transaction as the user reviews it. Notes of no value and no memo only fill the places that a
+/// proof's size leaves over, so they are not here. It is large for a stack, so [`build`] fills it in
+/// place.
 pub struct Review {
     pub ironwood: Spent,
     /// Only a key switch has any.
     pub orchard: Spent,
     pub outputs: ArrayVec<ReviewedOutput, MAX_REVIEWED_OUTPUTS>,
+    /// Bytes of the outputs' memos, which take from the budget that [`memo_display`] keeps.
+    memo_bytes: usize,
     pub fee: u64,
     pub expiry_height: u32,
     pub public_key: [u8; BONSAI_PUBLIC_KEY_SIZE],
@@ -453,6 +463,7 @@ impl Review {
         ironwood: Spent::EMPTY,
         orchard: Spent::EMPTY,
         outputs: ArrayVec::new_const(),
+        memo_bytes: 0,
         fee: 0,
         expiry_height: 0,
         public_key: [0; BONSAI_PUBLIC_KEY_SIZE],
@@ -675,8 +686,7 @@ fn build_joinsplit(
     // Output i's rho is the nullifier of input i.
     for (output, rho) in outputs.iter().zip(nullifiers) {
         stay_responsive();
-        let reviewed = make(kind, new, output, rho, hashers)?;
-        if output.value != 0 {
+        if let Some(reviewed) = make(kind, new, output, rho, hashers, &mut review.memo_bytes)? {
             review
                 .outputs
                 .try_push(reviewed)
@@ -694,6 +704,8 @@ struct Output<'a> {
     payload_hash: &'a [u8; 32],
     /// The extension block of a PCZT's output, which may only have the user address receivers.
     extensions: &'a [u8],
+    /// The memo without the zeros that fill it up, or nothing for ZIP 302's empty one.
+    memo: &'a [u8],
 }
 
 impl<'a> Output<'a> {
@@ -708,12 +720,17 @@ impl<'a> Output<'a> {
                 let length = notes.byte()?;
                 notes.take(length.into())?
             },
+            memo: {
+                let length = u16::from_le_bytes(*notes.array()?);
+                notes.take(length.into())?
+            },
         })
     }
 }
 
-/// Makes `output` with `rho`, adds what it hashes to, and returns what the user sees of it. `new` are
-/// the keys of the account's addresses that commit to its Bonsai key.
+/// Makes `output` with `rho`, adds what it hashes to, and returns what the user sees of it, or `None`
+/// if it has no value and no memo. `new` are the keys of the account's addresses that commit to its
+/// Bonsai key, and `memo_bytes` is [`Review::memo_bytes`].
 #[inline(never)]
 fn make(
     kind: Kind,
@@ -721,15 +738,29 @@ fn make(
     output: &Output<'_>,
     rho: &[u8; 32],
     hashers: &mut EffectHashers,
-) -> Result<ReviewedOutput, AppSW> {
+    memo_bytes: &mut usize,
+) -> Result<Option<ReviewedOutput>, AppSW> {
     let payee = recipient(new, output.address)?.map(|(_, keys)| keys);
     if payee.is_none() && kind == Kind::KeySwitch {
         return Err(refused("an output isn't to the account's Bonsai key"));
     }
     let scope = payee.map(|keys| keys.scope);
+    // No wallet writes to itself, and the reviews have no place for it.
+    if !output.memo.is_empty() && (scope == Some(Scope::Internal) || kind == Kind::KeySwitch) {
+        return Err(refused("a memo on change or in a key switch"));
+    }
+    let mut memo = [0; ORCHARD_MEMO_SIZE];
+    memo.get_mut(..output.memo.len())
+        .ok_or_else(|| refused("too long a memo"))?
+        .copy_from_slice(output.memo);
+    if output.memo.is_empty() {
+        memo[0] = ZCASH_MEMO_EMPTY_TAG;
+    }
+    let reviewed_memo = memo_display(memo_bytes, &memo).map_err(|_| AppSW::NotEnoughMemorySpace)?;
+    let is_reviewed = output.value != 0 || reviewed_memo.is_some();
     let receivers = parse_user_address_extension(output.extensions)
         .map_err(|_| refused("invalid user address receivers"))?;
-    if receivers.is_some() && (scope == Some(Scope::Internal) || output.value == 0) {
+    if receivers.is_some() && (scope == Some(Scope::Internal) || !is_reviewed) {
         return Err(refused("a user address that the review would leave out"));
     }
     let mut made = JoinSplitOutput::EMPTY;
@@ -741,13 +772,13 @@ fn make(
         output.value,
         rho,
         output.rseed,
+        &memo,
     )
     .map_err(|_| refused("an invalid output"))?;
     let (compact, rest) = made
         .enc_ciphertext
         .split_at(ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE);
-    let (memo, rest) =
-        rest.split_at(ORCHARD_NOTE_PLAINTEXT_SIZE - ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE);
+    let (memo, rest) = rest.split_at(ORCHARD_MEMO_SIZE);
     for part in [&made.cmx[..], &made.ephemeral_key, compact] {
         update(&mut hashers.compact, part)?;
     }
@@ -755,12 +786,13 @@ fn make(
     update(&mut hashers.rest, rest)?;
     update(&mut hashers.rest, &made.out_ciphertext)?;
     update(&mut hashers.payloads, output.payload_hash)?;
-    Ok(ReviewedOutput {
+    Ok(is_reviewed.then_some(ReviewedOutput {
         address: *output.address,
         value: output.value,
         scope,
         receivers,
-    })
+        memo: reviewed_memo,
+    }))
 }
 
 /// Spends the Orchard notes of a key switch, ten for each of its `proofs`. Returns the value they

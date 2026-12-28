@@ -151,7 +151,7 @@ fn answer(
             Approved::KeySwitch(review.approving.vouch()?)
         }
         Kind::Payment => {
-            if !ui_review_payment(comm, &review)? {
+            if !ui_review_payment(comm, &mut review)? {
                 return Err(AppSW::Deny);
             }
             ui_show_signing();

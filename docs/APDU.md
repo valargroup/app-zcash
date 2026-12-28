@@ -472,7 +472,7 @@ Vizor's key switch demo, not of Zcash.
 - P2:
   - `0x00`: more pieces follow
   - `0x01`: last piece
-- Data: the next piece of the request, at least one byte. A request is at most 4561 bytes in all,
+- Data: the next piece of the request, at least one byte. A request is at most 4573 bytes in all,
   with its numbers in little endian and its values in zatoshis. To prepare a key switch it is the
   byte `0x00`. For a transaction it is:
   - `0x01` for a payment, or `0x03` for a key switch
@@ -481,13 +481,14 @@ Vizor's key switch demo, not of Zcash.
   - for each JoinSplit how many inputs and outputs it has, `u8` each, then the inputs and the
     outputs. A key switch's has 10 and 2, and a payment's has 2 and 2 or 5 and 5. An input is
     `address [u8; 43]`, `value u64`, `rho [u8; 32]` and `rseed [u8; 32]`. An output is
-    `address [u8; 43]`, `value u64`, `rseed [u8; 32]`, the hash of its payload `[u8; 32]`, and an
-    extension block with its length `u8` in front. The block is a PCZT output's, and may only have
-    the user address receivers (tag `0x02`)
+    `address [u8; 43]`, `value u64`, `rseed [u8; 32]`, the hash of its payload `[u8; 32]`, an
+    extension block with its length `u8` in front, and a memo with its length `u16` in front. The
+    block is a PCZT output's, and may only have the user address receivers (tag `0x02`). The memo is
+    at most 512 bytes, without the zeros that fill it up, and ZIP 302's empty one has no bytes
   - for a key switch, the number of proofs of old Orchard notes `u8`, then ten notes for each, laid
     out as an input is. JoinSplits and these proofs are at most 3 together
 
-  Notes of value 0 fill the places that are left over.
+  Notes of value 0 with no memo fill the places that are left over.
 - Response:
   - Before the last piece: empty.
   - To prepare one: the secret that the trapdoors of the account's key commitments come from
@@ -508,7 +509,7 @@ The app builds the transaction from the request's notes and the account's own ke
 does: the nullifiers, the output commitments and their encryption, a key switch's key commitment,
 the balances and the fee. The wallet never sends the transaction. It compares the SigHash that comes
 back with its own, and has nothing to submit if they differ. An output's `rho` is the nullifier of
-the input in the same place, and its memo is empty.
+the input in the same place.
 
 The app asks before it derives anything: each time whether to prepare a key switch, and for a
 transaction whether to check it, unless the user agreed to either earlier in the run. It then works
@@ -518,11 +519,11 @@ with another seed or passphrase the app makes and saves that one's key instead. 
 in the review returns `Deny`. A key switch on a device without the "Zcash Prover" app returns
 `ProofAppNotInstalled` before any question.
 
-A transaction that spends a note twice or one that isn't the account's, that has no output of any
-value or more than six, or whose fee is over 0.005 ZEC returns `IncorrectData`. So does a key switch
-that has an output anywhere but at the Bonsai key's addresses, and a payment that spends a note of
-any other address. The app works out those addresses itself and takes none from the wallet. It can't
-check what an output's payload hash is of, and only binds it in the signed message. The
+A transaction that spends a note twice or one that isn't the account's, that has no output to review
+or more than six, or whose fee is over 0.005 ZEC returns `IncorrectData`. So does a key switch that
+has a memo, or an output anywhere but at the Bonsai key's addresses, and a payment that spends a
+note of any other address. The app works out those addresses itself and takes none from the wallet.
+It can't check what an output's payload hash is of, and only binds it in the signed message. The
 transaction's tree roots are not in the request, since the signed message doesn't cover them.
 
 Every request draws on the same per-run derivation cap as `INS_GET_SHIELD_ADDR`. A next piece with
@@ -541,8 +542,10 @@ app closes.
 A payment is reviewed as every other one is: its change is shown only when it pays nothing else.
 With the user address receivers of an output, an empty list if the address has only the paid one,
 the app shows the whole address that the user entered. Without them, an address of someone else
-comes with the warning that the device can't check it. They are refused with `IncorrectData` on an
-output that the review leaves out, which is one of no value or to an address for change.
+comes with the warning that the device can't check it. A memo is shown as a PCZT output's is, so as
+its hash if it isn't plain text, and an output of value 0 is reviewed too if it has one. What the
+review would leave out is refused with `IncorrectData`: a memo on change, and receivers on change or
+on an output with neither value nor memo.
 
 The signature is over the SigHash, then the numbers 0 and how many inputs the JoinSplits have, `u16`
 each, under the context `Zcash Ironwood spend`. The second and third say which inputs it authorizes,

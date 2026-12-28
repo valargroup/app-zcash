@@ -12,7 +12,7 @@ use crate::app_ui::sign::{
 };
 use crate::key_switch::{Kind, Review, ReviewedOutput};
 use crate::parser::encode_user_address;
-use crate::tx::{OutputAddressKind, TransferType, TxOutput, TxPool};
+use crate::tx::{OutputAddressKind, TransferType, TxOutput, TxOutputMemo, TxPool};
 use crate::utils::{HexSlice, ensure_heap_headroom};
 
 /// Asks whether to share what the wallet needs to build a key switch. That lets a wallet with the
@@ -68,9 +68,10 @@ fn encode_address(output: &ReviewedOutput) -> Result<String, AppSW> {
     )
 }
 
-/// Shows a payment as the app shows every other one, and returns whether the user approved it.
+/// Shows a payment as the app shows every other one, and returns whether the user approved it. Takes
+/// the memos out of `review`.
 #[inline(never)]
-pub fn ui_review_payment(comm: &mut Comm, review: &Review) -> Result<bool, AppSW> {
+pub fn ui_review_payment(comm: &mut Comm, review: &mut Review) -> Result<bool, AppSW> {
     let mut outputs = Vec::new();
     outputs
         .try_reserve_exact(review.outputs.len())
@@ -79,7 +80,7 @@ pub fn ui_review_payment(comm: &mut Comm, review: &Review) -> Result<bool, AppSW
     // Change is left out, but not when there is nothing else to show: see
     // `reveal_self_transfer_outputs`.
     let has_payee = !review.outputs.iter().all(is_change);
-    for output in &review.outputs {
+    for output in &mut review.outputs {
         let address_kind = match (output.scope, &output.receivers) {
             (Some(Scope::Internal), _) => OutputAddressKind::Internal,
             (_, Some(_)) => OutputAddressKind::UserEntered,
@@ -90,11 +91,20 @@ pub fn ui_review_payment(comm: &mut Comm, review: &Review) -> Result<bool, AppSW
             OutputAddressKind::Internal => String::new(),
             _ => encode_address(output)?,
         };
+        // A copy, since the memos lie behind the memory that the request had. Left there, they would
+        // split what the review needs in one piece.
+        let memo = match output.memo.take() {
+            Some(memo) => Some(TxOutputMemo {
+                value: try_format(format_args!("{}", memo.value))?,
+                ..memo
+            }),
+            None => None,
+        };
         outputs.push(TxOutput {
             amount: output.value,
             address,
             is_change: has_payee && is_change(output),
-            memo: None,
+            memo,
             pool: TxPool::Orchard,
             own_account: output.scope.map(|_| 0),
             address_kind,
