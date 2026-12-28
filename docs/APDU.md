@@ -504,10 +504,12 @@ back with its own, and has nothing to submit if they differ. An output's `rho` i
 the input in the same place, and its memo is empty.
 
 The app asks before it derives anything: each time whether to prepare a key switch, and for a
-transaction whether to check it, unless the user agreed to either earlier in the run. The first
-derivation of a run also works out the Bonsai public key, under a screen that says "Checking the
-request". A rejection there or in the review returns `Deny`. A key switch on a device without the
-"Zcash Prover" app returns `ProofAppNotInstalled` before any question.
+transaction whether to check it, unless the user agreed to either earlier in the run. It then works
+under a screen that says "Checking the request". That takes longer the first time, when the app
+makes the Bonsai public key and saves it. A tag on the saved one says that it is this account's, and
+with another seed or passphrase the app makes and saves that one's key instead. A rejection there or
+in the review returns `Deny`. A key switch on a device without the "Zcash Prover" app returns
+`ProofAppNotInstalled` before any question.
 
 A transaction that spends a note twice or one that isn't the account's, that has no output of any
 value or more than six, or whose fee is over 0.005 ZEC returns `IncorrectData`. So does a key switch

@@ -19,8 +19,8 @@ use ledger_device_sdk::sys::{
     nbgl_screenReset, os_lib_call, setjmp, try_context_s, try_context_set,
 };
 use ledger_zcash_crypto::bonsai::{
-    BONSAI_PUBLIC_KEY_SIZE, BONSAI_SECRET_SIZE, BONSAI_SEED_SIZE, BONSAI_SIGNATURE_SIZE,
-    BonsaiPublicKey, bonsai_public_key, bonsai_rivk, bonsai_sign,
+    BONSAI_PUBLIC_KEY_SIZE, BONSAI_SAVED_KEY_SIZE, BONSAI_SECRET_SIZE, BONSAI_SEED_SIZE,
+    BONSAI_SIGNATURE_SIZE, BonsaiPublicKey, bonsai_public_key, bonsai_rivk, bonsai_sign,
 };
 use ledger_zcash_crypto::orchard::{
     JoinSplitOutput, ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE, ORCHARD_NOTE_PLAINTEXT_SIZE,
@@ -40,8 +40,10 @@ use crate::consts::{
     ZIP32_PURPOSE,
 };
 use crate::parser::{UserAddressReceivers, parse_user_address_extension};
+use crate::settings::{BONSAI_KEY_TAG_SIZE, Settings};
 use crate::utils::bip32_path::Bip32Path;
 use crate::utils::blake2b_256_pers::Blake2b256Personalization as _;
+use crate::utils::secure_memcmp;
 use crate::zip32::{
     RetainedOrchardFvk, derive_orchard_fvk_from_sk, derive_orchard_sk_bytes,
     map_ledger_crypto_error,
@@ -97,6 +99,8 @@ const BONSAI_SECRET_DOMAIN: u8 = 0xf0;
 const BONSAI_SEED_DOMAIN: u8 = 0xf1;
 /// The domain of the tag on a call to the second app, over the key switch to prove.
 const CALL_TAG_DOMAIN: u8 = 0xf2;
+/// The domain of the tag on the saved Bonsai public key.
+const SAVED_KEY_DOMAIN: u8 = 0xf3;
 /// The domain of a key switch's trapdoor, `PRF^expand` under the trapdoor secret.
 const TRAPDOOR_DOMAIN: u8 = 0xfc;
 /// The domain of the key commitment, `PRF^expand` under the trapdoor.
@@ -229,14 +233,10 @@ struct ScopeKeys {
 }
 
 impl Keys {
-    /// Derives the keys of account 0. The Bonsai public key takes a while to work out, so a caller
-    /// that has it from before passes it in `public_key`. Otherwise it is left there, and
-    /// `stay_responsive` is called as it is built.
+    /// Derives the keys of account 0. See [`public_key`] for when that takes a while, and calls
+    /// `stay_responsive`.
     #[inline(never)]
-    pub fn derive(
-        public_key: &mut Option<BonsaiPublicKey>,
-        stay_responsive: &mut dyn FnMut(),
-    ) -> Result<Self, AppSW> {
+    pub fn derive(stay_responsive: &mut dyn FnMut()) -> Result<Self, AppSW> {
         let sk = spending_key()?;
         let fvk = RetainedOrchardFvk::new(derive_orchard_fvk_from_sk(&sk)?);
         let mut viewing_key = Zeroizing::new([[0; 32]; 3]);
@@ -247,19 +247,10 @@ impl Keys {
             .as_ref()
             .try_into()
             .map_err(|_| AppSW::TechnicalProblem)?;
-
-        let public_key = match public_key {
-            Some(public_key) => public_key.bytes,
-            None => {
-                public_key
-                    .insert(derive_public_key(key, stay_responsive)?)
-                    .bytes
-            }
-        };
         Ok(Self {
             viewing_key,
             trapdoor_secret: expand(key, TRAPDOOR_SECRET_DOMAIN, &[])?,
-            public_key,
+            public_key: public_key(key, stay_responsive)?.bytes,
         })
     }
 
@@ -342,37 +333,52 @@ fn expand<const N: usize>(
 }
 
 /// The Bonsai public key of the account with spending key `sk`.
+///
+/// It takes a while to work out, so it is saved for the next time, with a tag that only `sk` makes. A
+/// saved one without that tag, such as that of another recovery phrase or passphrase, is not used, and
+/// gives way to this account's. Calls `stay_responsive` as it works the key out.
 #[inline(never)]
-fn derive_public_key(
-    sk: &[u8; 32],
-    stay_responsive: &mut dyn FnMut(),
-) -> Result<BonsaiPublicKey, AppSW> {
+fn public_key(sk: &[u8; 32], stay_responsive: &mut dyn FnMut()) -> Result<BonsaiPublicKey, AppSW> {
+    let mut saved = Settings.bonsai_key();
+    let (key, tag) = saved
+        .split_first_chunk_mut::<BONSAI_SAVED_KEY_SIZE>()
+        .ok_or(AppSW::TechnicalProblem)?;
+    let expected: Zeroizing<[u8; BONSAI_KEY_TAG_SIZE]> = expand(sk, SAVED_KEY_DOMAIN, &[key])?;
+    if secure_memcmp(&*expected, tag) {
+        return Ok(BonsaiPublicKey::from_saved(key));
+    }
+
     let secret = expand(sk, BONSAI_SECRET_DOMAIN, &[])?;
     let seed: Zeroizing<[u8; BONSAI_SEED_SIZE]> = expand(sk, BONSAI_SEED_DOMAIN, &[])?;
-    bonsai_public_key(&secret, &seed, stay_responsive).map_err(map_ledger_crypto_error)
+    let public_key =
+        bonsai_public_key(&secret, &seed, stay_responsive).map_err(map_ledger_crypto_error)?;
+    *key = public_key.to_saved();
+    let made: Zeroizing<[u8; BONSAI_KEY_TAG_SIZE]> = expand(sk, SAVED_KEY_DOMAIN, &[key])?;
+    tag.copy_from_slice(&*made);
+    Settings.set_bonsai_key(&saved);
+    Ok(public_key)
 }
 
 /// Signs the payment with this [`Review::payment_message`] into `signature`, with account 0's Bonsai
-/// key, whose public key is `public_key`. Only for one that the user approved. Leaves no part of a
-/// signature behind when it fails.
+/// key. Only for one that the user approved. Leaves no part of a signature behind when it fails.
 #[inline(never)]
 pub fn sign_payment(
-    public_key: &BonsaiPublicKey,
     message: &[u8; PAYMENT_MESSAGE_SIZE],
     signature: &mut [u8; BONSAI_SIGNATURE_SIZE],
     stay_responsive: &mut dyn FnMut(),
 ) -> Result<(), AppSW> {
-    let secret: Zeroizing<[u8; BONSAI_SECRET_SIZE]> = {
+    let (secret, public_key) = {
         let sk = spending_key()?;
         let key = sk
             .as_ref()
             .try_into()
             .map_err(|_| AppSW::TechnicalProblem)?;
-        expand(key, BONSAI_SECRET_DOMAIN, &[])?
+        let secret: Zeroizing<[u8; BONSAI_SECRET_SIZE]> = expand(key, BONSAI_SECRET_DOMAIN, &[])?;
+        (secret, public_key(key, stay_responsive)?)
     };
     bonsai_sign(
         &secret,
-        public_key,
+        &public_key,
         PAYMENT_CONTEXT,
         message,
         signature,
@@ -381,7 +387,7 @@ pub fn sign_payment(
     .map_err(map_ledger_crypto_error)
 }
 
-/// An output with value.
+/// An output with value or a memo.
 pub struct ReviewedOutput {
     pub address: [u8; ORCHARD_RAW_ADDRESS_SIZE],
     pub value: u64,

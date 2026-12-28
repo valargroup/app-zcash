@@ -655,11 +655,38 @@ impl<'a> Writer<'a> {
     }
 }
 
+/// Bytes of a [`BonsaiPublicKey`] in one piece.
+pub const BONSAI_SAVED_KEY_SIZE: usize = BONSAI_PUBLIC_KEY_SIZE + KEPT * N;
+
 /// A public key, and the nodes of its tree that spare a signature most of the work of making the
 /// key again. None of it is secret.
 pub struct BonsaiPublicKey {
     pub bytes: [u8; BONSAI_PUBLIC_KEY_SIZE],
     kept: [Node; KEPT],
+}
+
+impl BonsaiPublicKey {
+    /// The key and its nodes, for [`Self::from_saved`].
+    pub fn to_saved(&self) -> [u8; BONSAI_SAVED_KEY_SIZE] {
+        let mut saved = [0; BONSAI_SAVED_KEY_SIZE];
+        let (bytes, kept) = saved.split_at_mut(BONSAI_PUBLIC_KEY_SIZE);
+        bytes.copy_from_slice(&self.bytes);
+        kept.copy_from_slice(self.kept.as_flattened());
+        saved
+    }
+
+    /// What [`Self::to_saved`] gave. It can't tell whose key that was or if a byte of it changed, so
+    /// the caller has to.
+    pub fn from_saved(saved: &[u8; BONSAI_SAVED_KEY_SIZE]) -> Self {
+        let mut key = Self {
+            bytes: [0; BONSAI_PUBLIC_KEY_SIZE],
+            kept: [[0; N]; KEPT],
+        };
+        let (bytes, kept) = saved.split_at(BONSAI_PUBLIC_KEY_SIZE);
+        key.bytes.copy_from_slice(bytes);
+        key.kept.as_flattened_mut().copy_from_slice(kept);
+        key
+    }
 }
 
 /// The public key of the regular signing key that `secret` and the public seed make.

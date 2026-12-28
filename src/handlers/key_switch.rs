@@ -2,7 +2,7 @@ use alloc::vec::Vec;
 use arrayvec::ArrayVec;
 use ledger_device_sdk::io::{Comm, Command, CommandResponse, Event};
 use ledger_device_sdk::nbgl::{NbglReviewStatus, StatusType};
-use ledger_zcash_crypto::bonsai::{BONSAI_SIGNATURE_SIZE, BonsaiPublicKey};
+use ledger_zcash_crypto::bonsai::BONSAI_SIGNATURE_SIZE;
 
 use crate::app_ui::key_switch::{
     ui_confirm_check, ui_confirm_prepare, ui_review_key_switch, ui_review_payment,
@@ -36,8 +36,6 @@ pub struct KeySwitchState {
     /// Whether the user agreed to prepare a key switch with the wallet, or to check a transaction for
     /// it, in this run of the app.
     is_allowed: bool,
-    /// The account's Bonsai public key, once worked out.
-    public_key: Option<BonsaiPublicKey>,
     pub approved: Option<Approved>,
 }
 
@@ -129,7 +127,7 @@ fn answer(
     let mut stay_responsive = || {
         let _ = comm.next_event();
     };
-    let keys = Keys::derive(&mut state.public_key, &mut stay_responsive)?;
+    let keys = Keys::derive(&mut stay_responsive)?;
     let mut data = ArrayVec::new();
     let Request::Approve { kind, notes } = parsed else {
         data.extend(keys.prepare_response());
@@ -166,14 +164,7 @@ fn answer(
 /// The signature takes more memory than the heap has. So this keeps it on the stack, and has to be
 /// called where little of that is in use.
 #[inline(never)]
-pub fn serve_signature(
-    comm: &mut Comm,
-    state: &KeySwitchState,
-    message: &[u8; PAYMENT_MESSAGE_SIZE],
-) {
-    let Some(public_key) = &state.public_key else {
-        return;
-    };
+pub fn serve_signature(comm: &mut Comm, message: &[u8; PAYMENT_MESSAGE_SIZE]) {
     let mut signature = [0; BONSAI_SIGNATURE_SIZE];
     // How much of it the wallet has, once there is one.
     let mut sent = None;
@@ -194,7 +185,7 @@ pub fn serve_signature(
         } else if sent.is_some() {
             Ok(())
         } else {
-            sign_payment(public_key, message, &mut signature, &mut || {
+            sign_payment(message, &mut signature, &mut || {
                 let _ = comm.next_event();
             })
         };

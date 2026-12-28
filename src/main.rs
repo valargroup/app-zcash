@@ -603,7 +603,7 @@ pub fn normal_main(swap_params: Option<&CreateTxParams>) -> bool {
             // signature takes much of it.
             match approved {
                 Approved::KeySwitch(vouched) => key_switch::prove(&vouched),
-                Approved::Payment(message) => serve_signature(comm, &tx_ctx.key_switch, &message),
+                Approved::Payment(message) => serve_signature(comm, &message),
             }
         }
         show_status_and_home_if_needed(comm, &ins, tx_ctx, &status);
