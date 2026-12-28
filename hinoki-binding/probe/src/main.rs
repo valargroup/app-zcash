@@ -1,7 +1,12 @@
-//! Checks the app's C on this machine, against the statement orchard pins, and
-//! writes the tables the app is built with. `USAGE` lists the commands.
+//! Checks the app's C on this machine, against halo2's own Hinoki prover and the statement orchard
+//! pins, and writes the tables the app is built with. `USAGE` lists the commands.
 
-use std::{env, fs, path::Path, process::ExitCode, sync::OnceLock};
+use std::{
+    env, fs,
+    path::Path,
+    process::{Command, ExitCode, Stdio},
+    sync::OnceLock,
+};
 
 use orchard::circuit::{KeyCommitment, KeyCommitmentExtra, KeyCommitmentTrapdoor};
 use orchard::hardware_wallet::{
@@ -13,6 +18,9 @@ use prover::DeviceKey;
 
 mod gates;
 mod host;
+mod leaks;
+mod runs;
+mod same;
 mod sdk;
 mod tables;
 mod witness;
@@ -86,6 +94,26 @@ fn domain(key: &[u8]) -> &'static [u8] {
     domain.to_vec().leak()
 }
 
+/// Runs this program `jobs` times at once, job `i` with `arguments(i)`, and returns what each
+/// printed. A process checks one run of the app's code at a time, since the app's witness
+/// keeps its state in a static.
+fn fan_out(jobs: usize, arguments: impl Fn(usize) -> Vec<String>) -> Vec<String> {
+    let program = env::current_exe().expect("this program's path");
+    let children: Vec<_> = (0..jobs)
+        .map(|job| Command::new(&program).args(arguments(job)).stdout(Stdio::piped()).spawn().expect("a process"))
+        .collect();
+    let output = |child: std::process::Child| {
+        let output = child.wait_with_output().expect("the process ends");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        // A process that found a failure printed it and returned 1. Any other end is a fault.
+        match output.status.code() {
+            Some(0 | 1) => text,
+            _ => text + &format!("FAILED: a process ended with {}\n", output.status),
+        }
+    };
+    children.into_iter().map(output).collect()
+}
+
 const USAGE: &str = "usage: hinoki-probe <command>
 Files:
   export <directory>           what a host serves the app: the schedule and its slots' addresses
@@ -93,7 +121,12 @@ Files:
                                one of the app's tables, in C
   cells                        the witness cells in the prover's order, for app/order.py
 Checks against halo2 and orchard:
-  witness <count>              the witness and its bits, for made-up keys";
+  witness <count>              the witness and its bits, for made-up keys
+  same [count] [processes]     whole proofs, one key to a process, and keys and seeds at the edges
+Checks of what leaves the app:
+  view                         what a host sees under other secrets
+  hostile [processes]          a host that lies
+  glitch                       a run after a glitch that repeats a mask";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
@@ -148,6 +181,27 @@ fn main() -> ExitCode {
         Some("layout") => {
             print!("{}", tables::commit_layout());
             ExitCode::SUCCESS
+        }
+        Some("view") => ExitCode::from(u8::from(!leaks::check_view())),
+        Some("glitch") => ExitCode::from(u8::from(!leaks::check_glitches())),
+        Some("same") => {
+            let count = args.get(2).map_or(1, |count| count.parse().expect("a count"));
+            let jobs = args.get(3).map_or(1, |jobs| jobs.parse().expect("a count of processes"));
+            let seeds = same::check_seeds();
+            ExitCode::from(u8::from(!(same::check_same_all(count, jobs) && seeds)))
+        }
+        Some("same-part") => {
+            let number = |i: usize| args[i].parse().expect("a number");
+            let edges = args.get(4).is_some_and(|edges| edges == "edges");
+            ExitCode::from(u8::from(!same::check_same(number(2), number(3), edges)))
+        }
+        Some("hostile") => {
+            let jobs = args.get(2).map_or(1, |jobs| jobs.parse().expect("a count of processes"));
+            ExitCode::from(u8::from(!leaks::check_hostile_all(jobs)))
+        }
+        Some("hostile-part") => {
+            let number = |i: usize| args[i].parse().expect("a number");
+            ExitCode::from(u8::from(!leaks::check_hostile(number(2), number(3))))
         }
         Some("program") => {
             print!("{}", gates::gate_program(&core_key()));

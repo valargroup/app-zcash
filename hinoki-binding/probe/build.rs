@@ -1,5 +1,6 @@
 //! Builds the app's witness.c, the two bit generators, field.c and the stages' files for
-//! this machine, on the SDK calls in src/sdk.rs.
+//! this machine, on the SDK calls in src/sdk.rs. Builds the stages a second time for
+//! `hinoki-probe view`, which compares what runs with other secrets hand their host.
 
 use std::{env, fs, path::PathBuf, process::Command};
 
@@ -19,6 +20,29 @@ fn main() {
     let powers =
         Command::new("python3").arg("../app/gf_tables.py").arg(out.join("gf_powers.h")).status().expect("python3");
     assert!(powers.success(), "gf_tables.py failed");
+    // HINOKI_SANITIZE builds the app's C with the address and undefined behavior sanitizers,
+    // which stop the program at the first fault they see. See ../README.md.
+    println!("cargo:rerun-if-env-changed=HINOKI_SANITIZE");
+    let sanitize = env::var_os("HINOKI_SANITIZE").is_some();
+    if sanitize {
+        // rustc links without the compiler's own libraries, so the sanitizers' runtime is
+        // named here: on a Mac one library has both.
+        let runtime =
+            Command::new("cc").arg("-print-file-name=libclang_rt.asan_osx_dynamic.dylib").output().expect("cc");
+        let runtime = PathBuf::from(String::from_utf8(runtime.stdout).expect("a path").trim());
+        println!("cargo:rustc-link-arg={}", runtime.display());
+        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", runtime.parent().expect("a folder").display());
+    }
+    let build = || {
+        let mut build = cc::Build::new();
+        if sanitize {
+            build
+                .flag("-fsanitize=address,undefined")
+                .flag("-fno-sanitize-recover=all")
+                .flag("-fno-omit-frame-pointer");
+        }
+        build
+    };
     // The stages' files.
     let stages = [
         "../app/src/prf.c",
@@ -54,7 +78,7 @@ fn main() {
         "../app/src/prove.c",
         "../app/src/gf.c",
     ];
-    cc::Build::new()
+    build()
         .files(stages)
         // The host's part of the ring switch.
         .file("../host/weights.c")
@@ -63,4 +87,43 @@ fn main() {
         .include("..")
         .include(&out)
         .compile("witness");
+    // The view build. Every name the first build defines gets a prefix, so that both link.
+    // Its transcripts ignore their messages, but for the one that hashes the schedule. It is built
+    // with no optimization, which keeps every branch the source has, and with a call at each branch
+    // (view/edges.c).
+    println!("cargo:rerun-if-changed=glitch.c");
+    cc::Build::new().file("glitch.c").include("sdk").include("..").compile("glitch");
+    println!("cargo:rerun-if-changed=view");
+    let names = Command::new("nm")
+        .args(["--extern-only", "--defined-only"])
+        .arg(out.join("libwitness.a"))
+        .output()
+        .expect("nm");
+    assert!(names.status.success(), "nm failed");
+    let underscore = env::var("CARGO_CFG_TARGET_VENDOR").is_ok_and(|vendor| vendor == "apple");
+    let mut names: Vec<_> = String::from_utf8(names.stdout)
+        .expect("names are ASCII")
+        .lines()
+        .filter_map(|line| match *line.split_whitespace().collect::<Vec<_>>() {
+            [_, _, name] => Some(name.strip_prefix('_').filter(|_| underscore).unwrap_or(name).to_owned()),
+            _ => None,
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    let rename: String = names.iter().map(|name| format!("#define {name} view_{name}\n")).collect();
+    fs::write(out.join("view_rename.h"), rename).expect("the names are written");
+    build()
+        .files(stages.iter().filter(|file| !["transcript.c", "steps.c"].iter().any(|own| file.ends_with(own))))
+        .files(["view/transcript.c", "view/steps.c"])
+        .flag("-include")
+        .flag(out.join("view_rename.h"))
+        .flag("-fsanitize-coverage=trace-pc-guard")
+        .opt_level(0)
+        .include("sdk")
+        .include("../app/src")
+        .include("..")
+        .include(&out)
+        .compile("view");
+    cc::Build::new().file("view/edges.c").compile("view_edges");
 }

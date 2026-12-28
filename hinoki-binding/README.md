@@ -100,12 +100,19 @@ probe/build.sh
 
 ## Checks
 
-`probe/check.sh` runs these, in a few minutes. Both ran on 27 December, with the prover as it is here.
+`probe/check.sh` runs the first five, in a few minutes. All ran on 29 December, with the prover as it is here.
 
 | Check | What it shows | Result |
 | --- | --- | --- |
 | Tables | Each generated table is what the relation gives | All the same |
 | `hinoki-probe witness 300` | The app's witness is orchard's, for made-up keys | 300 of 300 |
+| `hinoki-probe same 8 4` | Whole proofs are the bytes of halo2's device prover, each with its own key and seeds | 20 of 20 |
+| `hinoki-probe view` | A host sees the same calls, and the C takes the same branches, under other keys and seeds | The same in all nine stages |
+| `hinoki-probe glitch` | Eight passes that a skipped store would repeat, and a value worked out wrong in each of seven stages, are stopped in time | All stopped |
+| `hinoki-probe hostile` | A host that answers one request wrongly learns nothing: the run stops, having sent only the start of an honest run | 1,085 lies, all stopped. In 121 the app first read other public data |
+| `probe/fuzz/run.sh 50 4` | Fuzzes the prover's code that reads the host's bytes before they are checked | More than 410 runs in 50 seconds by each of four processes, no crash |
+
+`HINOKI_SANITIZE=1` before `cargo build` in `probe/` builds the C with the address and undefined behavior sanitizers, for `hostile`.
 
 ## Measured
 
@@ -138,9 +145,9 @@ The app as it is here takes 404,057 of the 409,600 bytes of flash it may have on
 - **That the proof hides its witness rests on halo2's Hinoki design.** This prover sends the same bytes, so it is exactly as private as that one.
 - **It has run on one Flex, and on no Stax, Apex P or Nano S Plus.** The emulator run plays a touch screen, so it covers no Nano. A Nano X has too little RAM, and the Zcash app refuses the request there.
 - **Bluetooth is slower.** The same build took 22 min 28 s over it on 27 December, against 14 min 6 s over USB. A small command and its answer took 30 ms over Bluetooth and 6 ms over USB.
-- **Faults are only partly covered.** Values are read twice and passes are counted, but nothing was tried on a real chip.
+- **Faults are only partly covered.** `glitch` tries eight repeated passes and seven wrong values. Nothing was tried on a real chip.
 - **Power analysis is not covered.** The witness is made from the spending key 674 times in a run. Only the multiplication that gives the public key is the operating system's. The rest is this app's own arithmetic, with no protection beyond a random word added in the commitment's rows.
-- **Timing was checked as branches, addresses and divisions, not with a clock.** Arm does not publish that this core's long multiplication always takes the same time.
+- **Timing is checked here as branches of the C, not with a clock.** `view` replaces the operating system's calls. Arm does not publish that this core's long multiplication always takes the same time.
 - **The app keeps the device awake and unlocked for the run**, with `BOLOS_UX_DELAY_LOCK`. Holding the button on its screen stops it. On a Flex the button's bar showed about a second after the finger, early in the commitment, the only stage tried. By the stages' times it takes up to about five seconds in most of the others.
 - **Nothing shows the Zcash app that the proof app is this one.** It calls the app of that name, which gets the Zcash app's RAM. That rests on Ledger's review of the apps it signs.
 - **The transaction format is the demo chain's, not Zcash's.**

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Checks the app's tables and its witness against the relation it proves, in a few minutes. Each
-# check ends with a status, and this stops at the first that fails.
+# Checks the app's C on this machine against halo2's own prover, in a few minutes. Each check ends
+# with a status, and this stops at the first that fails. ../README.md lists the longer ones.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 probe/build.sh
@@ -22,3 +22,8 @@ table opening_layout.h $probe opening
 $probe cells | table order.h app/order.py
 # The witness, for other keys and inputs.
 $probe witness 300
+# Whole proofs, against the bytes halo2's prover makes from the same seeds.
+$probe same 4 2
+# What a host sees under other secrets, and a run after a glitch that repeats a mask.
+$probe view
+$probe glitch
