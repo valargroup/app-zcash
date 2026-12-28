@@ -76,17 +76,36 @@ Each stage's header says what halo2's prover keeps in memory and how the stage h
 
 ## Layout
 
-`app/` is the proof app, in C. `main.c` and `prove_session.c` are the app around the prover, `call.c` checks a call, and `prove.c` and the files under it are the prover.
+| Folder | |
+| --- | --- |
+| `app/` | The proof app, in C. `main.c` and `prove_session.c` are the app around the prover, `call.c` checks a call, and `prove.c` and the files under it are the prover |
+| `host/` | `weights.c`, the one computation a host has to do: it works out the circuit's weights, puts them in order and folds them |
+| `probe/` | The checks of the C on a computer, against halo2's prover and orchard. `halo2.patch` adds ways to read what that prover holds, writes the schedule in the format that the app reads, and changes nothing that the prover computes |
 
-The tables in `app/src` are written from orchard's relation. `gate_steps.h`, the gate equations, is most of them.
+Each table in `app/src` says at its top what wrote it, from orchard's relation: a command of `probe/`, or a script in `app/`. `gate_steps.h`, the gate equations, is most of them.
 
-## Build
+## Build and run
 
 The proof app needs Docker and nothing else, for `flex`, `stax`, `apex_p` or `nanos2`:
 
 ```bash
 app/build.sh flex
 ```
+
+The checks need a Mac with Rust 1.97.1, Clang and Python 3. This also writes `data/`, which a host serves:
+
+```bash
+probe/build.sh
+```
+
+## Checks
+
+`probe/check.sh` runs these, in a few minutes. Both ran on 27 December, with the prover as it is here.
+
+| Check | What it shows | Result |
+| --- | --- | --- |
+| Tables | Each generated table is what the relation gives | All the same |
+| `hinoki-probe witness 300` | The app's witness is orchard's, for made-up keys | 300 of 300 |
 
 ## Measured
 

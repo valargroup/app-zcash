@@ -1,0 +1,32 @@
+# The Hinoki prover as probe/build.sh fetches and patches it. Orchard's copy, which makes the
+# proofs to compare with, has no patch.
+[package]
+name = "prover"
+# No version: the Zcash app's changelog check takes a version line in any Cargo.toml for the
+# app's own.
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../build/halo2/crates/hinoki/src/lib.rs"
+
+[dependencies]
+blake2s_simd = { version = "1", default-features = false }
+blake3 = { version = "1.8", default-features = false }
+ff = { version = "0.14", default-features = false, features = ["alloc"] }
+halo2_proofs = { package = "zakura-halo2-proofs", git = "https://github.com/zakura-core/common.git", rev = "18b3a519bfa398097485f03e39470a23138e93bd", default-features = false, features = ["std", "unstable-hinoki"] }
+pasta_curves = { package = "zakura-pasta-curves", git = "https://github.com/zakura-core/common.git", rev = "18b3a519bfa398097485f03e39470a23138e93bd", features = ["serde"] }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+rand = { version = "0.10", default-features = false, features = ["sys_rng"] }
+ruzstd = { version = "0.9.1", default-features = false }
+serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
+zstd = "0.13"
+
+[features]
+default = ["device-key", "std", "test-check"]
+device-key = []
+std = []
+test-check = []
+
+[lints.rust]
+unexpected_cfgs = "allow"
