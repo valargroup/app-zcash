@@ -1,0 +1,43 @@
+name: Build the Zcash Prover app
+
+# The other workflows go by ledger_app.toml, which names the Zcash app alone.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - master
+      - main
+      - develop
+  pull_request:
+
+jobs:
+  build:
+    name: Build and analyze the proof app
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [nanos2, stax, flex, apex_p]
+    defaults:
+      run:
+        working-directory: hinoki-binding/app
+    steps:
+      - name: Clone
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Trust the checkout
+        # The SDK's Makefile asks git for the commit, and git refuses a folder of another user's.
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Build
+        run: make -j TARGET=${{ matrix.target }} ENABLE_SDK_WERROR=1
+
+      - name: Clang Static Analyzer
+        # What Ledger's guidelines enforcer runs on a C app. It fails on any warning.
+        run: make -j TARGET=${{ matrix.target }} ENABLE_SDK_WERROR=1 scan-build
