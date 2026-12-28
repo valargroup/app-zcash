@@ -16,6 +16,7 @@ use orchard::hardware_wallet::{
 use orchard::keys::{FullViewingKey, SpendingKey};
 use prover::DeviceKey;
 
+mod arm;
 mod gates;
 mod host;
 mod leaks;
@@ -126,7 +127,9 @@ Checks against halo2 and orchard:
 Checks of what leaves the app:
   view                         what a host sees under other secrets
   hostile [processes]          a host that lies
-  glitch                       a run after a glitch that repeats a mask";
+  glitch                       a run after a glitch that repeats a mask
+  binary <app build>           the Flex binary's branches and addresses under other secrets
+  skips <app build> [stage]... the Flex binary with one instruction left out near each mask";
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().collect();
@@ -183,7 +186,13 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Some("view") => ExitCode::from(u8::from(!leaks::check_view())),
+        Some("skips") if args.len() > 2 => {
+            let stages: Vec<usize> =
+                args.iter().skip(3).map(|stage| stage.parse().expect("a stage's number")).collect();
+            ExitCode::from(u8::from(!arm::skips::check_skips(Path::new(&args[2]), &stages)))
+        }
         Some("glitch") => ExitCode::from(u8::from(!leaks::check_glitches())),
+        Some("binary") if args.len() > 2 => ExitCode::from(u8::from(!arm::binary::check_binary(Path::new(&args[2])))),
         Some("same") => {
             let count = args.get(2).map_or(1, |count| count.parse().expect("a count"));
             let jobs = args.get(3).map_or(1, |jobs| jobs.parse().expect("a count of processes"));
