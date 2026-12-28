@@ -1,14 +1,16 @@
-//! The wallet's side of a key switch with the Ledger apps: Vizor's key switch demo, with its phone
-//! and its chain, which takes the two apps for a Keystone.
+//! The wallet's side of a key switch with the Ledger apps, and of payments after it: Vizor's key
+//! switch demo, with its phone and its chain, which takes the two apps for a Keystone.
 //!
-//!   hinoki-phone [--seed <hex>] <folder> <command to carry a request to the apps>...
+//!   hinoki-phone [--payments] [--seed <hex>] <folder> <command to carry a request to the apps>...
 //!
 //! The demo's phone shows a request as QR codes. This reads the payload back out of them, has the
 //! command (host/serve.py) carry what the apps need of it to them, and shows the phone their answer
-//! as a Keystone would. It pairs, tries key switches that the Zcash app must refuse, and then makes
-//! the real one. The SigHash that the Zcash app works out has to be the demo's, and the demo's chain
-//! has to accept the transaction. With the device's BIP 39 seed it also checks that the Zcash app has
-//! the keys that the demo's virtual Keystone derives from it.
+//! as a Keystone would. It pairs, and pays with notes that another wallet sent to the new addresses.
+//! Then it tries key switches that the Zcash app must refuse, makes the real one, and pays with the
+//! notes it moved. The SigHash that the Zcash app works out has to be the demo's each time, and the
+//! demo's chain has to accept each transaction. With `--payments` it stops before the key switches,
+//! whose proof takes long. With the device's BIP 39 seed it also checks that the Zcash app has the
+//! keys, and makes the signatures, that the demo's virtual Keystone makes from it.
 
 use std::{
     env, fs,
@@ -19,18 +21,30 @@ use std::{
 
 use hw_demo::{phone::Phone, Demo, Signer};
 use key_switch::{
-    device::Device,
+    config::BONSAI_PROFILE,
+    device::{Device, KeySwitchProver},
     tx::Transaction,
     wire::{note_bytes, Draft, OrchardNotes, Request, Response},
 };
-use orchard::Address;
+use orchard::{
+    hardware_wallet::{KeyCommitmentExtra, KeyCommitmentTrapdoor},
+    keys::{FullViewingKey, Scope, SpendingKey},
+    Address,
+};
 use serde_json::Value;
 use ur_registry::{traits::RegistryItem, zcash::zcash_pczt::ZcashPczt};
 
 /// host/serve.py's exit status when a request fails the Zcash app's checks.
 const REFUSED: i32 = 3;
+/// Bytes of a Bonsai public key.
+const PUBLIC_KEY_BYTES: usize = BONSAI_PROFILE.public_key_bytes;
 /// The Zcash app's request to prepare a key switch.
 const PREPARE: &[u8] = &[0];
+/// The extension block of an output to a unified address that also has a transparent and a Sapling
+/// receiver, from ZIP 316's test vectors: a tag, the length, and each one's typecode and bytes.
+const OTHER_RECEIVERS: &str = "0241\
+    00cad268758c5e71493066446b98e71df9d1d6a5ca\
+    029f6e0bf90a18fc0b9b83ae9f23ad4358648638482b5def8975635b66fd8a708335f9235a3186ec0f033f84";
 
 /// The way to the app.
 struct Link {
@@ -39,7 +53,7 @@ struct Link {
 }
 
 impl Link {
-    /// Has the app answer `request`, for a key switch with this SigHash if one is given. Returns its
+    /// Has the app answer `request`, for a transaction with this SigHash if one is given. Returns its
     /// answer, or `None` if the request failed its checks.
     fn ask(&self, name: &str, request: &[u8], sighash: Option<[u8; 32]>) -> Option<Vec<u8>> {
         let path = |kind: &str| self.folder.join(format!("{name}-{kind}.bin"));
@@ -103,12 +117,13 @@ fn run(demo: &mut Demo, action: &str) {
     }
 }
 
-/// A key switch to approve, as the Zcash app takes it: the notes it is made from.
+/// A transaction to approve, as the Zcash app takes it: the notes it is made from.
 #[derive(Clone)]
 struct Notes {
+    is_key_switch: bool,
     expiry_height: u32,
-    /// Each JoinSplit, with the hash of each output's payload.
-    joinsplits: Vec<(Draft, Vec<[u8; 32]>)>,
+    /// Each JoinSplit, with the payload's hash and the extension block of each output.
+    joinsplits: Vec<(Draft, Vec<([u8; 32], Vec<u8>)>)>,
     orchard: Vec<OrchardNotes>,
     /// The SigHash that the demo has for it.
     sighash: [u8; 32],
@@ -117,19 +132,26 @@ struct Notes {
 impl Notes {
     /// Those of the phone's `request`.
     fn new(request: &[u8]) -> Self {
-        let Request::KeySwitch { transaction, joinsplits, orchard } =
-            Request::decode(request).expect("the phone's request")
-        else {
-            panic!("not a key switch");
-        };
-        let transaction = Transaction::decode_unsigned(&transaction, true).expect("its transaction");
-        let hashes = transaction
-            .joinsplits
-            .iter()
-            .map(|joinsplit| joinsplit.outputs.iter().map(|output| output.payload.hash().0).collect());
+        let (is_key_switch, transaction, drafts, orchard) =
+            match Request::decode(request).expect("the phone's request") {
+                Request::KeySwitch { transaction, joinsplits, orchard } => {
+                    (true, transaction, joinsplits, orchard)
+                }
+                Request::Payment { transaction, joinsplits } => {
+                    (false, transaction, joinsplits, Vec::new())
+                }
+                Request::Export => panic!("not a transaction"),
+            };
+        let transaction =
+            Transaction::decode_unsigned(&transaction, is_key_switch).expect("its transaction");
+        let hashes = transaction.joinsplits.iter().map(|joinsplit| {
+            let hashes = joinsplit.outputs.iter().map(|output| output.payload.hash().0);
+            hashes.map(|hash| (hash, Vec::new())).collect()
+        });
         Self {
+            is_key_switch,
             expiry_height: transaction.expiry_height,
-            joinsplits: joinsplits.into_iter().zip(hashes).collect(),
+            joinsplits: drafts.into_iter().zip(hashes).collect(),
             orchard,
             sighash: transaction.sighash(),
         }
@@ -142,25 +164,48 @@ impl Notes {
         changed
     }
 
+    /// The same with the payees' unified addresses in full. `own` is the viewing key of the wallet's
+    /// addresses.
+    fn in_full(&self, own: &FullViewingKey) -> Self {
+        self.with(|notes| {
+            for (draft, extras) in &mut notes.joinsplits {
+                for ((address, value, ..), (_, extensions)) in draft.outputs.iter().zip(extras) {
+                    if *value > 0 && own.scope_for_address(address).is_none() {
+                        *extensions = hex::decode(OTHER_RECEIVERS).expect("the receivers");
+                    }
+                }
+            }
+        })
+    }
+
     /// The request's bytes, as docs/APDU.md lays them out.
     fn encode(&self) -> Vec<u8> {
-        let mut request = vec![3];
+        let mut request = vec![if self.is_key_switch { 3 } else { 1 }];
         request.extend(self.expiry_height.to_le_bytes());
         request.push(self.joinsplits.len() as u8);
-        for (Draft { inputs, outputs }, payload_hashes) in &self.joinsplits {
+        for (Draft { inputs, outputs }, extras) in &self.joinsplits {
             request.extend([inputs.len() as u8, outputs.len() as u8]);
             request.extend(inputs.iter().flat_map(note_bytes));
-            for ((address, value, rseed, ..), payload_hash) in outputs.iter().zip(payload_hashes) {
+            for ((address, value, rseed, memo, _), (payload_hash, extensions)) in
+                outputs.iter().zip(extras)
+            {
                 request.extend(address.to_raw_address_bytes());
                 request.extend(value.to_le_bytes());
                 request.extend(rseed);
                 request.extend(payload_hash);
-                // No other receivers of the address.
-                request.push(0);
+                request.push(extensions.len() as u8);
+                request.extend(extensions);
+                // Without the zeros that fill it up, and with no bytes for ZIP 302's empty one.
+                let len = memo.iter().rposition(|&byte| byte != 0).map_or(0, |last| last + 1);
+                let memo = if memo[..len] == [0xf6] { &[] } else { &memo[..len] };
+                request.extend((memo.len() as u16).to_le_bytes());
+                request.extend(memo);
             }
         }
-        request.push(self.orchard.len() as u8);
-        request.extend(self.orchard.iter().flatten().flat_map(note_bytes));
+        if self.is_key_switch {
+            request.push(self.orchard.len() as u8);
+            request.extend(self.orchard.iter().flatten().flat_map(note_bytes));
+        }
         request
     }
 }
@@ -173,12 +218,120 @@ fn stranger() -> Address {
     other.new_address(0).expect("its address")
 }
 
+/// Stands where a payment, which has no such proof, would have the virtual Keystone make one.
+struct NoProver;
+
+impl KeySwitchProver for NoProver {
+    fn prove(
+        &self,
+        _: &SpendingKey,
+        _: &KeyCommitmentExtra,
+        _: &KeyCommitmentTrapdoor,
+        _: &[u8; 32],
+    ) -> Result<Vec<u8>, String> {
+        Err("a payment has no key switch proof".into())
+    }
+}
+
+/// A device that pays: the way to it, its Bonsai public key, and the virtual Keystone with its seed if
+/// that is known.
+struct Payer<'a> {
+    link: &'a Link,
+    public_key: &'a [u8; PUBLIC_KEY_BYTES],
+    own: &'a FullViewingKey,
+    keystone: Option<&'a Device>,
+}
+
+impl Payer<'_> {
+    /// Has the app approve and sign the payment that the phone shows, whose signature has to be the one
+    /// a Keystone makes, and shows it the answer.
+    fn signs(&self, demo: &mut Demo, name: &str) {
+        let request = shown(demo);
+        let notes = Notes::new(&request).in_full(self.own);
+        let signature = self
+            .link
+            .ask(name, &notes.encode(), Some(notes.sighash))
+            .expect("the device signed the payment");
+        let response = Response::Payment { public_key: *self.public_key, signature }.encode();
+        if let Some(keystone) = self.keystone {
+            let expected = keystone.answer(&request, &NoProver).expect("a payment").response;
+            assert!(response == expected, "the app's signature is not a Keystone's");
+            println!("   the app made the signature a Keystone makes with its seed");
+        }
+        let height = |demo: &Demo| demo.snapshot()["chain"]["height"].as_u64().expect("a height");
+        let before = height(demo);
+        scan(demo, response);
+        assert!(height(demo) > before, "{name} is not on the demo chain");
+        println!("the demo chain accepted {name}");
+    }
+}
+
+/// Pays with notes that another wallet sends to the new addresses, and tries payments that the app
+/// must refuse. `key_switch` is a request for one, whose notes are at the old addresses.
+fn payments(payer: &Payer<'_>, demo: &mut Demo, phone: &Phone, key_switch: &Notes) {
+    // Four notes of 1 ZEC pay 3, with change.
+    run(demo, "small_notes:5");
+    run(demo, "pay_bob_3");
+    payer.signs(demo, "payment-5x5");
+
+    run(demo, "small_notes:2");
+    run(demo, "pay_small:2");
+    let request = Notes::new(&shown(demo));
+    let refuses = |name: &str, change: &dyn Fn(&mut Notes)| {
+        payer.link.refuses(&format!("payment-{name}"), &request.with(change));
+    };
+    refuses("of-a-note-twice", &|notes| notes.joinsplits.push(notes.joinsplits[0].clone()));
+    refuses("with-a-large-fee", &|notes| notes.joinsplits[0].0.outputs[0].1 -= 500_000);
+    refuses("of-more-than-its-notes", &|notes| notes.joinsplits[0].0.outputs[0].1 += 100_000);
+    refuses("of-old-notes", &|notes| {
+        let old = &key_switch.joinsplits[0].0.inputs;
+        notes.joinsplits[0].0.inputs = vec![old[0], old[1]];
+    });
+    refuses("with-an-address-for-an-empty-output", &|notes| {
+        notes.joinsplits[0].1[1].1 = hex::decode(OTHER_RECEIVERS).expect("the receivers");
+    });
+    // The review leaves change out, so nothing would show the memo.
+    refuses("with-a-memo-on-change", &|notes| {
+        let change = &mut notes.joinsplits[0].0.outputs[1];
+        change.0 = payer.own.address_at(0u32, Scope::Internal);
+        change.3[..6].copy_from_slice(b"hidden");
+    });
+    refuses("that-is-a-key-switch", &|notes| notes.joinsplits = key_switch.joinsplits.clone());
+    payer.link.refuses("a-key-switch-that-is-a-payment", &request.with(|notes| notes.is_key_switch = true));
+
+    if payer.keystone.is_some() {
+        // One that pays the wallet's own address too, which the review says. Then one that only moves
+        // its notes, whose change the review shows for once.
+        let own = phone.new_address(0).expect("its address");
+        let to_self = request.with(|notes| {
+            let outputs = &mut notes.joinsplits[0].0.outputs;
+            outputs[0].1 -= 1;
+            (outputs[1].0, outputs[1].1) = (own, 1);
+        });
+        let moving = request.with(|notes| {
+            notes.joinsplits[0].0.outputs[0].0 = payer.own.address_at(0u32, Scope::Internal);
+        });
+        for (name, notes) in [("payment-to-itself", to_self), ("payment-to-change", moving)] {
+            payer.link.ask(name, &notes.encode(), None).expect("the device signed the payment");
+        }
+    }
+    payer.signs(demo, "payment-2x2");
+
+    // Six notes take two JoinSplits.
+    run(demo, "small_notes:2");
+    run(demo, "small_notes:2");
+    run(demo, "pay_all");
+    payer.signs(demo, "payment-of-6-notes");
+}
+
 fn main() {
     let mut args: Vec<String> = env::args().skip(1).collect();
+    let only_payments = args.first().map(String::as_str) == Some("--payments");
+    args.drain(..usize::from(only_payments));
     let seed = (args.first().map(String::as_str) == Some("--seed"))
         .then(|| hex::decode(args.drain(..2).nth(1).expect("a seed")).expect("a seed in hex"));
     if args.len() < 2 {
-        eprintln!("usage: hinoki-phone [--seed <hex>] <folder> <command>...");
+        eprintln!("usage: hinoki-phone [--payments] [--seed <hex>] <folder> <command>...");
         exit(2);
     }
     let link = Link { folder: Path::new(&args[0]).to_owned(), command: args.split_off(1) };
@@ -190,14 +343,24 @@ fn main() {
     let (secret, public_key) = rest.split_first_chunk().expect("the trapdoor secret");
     let public_key = public_key.try_into().expect("the Bonsai public key");
     let response = Response::Export { fvk: *fvk, secret: *secret, public_key }.encode();
-    if let Some(seed) = seed {
-        let keystone = Device::from_seed(&seed).expect("the virtual Keystone");
+    let keystone = seed.map(|seed| Device::from_seed(&seed).expect("the virtual Keystone"));
+    if let Some(keystone) = &keystone {
         assert_eq!(response, keystone.profile().encode(), "the app's keys are not a Keystone's");
         println!("   the app has the keys a Keystone has for its seed");
     }
     scan(&mut demo, response.clone());
     let mut phone = Phone::default();
     phone.accept_export(&response).expect("the device's keys");
+    let new = phone.profile().expect("the device's keys").new_fvk().clone();
+
+    run(&mut demo, "key_switch");
+    let request = Notes::new(&shown(&demo));
+    demo.run("phone_cancel");
+    let payer = Payer { link: &link, public_key: &public_key, own: &new, keystone: keystone.as_ref() };
+    payments(&payer, &mut demo, &phone, &request);
+    if only_payments {
+        return;
+    }
 
     run(&mut demo, "key_switch");
     let request = Notes::new(&shown(&demo));
@@ -213,6 +376,7 @@ fn main() {
         outputs[0].1 -= 1;
         (outputs[1].0, outputs[1].1) = (stranger(), 1);
     });
+    refuses("a-memo", &|notes| notes.joinsplits[0].0.outputs[0].3[..6].copy_from_slice(b"hidden"));
     let old_address = phone.old_address().expect("the old address");
     refuses("an-old-address", &|notes| notes.joinsplits[0].0.outputs[0].0 = old_address);
 
@@ -222,5 +386,9 @@ fn main() {
     scan(&mut demo, Response::KeySwitch { auth_proof }.encode());
     let switched = demo.snapshot()["wallet"]["switched"] == Value::Bool(true);
     println!("the demo chain accepted the key switch: {switched}");
-    exit(i32::from(!switched));
+    if !switched {
+        exit(1);
+    }
+    run(&mut demo, "pay_bob_3");
+    payer.signs(&mut demo, "payment-of-moved-notes");
 }

@@ -72,8 +72,7 @@ def drive(args):
     """Serve one run of the proof app, with one answer twisted if asked, and write every
     request it makes, with its status, to the calls file."""
     host = Host(args.data, args.weights)
-    link = Tcp("127.0.0.1", 9999)
-    open_zcash(link)
+    link = open_zcash(lambda: Tcp("127.0.0.1", 9999))
     hand_off(link, args.request, os.devnull)
     at, kind = args.lie.split(":", 1) if args.lie else (-1, None)
     # The answers so far to the reads of each stream and length.

@@ -6,7 +6,7 @@
 Talks to Speculos's API. Prints the text of every new screen, and saves a picture of each one the
 app waits on. It touches only what the screen offers: it swipes through a review and holds its last
 button, and taps the button of a question. With --reject it says no to the pairing, or to preparing
-a key switch, or to the key switch in the Zcash app's review, or stops the proof app's run.
+a key switch, or to a transaction in the Zcash app's review, or stops the proof app's run.
 """
 import json
 import sys
@@ -21,6 +21,14 @@ def call(path, body=None):
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(API + path, data, {"Content-Type": "application/json"})
     return urllib.request.urlopen(request, timeout=30).read()
+
+
+def shown():
+    """What the screen shows, or nothing while the emulator is away."""
+    try:
+        return json.loads(call("/events?currentscreenonly=true"))["events"]
+    except OSError:
+        return []
 
 
 def touch(x, y, held=0.1, to=None):
@@ -40,10 +48,7 @@ def main():
     last, pictures = None, 0
     while True:
         time.sleep(0.5)
-        try:
-            events = json.loads(call("/events?currentscreenonly=true"))["events"]
-        except OSError:
-            continue
+        events = shown()
         screen = [(event["text"], event["x"] + event["w"] // 2, event["y"] + event["h"] // 2) for event in events]
         texts = [text for text, _, _ in screen]
         # A screen that is still being drawn has more to come.
@@ -51,7 +56,7 @@ def main():
         if not texts or texts == last or (proving and reject != "--reject=run"):
             continue
         time.sleep(0.5)
-        if json.loads(call("/events?currentscreenonly=true"))["events"] != events:
+        if shown() != events:
             continue
         last = texts
         print(f"[{time.strftime('%H:%M:%S')}] " + " | ".join(texts), flush=True)
@@ -67,8 +72,9 @@ def main():
         with open(f"{folder}/screen-{pictures:02}.png", "wb") as picture:
             picture.write(call("/screenshot"))
         pictures += 1
-        yes = next(((x, y) for text, x, y in screen if text in ("Confirm", "Share")), None)
-        stage = "pair" if cancel else "prepare" if yes else "review"
+        yes = next(((x, y) for text, x, y in screen if text in ("Confirm", "Share", "Check", "Continue")), None)
+        # The review of a payment to an address that the app can't check starts with a question.
+        stage = "pair" if cancel else "prepare" if yes and not find("Continue") else "review"
         if sure or reject == f"--reject={stage}":
             touch(*(sure or no))
         elif yes:
