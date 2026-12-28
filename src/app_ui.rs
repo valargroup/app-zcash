@@ -2,6 +2,7 @@ use ledger_device_sdk::include_gif;
 use ledger_device_sdk::nbgl::NbglGlyph;
 
 pub mod address;
+pub mod key_switch;
 pub mod menu;
 pub mod own_account;
 pub mod refused_output;
