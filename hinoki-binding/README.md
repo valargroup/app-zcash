@@ -81,6 +81,7 @@ Each stage's header says what halo2's prover keeps in memory and how the stage h
 | `app/` | The proof app, in C. `main.c` and `prove_session.c` are the app around the prover, `call.c` checks a call, and `prove.c` and the files under it are the prover |
 | `host/` | The host's side: `serve.py` carries a request and serves a run, and `weights.c` works out the circuit's weights, puts them in order and folds them. `speculos.sh` runs both apps in Ledger's emulator, and `device.sh` on a Ledger |
 | `phone/` | A demo wallet and chain, from the Zcash wallet Vizor. They take the two apps for a Keystone, another hardware wallet. |
+| `caller/` | An app that makes calls the proof app has to refuse |
 | `probe/` | The checks of the C on a computer, against halo2's prover and orchard. `halo2.patch` adds ways to read what that prover holds, writes the schedule in the format that the app reads, and changes nothing that the prover computes |
 
 Each table in `app/src` says at its top what wrote it, from orchard's relation: a command of `probe/`, or a script in `app/`. `gate_steps.h`, the gate equations, is most of them.
@@ -121,6 +122,8 @@ host/speculos.sh flex
 | `hinoki-probe hostile` | A host that answers one request wrongly learns nothing: the run stops, having sent only the start of an honest run | 1,085 lies, all stopped. In 121 the app first read other public data |
 | `hinoki-probe binary app/build/flex` | The same as `view` on the Flex app's own machine code, with addresses and divisions, and a list of every branch, address and division that a secret steers | 24 branches follow a secret. Read by hand, each only asks whether a check held, or whether a seed gave a mask out of range, which stops about one run in 2^52. The command lists them and does not fail on a new one. No address and no division follows a secret. 302 conditional instructions do, which should take one cycle either way |
 | `hinoki-probe skips app/build/flex` | Leaves out instructions of the Flex app's machine code, one a run, and looks in what leaves for a value without its mask or under another value's, a seed or the spending key. The object code is the same in all four builds, but for `main.c` and `prove_session.c` on the Nano S Plus | 3.8 million instructions left out, and 17 chance matches, explained below |
+| `host/lies.py build/run-flex` | A lying host against the Flex app in the emulator, through its session | 80 lies, all stopped. A repeated request, which is allowed, went on |
+| `caller/check.sh` | Calls from an app without the path, or with a wrong tag, are refused. These, and a run that the host has quit, leave no secret in RAM | All as expected |
 | `probe/fuzz/run.sh 50 4` | Fuzzes the prover's code that reads the host's bytes before they are checked | More than 410 runs in 50 seconds by each of four processes, no crash |
 
 `HINOKI_SANITIZE=1` before `cargo build` in `probe/` builds the C with the address and undefined behavior sanitizers, for `hostile`.
