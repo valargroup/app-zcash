@@ -384,23 +384,33 @@ fn main() {
     let refuses = |name: &str, change: &dyn Fn(&mut Notes)| link.refuses(name, &request.with(change));
     refuses("a-note-twice", &|notes| notes.joinsplits[1] = notes.joinsplits[0].clone());
     refuses("a-large-fee", &|notes| notes.joinsplits[0].0.outputs[0].1 -= 500_000);
-    refuses("a-payment-with-orchard-notes", &|notes| {
-        let outputs = &mut notes.joinsplits[0].0.outputs;
-        outputs[0].1 -= 1;
-        (outputs[1].0, outputs[1].1) = (stranger(), 1);
-    });
     refuses("a-memo-on-change", &|notes| notes.joinsplits[0].0.outputs[0].3[..6].copy_from_slice(b"hidden"));
     demo.run("phone_cancel");
 
     run(&mut demo, "pay_and_switch");
-    let request = Notes::new(&shown(&demo));
+    let paying = Notes::new(&shown(&demo));
     let old_address = phone.old_address().expect("the old address");
-    link.refuses("a-payment-to-an-old-address", &request.with(|notes| {
+    link.refuses("a-payment-to-an-old-address", &paying.with(|notes| {
         notes.joinsplits[0].0.outputs[0].0 = old_address;
     }));
     payer.switches(&mut demo, "payment-and-key-switch");
     // What is left at the old addresses, the Orchard notes.
     run(&mut demo, "key_switch");
+    let orchard = Notes::new(&shown(&demo));
+    let notes = orchard.orchard.first().expect("the demo's wallet has old Orchard notes");
+    // The app can't know that the Ironwood notes are spent by now.
+    link.refuses("both-pools", &request.with(|both| {
+        both.orchard.push(*notes);
+        both.joinsplits[0].0.outputs[0].1 += notes.iter().map(|note| note.value().inner()).sum::<u64>();
+    }));
+    let refuses = |name: &str, change: &dyn Fn(&mut Notes)| link.refuses(name, &orchard.with(change));
+    refuses("an-orchard-note-twice", &|notes| notes.orchard[0][1] = notes.orchard[0][0]);
+    refuses("too-many-proofs", &|notes| notes.orchard = vec![notes.orchard[0]; 3]);
+    refuses("a-payment-with-orchard-notes", &|notes| {
+        let outputs = &mut notes.joinsplits[0].0.outputs;
+        outputs[0].1 -= 1;
+        (outputs[1].0, outputs[1].1) = (stranger(), 1);
+    });
     payer.switches(&mut demo, "key-switch");
     assert_eq!(demo.snapshot()["wallet"]["switched"], Value::Bool(true));
     run(&mut demo, "pay_bob_3");
