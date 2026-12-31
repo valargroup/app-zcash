@@ -22,3 +22,10 @@ def test_invalid_vote(backend: BackendInterface, account: int, randomizer: int, 
     with pytest.raises(ExceptionRAPDU) as error:
         backend.exchange(CLA, InsType.DELEGATE_VOTE, 0, 0, request)
     assert error.value.status == Errors.SW_INVALID_TRANSACTION
+
+
+@pytest.mark.parametrize(("p1", "p2"), [(1, 0), (0, 1)])
+def test_vote_rejects_unknown_parameters(backend: BackendInterface, p1: int, p2: int) -> None:
+    with pytest.raises(ExceptionRAPDU) as error:
+        backend.exchange(CLA, InsType.DELEGATE_VOTE, p1, p2, b"")
+    assert error.value.status == Errors.SW_WRONG_P1P2

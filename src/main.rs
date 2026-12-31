@@ -399,6 +399,7 @@ impl TryFrom<ApduHeader> for Instruction {
                 | INS_GET_FIRMWARE_VERSION
                 | INS_GET_VK
                 | INS_GET_SHIELD_ADDR
+                | crate::consts::INS_DELEGATE_VOTE
                 | INS_KEY_SWITCH,
                 _,
                 _,
