@@ -100,7 +100,7 @@ The checks and the demo wallet need a Mac with Rust 1.97.1, Clang and Python 3. 
 probe/build.sh
 ```
 
-For a whole key switch in the emulator, first build the Zcash app in the repository's root, with `cargo ledger build flex` in the same Docker image, `ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest`. Then this pairs the demo wallet through the Zcash app's normal viewing key export, sends key switches that the Zcash app has to refuse, and makes the real one, of 20 Ironwood notes and 5 old Orchard ones. It takes about ten minutes.
+For a whole key switch in the emulator, first build the Zcash app in the repository's root, with `cargo ledger build flex` in the same Docker image, `ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest`. Then this pairs the demo wallet through the Zcash app's normal viewing key export, sends key switches that the Zcash app has to refuse, and makes the real one, of 20 old Ironwood notes. It takes about ten minutes.
 
 ```bash
 host/speculos.sh flex
@@ -140,7 +140,7 @@ It lists two kinds of finds and does not fail on them. In 1,140 runs a mask left
 
 The times, passes and requests here are from the build of 27 December, before halo2 changed the proof in three places: its key's digest, the first tree's leaves and what the opening's challenges follow from. The build here follows those changes and has only run in the emulator.
 
-A key switch of 20 Ironwood and 5 old Orchard notes on a Flex over USB that day. The Zcash app paired, refused bad requests in 1 to 33 seconds each, and showed the real one. The demo chain accepted the proof. It is one run.
+A key switch of 20 Ironwood and 5 old Orchard notes on a Flex over USB that day, before the Zcash app refused to move both at once. The Zcash app paired, refused bad requests in 1 to 33 seconds each, and showed the real one. The demo chain accepted the proof. It is one run.
 
 | Stage | Passes | Requests | Time |
 | --- | ---: | ---: | ---: |

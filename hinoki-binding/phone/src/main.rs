@@ -6,9 +6,9 @@
 //! The demo's phone shows a request as QR codes. This reads the payload back out of them, has the
 //! command (host/serve.py) carry what the apps need of it to them, and shows the phone their answer
 //! as a Keystone would. It pairs, tries key switches that the Zcash app must refuse, and then makes
-//! the real one. The SigHash that the Zcash app works out has to be the demo's, and the demo's chain
-//! has to accept the transaction. With the device's BIP 39 seed it also checks that the Zcash app has
-//! the keys that the demo's virtual Keystone derives from it.
+//! the real one, of the old Ironwood notes. The SigHash that the Zcash app works out has to be the
+//! demo's, and the demo's chain has to accept the transaction. With the device's BIP 39 seed it also
+//! checks that the Zcash app has the keys that the demo's virtual Keystone derives from it.
 
 use std::{
     env, fs,
@@ -201,11 +201,8 @@ fn main() {
 
     run(&mut demo, "key_switch");
     let request = Notes::new(&shown(&demo));
-    assert!(!request.orchard.is_empty(), "the demo's wallet has old Orchard notes");
     let refuses = |name: &str, change: &dyn Fn(&mut Notes)| link.refuses(name, &request.with(change));
     refuses("a-note-twice", &|notes| notes.joinsplits[1] = notes.joinsplits[0].clone());
-    refuses("an-orchard-note-twice", &|notes| notes.orchard[0][1] = notes.orchard[0][0]);
-    refuses("too-many-proofs", &|notes| notes.orchard.push(notes.orchard[0]));
     refuses("a-large-fee", &|notes| notes.joinsplits[0].0.outputs[0].1 -= 500_000);
     // The user came to move the notes to their Bonsai key, not to pay or to keep them where they are.
     refuses("a-payment", &|notes| {
