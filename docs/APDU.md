@@ -452,9 +452,9 @@ decrypting under the internal viewing key is change just as an Orchard one is.
 ## INS_KEY_SWITCH
 
 A prototype. Prepares a key switch, or builds, shows and approves the transaction that makes one: it
-moves account 0's Ironwood and Orchard notes to addresses that commit to the account's Bonsai
+moves account 0's Ironwood or Orchard notes to addresses that commit to the account's Bonsai
 (post-quantum) key. Both the spending key and the Bonsai key come from the seed. The transaction
-format is that of Vizor's key switch demo, not of Zcash.
+format is the one planned for NU9 and may still change.
 
 - INS: `0x5F`
 - P1:
@@ -505,11 +505,12 @@ derivation of a run also works out the Bonsai public key, under a screen that sa
 request". A rejection there or in the review returns `Deny`. A key switch on a device without the
 "Zcash Prover" app returns `ProofAppNotInstalled` before any question.
 
-A key switch that spends a note twice or one that isn't the account's, that has an output anywhere
-but at the Bonsai key's addresses or none of any value, or whose fee is over 0.005 ZEC returns
-`IncorrectData`. The app works out those addresses itself and takes none from the wallet. It can't
-check what an output's payload hash is of, and only binds it in the signed message. The
-transaction's tree roots are not in the request, since the signed message doesn't cover them.
+A key switch that spends a note twice or one that isn't the account's, that has Ironwood notes of
+any value and a proof of Orchard notes, that has an output anywhere but at the Bonsai key's
+addresses or none of any value, or whose fee is over 0.005 ZEC returns `IncorrectData`. The app
+works out those addresses itself and takes none from the wallet. It can't check what an output's
+payload hash is of, and only binds it in the signed message. The transaction's tree roots are not in
+the request, since the signed message doesn't cover them.
 
 The review shows the whole address of an output to one of the account's external addresses, with the
 user address receivers that the wallet sent for it. The outputs for change are one amount in it,
