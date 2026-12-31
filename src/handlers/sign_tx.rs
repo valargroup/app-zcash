@@ -397,7 +397,7 @@ pub(crate) fn orchard_spend_auth_signature_with_sk(
 
 fn orchard_spend_auth_signature_with_ask(
     ask: &::orchard::keys::SpendAuthorizingKey,
-    sig_hash: &[u8; 32],
+    sig_hash: &[u8],
     alpha_bytes: [u8; 32],
 ) -> Result<[u8; 64], AppSW> {
     let alpha =
@@ -429,4 +429,44 @@ fn orchard_spend_auth_signature_with_ask(
     debug!("Orchard spend auth signature: {}", HexSlice(&auth_sig));
 
     Ok(auth_sig)
+}
+
+/// Account zero only, like hardware key switching. Never sign the supplied
+/// digest itself. Zcash spends require a 32-byte message, not this 112-byte one.
+pub fn delegate_vote<'a>(
+    command: ledger_device_sdk::io::Command<'a>,
+    ctx: &mut crate::tx::TxContext,
+) -> Result<ledger_device_sdk::io::CommandResponse<'a>, AppSW> {
+    use crate::consts::{UNHARDENED_MASK, ZCASH_BIP44_COIN_TYPE, ZIP32_PURPOSE};
+    use crate::utils::bip32_path::Bip32Path;
+    if ctx.swap_params.is_some() {
+        return Err(AppSW::InsNotSupported);
+    }
+    ctx.reset(Default::default());
+    let data = command.get_data();
+    if data.len() != 140
+        || &data[..4] != b"ZV01"
+        || data[4..8] != ZCASH_BIP44_COIN_TYPE.to_le_bytes()
+        || data[8..12] != [0; 4]
+        || data[12..44] == [0; 32]
+    {
+        return Err(AppSW::IncorrectData);
+    }
+    let alpha = data[12..44].try_into().map_err(|_| AppSW::IncorrectData)?;
+    ledger_zcash_crypto::pallas_scalar_from_repr(alpha).map_err(|_| AppSW::IncorrectData)?;
+    let mut message = [0u8; 112];
+    message[..16].copy_from_slice(b"ZcashVoteAuthV1!");
+    message[16..].copy_from_slice(&data[44..]);
+    let comm = command.into_comm();
+    if !crate::app_ui::key_switch::review_vote(comm, &message)? {
+        return Err(AppSW::Deny);
+    }
+    let h = !UNHARDENED_MASK;
+    let path = [h | ZIP32_PURPOSE, h | ZCASH_BIP44_COIN_TYPE, h];
+    let sk = crate::zip32::derive_orchard_sk_bytes(&Bip32Path::try_from(&path[..])?)?;
+    let ask = derive_orchard_ask_from_sk(&sk)?;
+    let signature = orchard_spend_auth_signature_with_ask(&ask, &message, alpha)?;
+    let mut response = comm.begin_response();
+    response.append(&signature)?;
+    Ok(response)
 }

@@ -247,6 +247,7 @@ pub enum Instruction {
         last: bool,
     },
     KeySwitchSignature,
+    DelegateVote,
     #[cfg(feature = "heap_probe")]
     HeapProbe,
 }
@@ -383,6 +384,7 @@ impl TryFrom<ApduHeader> for Instruction {
                     last: value.p2 == P2_PCZT_FINISHED,
                 })
             }
+            (crate::consts::INS_DELEGATE_VOTE, 0, 0) => Ok(Instruction::DelegateVote),
             (INS_KEY_SWITCH, P1_KEY_SWITCH_SIGNATURE, 0) => Ok(Instruction::KeySwitchSignature),
             #[cfg(feature = "heap_probe")]
             (INS_HEAP_PROBE, 0, 0) => Ok(Instruction::HeapProbe),
@@ -397,6 +399,7 @@ impl TryFrom<ApduHeader> for Instruction {
                 | INS_GET_FIRMWARE_VERSION
                 | INS_GET_VK
                 | INS_GET_SHIELD_ADDR
+                | crate::consts::INS_DELEGATE_VOTE
                 | INS_KEY_SWITCH,
                 _,
                 _,
@@ -456,6 +459,7 @@ fn show_status_and_home_if_needed(
             Instruction::PcztSignTransparent { .. } | Instruction::PcztSignOrchard { .. },
             AppSW::Ok,
         ) if tx_ctx.is_finished() => (true, StatusType::Transaction),
+        (Instruction::DelegateVote, AppSW::Ok | AppSW::Deny) => (true, StatusType::Transaction),
         (Instruction::PcztIronwoodAction { .. }, AppSW::Deny)
         | (Instruction::PcztSignIronwood { .. }, AppSW::Ok)
             if tx_ctx.is_finished() =>
@@ -705,6 +709,7 @@ fn handle_apdu<'a>(
             Err(*sw)
         }
         Instruction::KeySwitch { first, last } => handler_key_switch(command, ctx, *first, *last),
+        Instruction::DelegateVote => handlers::sign_tx::delegate_vote(command, ctx),
         // There is no signature: `serve_signature` takes this command while there is one.
         Instruction::KeySwitchSignature => Err(AppSW::BadState),
         #[cfg(feature = "heap_probe")]
