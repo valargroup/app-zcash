@@ -381,11 +381,8 @@ fn main() {
 
     run(&mut demo, "key_switch");
     let request = Notes::new(&shown(&demo));
-    assert!(!request.orchard.is_empty(), "the demo's wallet has old Orchard notes");
     let refuses = |name: &str, change: &dyn Fn(&mut Notes)| link.refuses(name, &request.with(change));
     refuses("a-note-twice", &|notes| notes.joinsplits[1] = notes.joinsplits[0].clone());
-    refuses("an-orchard-note-twice", &|notes| notes.orchard[0][1] = notes.orchard[0][0]);
-    refuses("too-many-proofs", &|notes| notes.orchard.push(notes.orchard[0]));
     refuses("a-large-fee", &|notes| notes.joinsplits[0].0.outputs[0].1 -= 500_000);
     refuses("a-payment-with-orchard-notes", &|notes| {
         let outputs = &mut notes.joinsplits[0].0.outputs;

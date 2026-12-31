@@ -45,10 +45,19 @@ index e0a08a9..1f5ad77 100644
          let mut facts = vec![
              fact(
 diff --git a/rust/hw_demo/src/phone.rs b/rust/hw_demo/src/phone.rs
-index bca9085..226e701 100644
+index bca9085..982d773 100644
 --- a/rust/hw_demo/src/phone.rs
 +++ b/rust/hw_demo/src/phone.rs
-@@ -276,6 +276,19 @@ impl Phone {
+@@ -263,6 +263,8 @@ impl Phone {
+         let old = tree.as_ref().map(|_| self.unspent_orchard());
+         let old = old.unwrap_or_default();
+         let mut notes = self.unspent(true);
++        // The Zcash app takes one pool at a time.
++        let old = if notes.is_empty() { old } else { Vec::new() };
+         notes.sort_by_key(|owned| std::cmp::Reverse(owned.value()));
+         let batch = KeySwitchBatch::next(notes.len(), old.len());
+         notes.truncate(batch.ironwood_notes());
+@@ -276,6 +278,19 @@ impl Phone {
          profile.key_switch(chain.target(), &chain.inputs(&notes)?, orchard)
      }
  

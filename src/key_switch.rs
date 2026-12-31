@@ -590,6 +590,10 @@ pub fn build(
             return Err(refused("too many proofs"));
         }
         if proofs > 0 {
+            // One transaction with both would show that one account had them.
+            if review.ironwood.notes > 0 {
+                return Err(refused("Ironwood and Orchard notes together"));
+            }
             // Moving them shows their total, which would then be tied to the payment.
             let is_change = |output: &ReviewedOutput| output.scope == Some(Scope::Internal);
             if !review.outputs.iter().all(is_change) {
