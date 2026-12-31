@@ -227,3 +227,28 @@ pub fn ui_review_key_switch(comm: &mut Comm, review: &mut Review) -> Result<bool
         .glyph(load_glyph())
         .show(comm, &fields))
 }
+
+pub fn review_vote(comm: &mut Comm, message: &[u8]) -> Result<bool, AppSW> {
+    let round = try_format(format_args!("{}", HexSlice(&message[264..296])))?;
+    let authority = try_format(format_args!("{}", HexSlice(&message[232..264])))?;
+    Ok(NbglReview::new()
+        .titles("Delegate votes", "1st Account", "Approve delegation?")
+        .glyph(load_glyph())
+        .show(
+            comm,
+            &[
+                Field {
+                    name: "Permission",
+                    value: "Voting only. No funds move.",
+                },
+                Field {
+                    name: "Round",
+                    value: &round,
+                },
+                Field {
+                    name: "Authority commitment",
+                    value: &authority,
+                },
+            ],
+        ))
+}

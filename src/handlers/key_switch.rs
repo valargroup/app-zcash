@@ -31,6 +31,7 @@ pub enum Approved {
 /// What the key switch keeps between commands.
 #[derive(Default)]
 pub struct KeySwitchState {
+    pub vote: Vec<u8>,
     /// The request so far. Any other command drops it, since it holds most of the heap.
     pub request: Vec<u8>,
     /// Whether the user agreed to prepare a key switch with the wallet, or to check a transaction for
@@ -211,4 +212,48 @@ pub fn serve_signature(comm: &mut Comm, message: &[u8; PAYMENT_MESSAGE_SIZE]) {
             return;
         }
     }
+}
+
+pub fn delegate_vote<'a>(
+    command: Command<'a>,
+    ctx: &mut TxContext,
+    first: bool,
+    last: bool,
+) -> Result<CommandResponse<'a>, AppSW> {
+    use crate::key_switch::vote;
+    if ctx.swap_params.is_some() {
+        return Err(AppSW::InsNotSupported);
+    }
+    let mut data = core::mem::take(&mut ctx.key_switch.vote);
+    if first {
+        ctx.reset(Default::default());
+        data.clear();
+        data.try_reserve_exact(vote::SIZE)
+            .map_err(|_| AppSW::NotEnoughMemorySpace)?;
+    } else if data.is_empty() {
+        return Err(AppSW::IncorrectData);
+    }
+    let part = command.get_data();
+    if part.is_empty() || data.len() + part.len() > vote::SIZE {
+        return Err(AppSW::IncorrectData);
+    }
+    data.extend_from_slice(part);
+    if !last {
+        ctx.key_switch.vote = data;
+        return Ok(command.into_response());
+    }
+    if data.len() != vote::SIZE || &data[..4] != b"ZVT1" {
+        return Err(AppSW::IncorrectData);
+    }
+    let comm = command.into_comm();
+    if !crate::app_ui::key_switch::review_vote(comm, &data)? {
+        return Err(AppSW::Deny);
+    }
+    ui_show_checking();
+    let sig = vote::sign(&data, &mut || {
+        let _ = comm.next_event();
+    })?;
+    let mut response = comm.begin_response();
+    response.append(&sig)?;
+    Ok(response)
 }

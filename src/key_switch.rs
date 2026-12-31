@@ -1082,3 +1082,5 @@ pub fn prove(vouched: &VouchedKeySwitch) -> ! {
     }
     ledger_device_sdk::sys::exit_app(0)
 }
+
+pub mod vote;
