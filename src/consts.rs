@@ -46,6 +46,11 @@ pub const MAX_PCZT_TRANSPARENT_INPUTS_NUMBER: usize = 32;
 pub const MAX_PCZT_TRANSPARENT_INPUTS_NUMBER: usize = MAX_PCZT_ADDRESSABLE_ACTIONS_NUMBER;
 // Limit the number of PCZT transparent outputs due to device memory constraints.
 pub const MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER: usize = 10;
+// Legacy transparent, PQ transparent and shielded outputs share the V7 review capacity.
+pub const MAX_PCZT_V7_OUTPUTS_NUMBER: usize =
+    MAX_PCZT_TRANSPARENT_OUTPUTS_NUMBER + MAX_PCZT_SHIELDED_DISPLAYED_OUTPUTS_NUMBER;
+/// One bit per PQ input in the signing progress bitmap.
+pub const MAX_PCZT_PQ_INPUTS_NUMBER: usize = u32::BITS as usize;
 // Notes one shielded bundle may spend. Measured on the smallest device rather than chosen: a
 // transaction of this many actions parses, reviews and signs on Nano X in both shapes a wallet
 // builds — notes gathered to one transparent recipient, and a shielded send with its change note —
@@ -154,7 +159,19 @@ pub const INS_PCZT_ORCHARD_ACTION: u8 = 0x56;
 pub const INS_PCZT_SIGN_ORCHARD: u8 = 0x57;
 pub const INS_PCZT_IRONWOOD_ACTION: u8 = 0x58;
 pub const INS_PCZT_SIGN_IRONWOOD: u8 = 0x59;
+pub const INS_PCZT_PQ_OUTPUT: u8 = 0x5A;
+// Bonsai key setup. See docs/BONSAI_APDU.md.
+pub const INS_BONSAI_KEY_SETUP: u8 = 0x60;
+pub const INS_BONSAI_TOP_LEAVES: u8 = 0x61;
+pub const INS_BONSAI_KEY: u8 = 0x62;
+// PQ inputs of a v7 PCZT and their Bonsai signatures. See docs/PCZT_APDU.md.
+pub const INS_PCZT_PQ_INPUT: u8 = 0x5B;
+pub const INS_PCZT_SIGN_PQ: u8 = 0x5C;
+pub const INS_PCZT_SIGN_PQ_PATH: u8 = 0x5D;
+pub const INS_PCZT_SIGN_PQ_NEXT: u8 = 0x5E;
 pub const INS_KEY_SWITCH: u8 = 0x5F;
+/// P1 of a top-path part that more parts follow.
+pub const P1_PQ_PATH_MORE: u8 = 0x80;
 
 // Measurement-only instruction, outside the range the protocol assigns and absent from a released
 // application. See `crate::heap_probe` for why it must stay that way.
@@ -187,11 +204,12 @@ pub const P2_PCZT_FINISHED: u8 = 0x01;
 pub const TRUSTED_INPUT_SIZE: usize = 2 + 2 + 32 + 4 + 8; // magic + rand + txid + idx + amount
 pub const TRUSTED_INPUT_TOTAL_SIZE: usize = TRUSTED_INPUT_SIZE + 8;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum P2VkMode {
     Ufvk = 0x0,
     OrchardFvk = 0x1,
+    Account = 2,
 }
 
 impl TryFrom<u8> for P2VkMode {
@@ -201,6 +219,7 @@ impl TryFrom<u8> for P2VkMode {
         match value {
             0x00 => Ok(P2VkMode::Ufvk),
             0x01 => Ok(P2VkMode::OrchardFvk),
+            2 => Ok(P2VkMode::Account),
             _ => Err(AppSW::WrongP1P2),
         }
     }
@@ -233,3 +252,6 @@ impl TryFrom<u8> for P2ShieldedAddrMode {
 pub const OVERWINTERED_FLAG: u32 = 0x8000_0000;
 pub const V6_TX_VERSION: u32 = 6;
 pub const V6_VERSION_GROUP_ID: u32 = 0xD884B698;
+// ZIP 248. A v7 header has no lock time: it moves into the transparent bundle's effects.
+pub const V7_TX_VERSION: u32 = 7;
+pub const V7_VERSION_GROUP_ID: u32 = 0x8787_A320;

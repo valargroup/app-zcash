@@ -12,7 +12,7 @@ use crate::consts::{
     PCZT_OUTPUT_EXTENSION_USER_ADDRESS, UA_MAX_TRANSPORTED_RECEIVERS, UA_SHIELDED_RECEIVER_LEN,
     UA_TRANSPARENT_RECEIVER_LEN, UA_TYPECODE_ORCHARD, UA_TYPECODE_P2PKH, UA_TYPECODE_P2SH,
     UA_TYPECODE_SAPLING, UNHARDENED_MASK, USER_ADDRESS_ENCODE_HEAP_HEADROOM, V6_TX_VERSION,
-    V6_VERSION_GROUP_ID, ZCASH_NETWORK,
+    V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID, ZCASH_NETWORK,
 };
 use crate::parser::personalization::ZCASH_ORCHARD_HASH_PERSONALIZATION_V6;
 use ::orchard::keys::Scope as OrchardScope;
@@ -82,11 +82,14 @@ use super::{ParserError, ParserSourceError, finalize_and_log_hash, ok};
 mod common;
 mod ironwood;
 mod orchard;
+mod pq;
+mod pq_input;
 mod transparent;
 
 const MAGIC_BYTES: &[u8; 4] = b"PCZT";
 const PCZT_VERSION_1: u32 = 1;
 const PCZT_VERSION_2: u32 = 2;
+const PCZT_VERSION_3: u32 = 3;
 const NOTE_VERSION_ORCHARD: u8 = 0x02;
 const NOTE_VERSION_IRONWOOD: u8 = 0x03;
 const DEFAULT_SEQUENCE: u32 = 0xFFFF_FFFF;
@@ -703,6 +706,10 @@ enum PcztParserState {
     WaitIronwoodOutputMetadata,
     WaitIronwoodTrailer,
     IronwoodActionsDone,
+    WaitPqInput,
+    PqInputsDone,
+    WaitPqOutput,
+    PqOutputsDone,
 }
 
 impl PcztParserState {
@@ -748,17 +755,18 @@ struct PcztTransparentInputRecord {
     signed: bool,
 }
 
+#[derive(PartialEq)]
+enum ActionSigner {
+    Host,
+    Device,
+    // Ironwood flags arrive after the actions. Only a restricted output needs this signature.
+    RestrictedOutput,
+}
+
 struct PcztOrchardActionSigningRecord {
     alpha: [u8; 32],
     path: Bip32Path,
-    // Whether the action carries a real spend (spend value != 0) rather than a
-    // dummy padding spend. Dummy actions are deliberately parsed *without* the
-    // rk and nullifier checks (their rk derives from the host's throwaway key,
-    // so those checks cannot pass), which is only sound as long as the device
-    // never signs them: signing authorizes an action whose spend side it did
-    // not verify. The signing path therefore refuses a dummy index instead of
-    // trusting the host to skip it.
-    is_real_spend: bool,
+    signer: ActionSigner,
     signed: bool,
 }
 
@@ -873,14 +881,6 @@ pub struct PcztParser {
     orchard_action_parsed_count: usize,
     orchard_signing_records: Vec<PcztOrchardActionSigningRecord>,
     orchard_signed_action_count: usize,
-    // Number of Orchard actions the device must sign: real spends (spend value
-    // != 0) only. Dummy padding spends (value 0) are self-signed host-side by
-    // the PCZT IoFinalizer and are never sent to the device for signing, so the
-    // signing loop completes when the real spends are signed — not when every
-    // action is. Using the total action count here would leave a transparent→
-    // shielded transaction (0 real spends) forever "unfinished", stranding the
-    // device on the signing screen.
-    orchard_real_spend_count: usize,
     orchard_signature_digest: Option<[u8; 32]>,
     orchard_value_balance: i64,
     orchard_spend_value_sum: u64,
@@ -903,13 +903,14 @@ pub struct PcztParser {
     orchard_fvk: Option<RetainedOrchardFvk>,
     // Normalized scalar for the same path; wiped before review or on reset.
     orchard_validation_key: Option<OrchardValidationKey>,
-    is_v6_tx: bool,
     has_orchard_bundle: bool,
     has_ironwood_bundle: bool,
+    v7_shielded_spends_enabled: bool,
+    v7_shielded_outputs_enabled: bool,
     ironwood_action_count: usize,
     ironwood_action_parsed_count: usize,
-    // Ironwood actions carrying a real spend, i.e. the ones the device will sign.
-    ironwood_real_spend_count: usize,
+    // Accumulate mismatches until the trailer tells us whether they are allowed.
+    ironwood_requires_cross_address: bool,
     ironwood_signing_records: Vec<PcztIronwoodActionSigningRecord>,
     ironwood_signed_action_count: usize,
     ironwood_signature_digest: Option<[u8; 32]>,
@@ -920,6 +921,15 @@ pub struct PcztParser {
     /// Receivers of the user's address declared for the transparent output being parsed.
     transparent_output_user_address: Option<UserAddressReceivers>,
     pool_field_bytes: Vec<u8>,
+    /// PQ inputs declared, zero without the PQ input stage.
+    pq_input_count: usize,
+    pq_inputs: Vec<pq_input::PcztPqInput>,
+    // ZIP 248 S.4b is shared by every signer and cleared on session reset.
+    pq_spent_digest: Option<[u8; 32]>,
+    /// A bit per PQ input whose signature has started.
+    pq_signed_inputs: u32,
+    pq_output_count: usize,
+    pq_output_parsed_count: usize,
 }
 
 impl PcztParser {
@@ -944,7 +954,6 @@ impl PcztParser {
             current_output_amount: 0,
             total_output_amount: 0,
             orchard_action_count: 0,
-            orchard_real_spend_count: 0,
             orchard_action_parsed_count: 0,
             orchard_signing_records: Vec::new(),
             orchard_signed_action_count: 0,
@@ -957,12 +966,13 @@ impl PcztParser {
             orchard_spending_key_path: None,
             orchard_fvk: None,
             orchard_validation_key: None,
-            is_v6_tx: false,
             has_orchard_bundle: false,
             has_ironwood_bundle: false,
+            v7_shielded_spends_enabled: false,
+            v7_shielded_outputs_enabled: false,
             ironwood_action_count: 0,
             ironwood_action_parsed_count: 0,
-            ironwood_real_spend_count: 0,
+            ironwood_requires_cross_address: false,
             ironwood_signing_records: Vec::new(),
             ironwood_signed_action_count: 0,
             ironwood_signature_digest: None,
@@ -972,6 +982,12 @@ impl PcztParser {
             script_bytes: Vec::new(),
             transparent_output_user_address: None,
             pool_field_bytes: Vec::new(),
+            pq_input_count: 0,
+            pq_inputs: Vec::new(),
+            pq_spent_digest: None,
+            pq_signed_inputs: 0,
+            pq_output_count: 0,
+            pq_output_parsed_count: 0,
         }
     }
 
@@ -1066,11 +1082,19 @@ impl PcztParser {
         matches!(self.state, PcztParserState::IronwoodActionsDone)
     }
 
+    /// Whether every PQ output of a v7 transaction is parsed.
+    pub fn is_pq_outputs_finished(&self) -> bool {
+        matches!(self.state, PcztParserState::PqOutputsDone)
+    }
+
     pub fn is_ready_to_sign(&self) -> bool {
-        let orchard_done = !self.has_orchard_bundle || self.is_orchard_actions_finished();
-        let ironwood_done =
-            !self.is_v6_tx || !self.has_ironwood_bundle || self.is_ironwood_actions_finished();
-        orchard_done && ironwood_done && self.outputs_reviewed
+        self.outputs_reviewed
+            && match self.pczt_version {
+                PCZT_VERSION_1 => self.is_orchard_actions_finished(),
+                PCZT_VERSION_2 => self.is_ironwood_actions_finished(),
+                PCZT_VERSION_3 => self.is_pq_outputs_finished(),
+                _ => false,
+            }
     }
 
     pub fn is_finished(&self) -> bool {
@@ -1221,12 +1245,65 @@ impl PcztParser {
         self.reset_on_error(result)
     }
 
+    /// Parses the PQ outputs of a v7 transaction: a compactSize count, then one 42-byte output
+    /// and its key flag per entry, each whole within one APDU. Empty packets are rejected.
+    pub fn parse_pq_outputs(
+        &mut self,
+        ctx: &mut PcztParserCtx<'_>,
+        data: &[u8],
+        finished: bool,
+    ) -> Result<(), ParserError> {
+        let result = (|| {
+            if data.is_empty() {
+                return Err(ParserError::from_sw(AppSW::WrongApduLength));
+            }
+
+            let mut reader = ByteReader::new(data);
+
+            while reader.remaining_len() > 0 {
+                let prev_state = self.state;
+
+                match self.state {
+                    PcztParserState::TransparentOutputsDone
+                    | PcztParserState::IronwoodActionsDone
+                    | PcztParserState::PqInputsDone => {
+                        self.parse_pq_outputs_start(ctx, &mut reader)?
+                    }
+                    PcztParserState::WaitPqOutput => self.parse_pq_output(ctx, &mut reader)?,
+                    _ => {
+                        return Err(ParserError::from_sw(AppSW::BadState));
+                    }
+                }
+
+                if self.state != prev_state {
+                    info!(
+                        "PCZT parser state changed: {:?} -> {:?}",
+                        prev_state, self.state
+                    );
+                }
+            }
+
+            if data.is_empty() || finished != self.is_pq_outputs_finished() {
+                return Err(ParserError::from_sw(AppSW::WrongApduLength));
+            }
+            if finished {
+                self.finalize_pq_outputs(ctx)?;
+            }
+            Ok(())
+        })();
+
+        self.reset_on_error(result)
+    }
+
     pub fn parse_orchard_actions(
         &mut self,
         ctx: &mut PcztParserCtx<'_>,
         data: &[u8],
     ) -> Result<(), ParserError> {
         let result = (|| {
+            if ctx.tx_info.is_v7 && data.is_empty() {
+                return Err(ParserError::from_sw(AppSW::WrongApduLength));
+            }
             let mut reader = ByteReader::new(data);
 
             while reader.remaining_len() > 0 {
@@ -1291,6 +1368,9 @@ impl PcztParser {
         data: &[u8],
     ) -> Result<(), ParserError> {
         let result = (|| {
+            if ctx.tx_info.is_v7 && data.is_empty() {
+                return Err(ParserError::from_sw(AppSW::WrongApduLength));
+            }
             let mut reader = ByteReader::new(data);
 
             while reader.remaining_len() > 0 {

@@ -1,10 +1,14 @@
 import hashlib
+import json
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from application_client.pczt import (
     PcztGlobal,
     PcztOrchardAction,
     PcztOrchardBundle,
+    PcztPqOutput,
     PcztTransparentInput,
     PcztTransparentOutput,
     pczt_transaction_bytes,
@@ -23,6 +27,7 @@ from application_client.zcash_verify_sign import (
 )
 from ragger.error import ExceptionRAPDU
 from ragger.navigator import NavigateWithScenario
+from v7_withdrawals import save_signatures, withdrawal
 
 from .helpers import p2pkh_script, review_approve
 from .testnet_vectors import (
@@ -144,6 +149,21 @@ def _orchard_bundle() -> PcztOrchardBundle:
         recipient=ORCHARD_INTERNAL_RECIPIENT_ACCOUNT_0,
     )
     return PcztOrchardBundle(actions=[action], flags=3, value_balance=ORCHARD_SPEND_VALUE, anchor=ORCHARD_ANCHOR)
+
+
+def test_v7_orchard_to_pq_testnet(backend, scenario_navigator: NavigateWithScenario):
+    client = ZcashCommandSender(backend)
+    bundle = withdrawal("testnet")
+    header = replace(TESTNET_GLOBAL, tx_version=7, version_group_id=0x8787A320, consensus_branch_id=0x42E13092)
+    payment = PcztPqOutput(285_000, bytes(range(0x20, 0x40)))
+    with client.send_pczt(header, [], [], orchard_bundle=bundle, pq_outputs=[payment]):
+        review_approve(scenario_navigator, None, compare=False)
+
+    vectors = Path(__file__).parents[1] / "standalone" / "v7_digests.json"
+    digest = bytes.fromhex(json.loads(vectors.read_text())["testnet"]["orchard"][0])
+    signature = client.pczt_sign_orchard(action_index=0).data
+    assert check_orchard_spendauth_signature_validity(bundle.actions[0].rk, signature, digest)
+    save_signatures("testnet", {"orchard": [signature.hex()]})
 
 
 def test_sign_orchard_testnet(backend, scenario_navigator: NavigateWithScenario):

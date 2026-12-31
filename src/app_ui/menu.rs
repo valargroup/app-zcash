@@ -15,8 +15,6 @@
  *  limitations under the License.
  *****************************************************************************/
 
-use ledger_device_sdk::io::Comm;
-
 use crate::{app_ui::load_ui_menu_glyph, settings::Settings};
 use ledger_device_sdk::nbgl::NbglHomeAndSettings;
 
@@ -25,7 +23,7 @@ const APP_DISPLAY_NAME: &str = "Zcash";
 #[cfg(feature = "variant_testnet")]
 const APP_DISPLAY_NAME: &str = "Zcash Test";
 
-pub fn ui_menu_main(_: &mut Comm) -> NbglHomeAndSettings {
+pub fn ui_menu_main() {
     let settings_strings = [];
     let mut settings: Settings = Default::default();
 
@@ -43,5 +41,8 @@ pub fn ui_menu_main(_: &mut Comm) -> NbglHomeAndSettings {
     #[cfg(feature = "variant_testnet")]
     let home = home.tagline("Testnet only. Coins have no value.");
 
-    home
+    // The SDK owns a copy after drawing. Drop the builder here so its heap
+    // allocations can be reused by the next transaction, including after export.
+    let mut home = home;
+    home.show_and_return();
 }

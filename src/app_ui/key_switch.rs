@@ -117,6 +117,8 @@ pub fn ui_review_payment(comm: &mut Comm, review: &mut Review) -> Result<bool, A
         TransferType::PrivateToPrivate,
         0,
         review.expiry_height,
+        // One that the heap can't hold in one piece is refused, not shown in sections.
+        false,
     )
 }
 

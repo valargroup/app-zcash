@@ -18,7 +18,8 @@ String responses are encoded as:
 - UTF-8 bytes
 
 PCZT command payload framing is documented separately in
-[PCZT_APDU.md](./PCZT_APDU.md).
+[PCZT_APDU.md](./PCZT_APDU.md), and the Bonsai key setup and signing commands in
+[BONSAI_APDU.md](./BONSAI_APDU.md).
 
 ## Status words
 
@@ -69,9 +70,9 @@ to each received frame before any decoding (`ledger_device_sdk` 1.41.0,
 
 ## Accepted derivation paths
 
-The app is installed with two BIP32 prefixes: `44'/133'` for the transparent tree
-and `32'/133'` for the shielded one. The OS refuses anything outside them, but the
-app checks the prefix itself and answers `IncorrectData` (`0x6A80`), because an OS
+The mainnet app is installed with `44'/133'` for the transparent tree, `32'/133'`
+for the shielded tree and `333'/133'` for registered ZIP 32 Bonsai keys.
+The app checks the prefix itself and answers `IncorrectData` (`0x6A80`), because an OS
 refusal surfaces through the derivation syscall as an abort rather than as a
 status word.
 
@@ -80,7 +81,7 @@ constraint differs by purpose: signing needs to know whether a path is a change
 path, whereas key export must not dictate a shape to the host. The requirement is
 stated with each command below.
 
-The testnet build (`variant_testnet`) is installed with `44'/1'` and `32'/1'` instead,
+The testnet build (`variant_testnet`) is installed with `44'/1'`, `32'/1'` and `333'/1'` instead,
 and accepts coin type `1'` only; a mainnet build accepts coin type `133'` only. In
 both builds, any other coin type is refused with the status word the command uses for
 a path outside its prefixes.
@@ -108,12 +109,12 @@ Zcash deviations:
   (`HASH_INPUT_START`) must be V5: V4 and V6 are refused with `IncorrectData` (`0x6A80`), a V6
   transaction being signed through the PCZT commands instead. `P2 = 0x05` selects the Sapling
   variant and `0x80` continues an in-progress hash.
-- The header's `consensus_branch_id` must be one the protocol defines — Sprout's `0`, then
-  Overwinter through NU8 — or the transaction is refused with `IncorrectData` (`0x6A80`). The
-  transaction being signed (`HASH_INPUT_START`) must moreover have a version its branch can
-  carry: a V5 transaction under a branch that predates NU5 is refused the same way. A previous
-  transaction given to `GET_TRUSTED_INPUT` keeps the branch id the host sends, which for V4 does
-  not even enter its txid.
+- For V5 and V6, the app hashes the exact `consensus_branch_id` supplied by the host.
+  It applies NU8 rules to unfamiliar IDs, assuming the format and signing rules still match.
+  The host must select the active branch and use the same ID for review and every signing
+  round. The app rejects V5 signing under a known pre-NU5 branch with `IncorrectData`
+  (`0x6A80`). A V4 previous transaction requires a known branch ID, which does not enter
+  its transaction ID.
 - Anchor streaming depends on the version: a V5 Orchard bundle commits to its anchor in the
   hashed preimage, whereas in a V6 transaction both shielded bundles moved the anchor to the
   authorizing digest (ZIP 229), which a trusted input never computes — so the host streams no
@@ -202,25 +203,27 @@ with an empty response.
 - P2:
   - `0x00`: unified full viewing key
   - `0x01`: Orchard full viewing key bytes
+  - `0x02`: combined account export with the first PQ transparent receiving key
 - Data:
-  - P1 `0x00`, P2 `0x00`: Orchard BIP32 account path followed by transparent BIP32 account path.
+  - P1 `0x00`, P2 `0x00` or `0x02`: Orchard BIP32 account path followed by transparent BIP32 account path.
   - P1 `0x00`, P2 `0x01`: Orchard BIP32 account path.
-  - P1 `0x80`: empty.
+  - P1 `0x80`: repeat the original mode. For combined export send the stream identifier and page number. Otherwise send empty data.
 
-  Both P2 modes require the Orchard path to be exactly the three-component ZIP-32
+  All three modes require the Orchard path to be exactly the three-component ZIP-32
   account form `m/32'/<coin_type>'/<account>'`, with purpose and coin type
-  hardened and the account hardened; the transparent path of the unified mode must
+  hardened and the account hardened; the transparent path of either unified mode must
   likewise be the three-component account form `m/44'/<coin_type>'/<account>'`,
   with purpose and coin type compared hardening bit included and the account
   hardened. The two accounts must match. Anything else returns `IncorrectData`.
-  The restriction applies to both modes, not only the unified one: a viewing key
+  A viewing key
   exposes an account's entire shielded history, and the confirmation screen shows
   the key bytes rather than the path it came from.
 - Response:
   - P2 `0x00`: string response containing the UFVK.
   - P2 `0x01`: raw Orchard FVK bytes.
+  - P2 `0x02`: [combined account export](BONSAI_APDU.md#combined-account-export).
 
-The response is chunked into APDU response payloads of at most 255 bytes. Use
+For modes `0x00` and `0x01`, the response is chunked into APDU response payloads of at most 255 bytes. Use
 P1 `0x80` with empty data until the full response has been collected. For UFVK,
 the first two response bytes encode the total UTF-8 string length.
 
@@ -229,7 +232,7 @@ the first response chunk, naming the account the key belongs to alongside it
 by its ordinal from 1 (`1st Account` for account `0`).
 User rejection returns `Deny` with an empty response.
 
-Both P2 modes derive an Orchard key, so this command draws on the same
+All three modes derive an Orchard key, so this command draws on the same
 per-run derivation cap as `INS_GET_SHIELD_ADDR` and answers
 `NotEnoughMemorySpace` (`0x6A84`) past it.
 
@@ -334,8 +337,9 @@ form, including OP_RETURN, is refused with `IncorrectData`.
   actions.
 - Response: empty.
 
-This command is still sent when a transaction has no Orchard actions. In that
-case its payload is only the CompactSize action count `0`.
+Send this command for V5 and V6 only. When there are no Orchard actions, its
+payload is only the CompactSize action count `0`. V7 ends with
+[`INS_PCZT_PQ_OUTPUT` (`0x5A`)](./PCZT_APDU.md#pczt_pq_output) instead.
 
 A shielded output's memo is shown as text only when every one of its bytes is
 printable ASCII (`0x20`–`0x7E`) and it fits the review's retention budget.

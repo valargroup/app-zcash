@@ -9,6 +9,24 @@
   The transaction format is that of a demo chain, not of Zcash. A Nano X refuses all three, since its
   RAM is too small for the proof
 
+## 3.13.0
+
+- Review supported transaction formats under NU8 rules when a consensus branch ID is
+  unfamiliar. Sign with the exact ID supplied by the wallet.
+
+- Review and sign V7 Orchard and Ironwood actions alongside legacy and PQ transparent inputs.
+  Reject nonzero spends or outputs disabled by their bundle and transactions missing an enabled side.
+
+- Sign ZIP 248 v7 transactions that pay post-quantum (PQ) outputs, each shown as a Revision 2 `tu`
+  address. Review large V7 payments in sections when the full list cannot fit in memory.
+  Reject empty PQ output packets, including a missing output count.
+- Set up Bonsai keys from the device seed on the ZIP 333 path (`INS_BONSAI_KEY_SETUP`,
+  `INS_BONSAI_TOP_LEAVES`, `INS_BONSAI_KEY`)
+- Show a PQ output that returns to one of the device's Bonsai keys with its account beside its
+  address
+- Spend PQ coins of the device's Bonsai keys (`INS_PCZT_PQ_INPUT`) and sign them under the `ZcashT`
+  context (`INS_PCZT_SIGN_PQ`, `INS_PCZT_SIGN_PQ_PATH`, `INS_PCZT_SIGN_PQ_NEXT`)
+
 ## 3.12.0
 
 - Accept the NU8 consensus branch id (`0x42e13092`). V5 and V6 transactions sign under it as under

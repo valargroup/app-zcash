@@ -8,11 +8,13 @@ zeroize = { version = "1.6.0", default-features = false }
 
 [package]
 name = "zcash"
-version = "3.12.0"
+version = "3.13.0"
 authors = ["Ledger"]
 edition = "2024"
 
 [dependencies]
+# Verify the complete output independently of the device signing implementation.
+zpq-blake2-160 = { version = "=0.4.0", default-features = false }
 ledger_device_sdk = { workspace = true }
 ledger_zcash_crypto = { path = "ledger_zcash_crypto" }
 corez = { version = "0.1.1", default-features = false, features = ["alloc"] }
@@ -25,8 +27,11 @@ zcash_protocol = { version = "=0.11.0", default-features = false }
 zcash_encoding = { version = "0.5", default-features = false }
 zcash_transparent = { version = "=0.11.0", default-features = false }
 zcash_address = { version = "=0.14.0", default-features = false }
-# Not called directly: the `ledger` feature moves zcash_address's F4Jumble onto the SDK BLAKE2b.
+# Also encodes PQ receivers, which zcash_address cannot; the `ledger` feature moves F4Jumble onto
+# the SDK BLAKE2b.
 f4jumble = { version = "=0.1.2", default-features = false, features = ["alloc", "ledger"] }
+# Same version zcash_address resolves, for the PQ receiver encoding.
+bech32 = { version = "0.11", default-features = false, features = ["alloc"] }
 
 orchard = { path = "./vendor/orchard", default-features = false, features = ["ledger"] }
 num_enum = { version = "0.7.5", default-features = false }
@@ -103,7 +108,8 @@ unit_test = ["ledger_device_sdk/unit_test"]
 
 [package.metadata.ledger]
 curve = ["secp256k1", "jubjub"]
-path = ["44'/133'", "32'/133'"]
+# 333'/133' is the registered ZIP 32 subtree that holds Bonsai keys. See `src/bonsai/derive.rs`.
+path = ["44'/133'", "32'/133'", "333'/133'"]
 name = "Zcash"
 flags = "0x800"
 builtin_target = true
@@ -125,7 +131,8 @@ icon = "icons/apex_app_zcash.gif"
 
 [package.metadata.ledger.variants.0]
 name = "Zcash Test"
-path = ["44'/1'", "32'/1'"]
+# 333'/1' is the registered ZIP 32 subtree that holds Bonsai keys. See `src/bonsai/derive.rs`.
+path = ["44'/1'", "32'/1'", "333'/1'"]
 
 [package.metadata.ledger.variants.0.nanox]
 icon = "icons/nanox_app_zcash_test.gif"

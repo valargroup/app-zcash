@@ -1,17 +1,21 @@
-use crate::consts::{OVERWINTERED_FLAG, V6_TX_VERSION, V6_VERSION_GROUP_ID};
+use crate::consts::{
+    OVERWINTERED_FLAG, V6_TX_VERSION, V6_VERSION_GROUP_ID, V7_TX_VERSION, V7_VERSION_GROUP_ID,
+};
+use crate::parser::personalization::{
+    ZCASH_EFFECTS_BUNDLES_HASH_PERSONALIZATION, ZCASH_HEADERS_HASH_PERSONALIZATION_V7,
+    ZCASH_IRONWOOD_HASH_PERSONALIZATION, ZCASH_ORCHARD_HASH_PERSONALIZATION_V6,
+    ZCASH_SIGHASH_V7_PERSONALIZATION, ZCASH_TRANSPARENT_HASH_PERSONALIZATION_V7,
+    ZCASH_VALUE_POOL_DELTAS_HASH_PERSONALIZATION,
+};
 use crate::parser::personalization::{
     ZCASH_HEADERS_HASH_PERSONALIZATION, ZCASH_SAPLING_HASH_PERSONALIZATION,
     ZCASH_TRANSPARENT_HASH_PERSONALIZATION, ZCASH_TRANSPARENT_INPUT_HASH_PERSONALIZATION,
     ZCASH_TX_PERSONALIZATION_PREFIX,
 };
-use crate::parser::personalization::{
-    ZCASH_IRONWOOD_HASH_PERSONALIZATION, ZCASH_ORCHARD_HASH_PERSONALIZATION_V6,
-};
 use corez::io::Write;
 use ledger_device_sdk::hash::{HashInit as _, blake2::Blake2b_256, sha2::Sha2_256};
 use ledger_device_sdk::log::{debug, info};
 use zcash_encoding::CompactSize;
-use zcash_protocol::consensus::BranchId;
 
 use crate::{
     consts::SIGHASH_ALL,
@@ -19,7 +23,7 @@ use crate::{
         LegacyParserCtx, ParserError, ZCASH_ORCHARD_V5_HASH_PERSONALIZATION, finalize_and_log_hash,
         ok,
     },
-    tx::{SupportedTxVersion, TxInfo},
+    tx::{SupportedTxVersion, TransactionBranch, TxInfo},
     utils::{
         HexSlice,
         blake2b_256_pers::{AsWriter as _, Blake2b256Personalization as _},
@@ -40,7 +44,6 @@ fn write_header_version(
         return Ok(());
     }
 
-    let _ = is_v6;
     let tx_version = tx_info
         .tx_version
         .expect("tx_version should be set at this point");
@@ -53,7 +56,7 @@ fn write_header_version(
 /// the Ironwood bundle digest (ZIP-229).
 fn tx_id_v5_v6(
     ctx: &mut LegacyParserCtx<'_>,
-    branch_id: BranchId,
+    branch_id: TransactionBranch,
     is_v6: bool,
 ) -> Result<(), ParserError> {
     let prevouts_hash = finalize_and_log_hash(&mut ctx.hashers.prevouts_hasher, "Prevouts hash")?;
@@ -70,7 +73,7 @@ fn tx_id_v5_v6(
 
         write_header_version(ctx.tx_info, &mut hasher, is_v6)?;
 
-        ok!(hasher.update(&u32::from(branch_id).to_le_bytes()));
+        ok!(hasher.update(&branch_id.to_le_bytes()));
 
         ok!(hasher.update(&ctx.tx_info.locktime.to_le_bytes()));
         ok!(hasher.update(&ctx.tx_info.expiry_height.to_le_bytes()));
@@ -101,7 +104,7 @@ fn tx_id_v5_v6(
 
     let mut personalization = [0u8; 16];
     personalization[..12].copy_from_slice(ZCASH_TX_PERSONALIZATION_PREFIX);
-    personalization[12..].copy_from_slice(&u32::from(branch_id).to_le_bytes());
+    personalization[12..].copy_from_slice(&branch_id.to_le_bytes());
 
     let mut hasher = Blake2b_256::default();
     ok!(hasher.init_with_perso(&personalization));
@@ -286,23 +289,14 @@ fn finalize_signature_hash(
 }
 
 fn compute_header_digest(tx_info: &mut TxInfo) -> Result<(), ParserError> {
-    let tx_version = tx_info
-        .tx_version
-        .expect("tx_version should be set at this point");
     let branch_id = tx_info
         .branch_id
         .expect("branch_id should be set at this point");
 
     let mut hasher = Blake2b_256::default();
     ok!(hasher.init_with_perso(ZCASH_HEADERS_HASH_PERSONALIZATION));
-    if tx_info.is_v6 {
-        ok!(hasher.update(&(V6_TX_VERSION | OVERWINTERED_FLAG).to_le_bytes()));
-        ok!(hasher.update(&V6_VERSION_GROUP_ID.to_le_bytes()));
-        ok!(hasher.update(&tx_info.branch_id_raw.to_le_bytes()));
-    } else {
-        ok!(tx_version.write(&mut hasher.as_writer()));
-        ok!(hasher.update(&u32::from(branch_id).to_le_bytes()));
-    }
+    write_header_version(tx_info, &mut hasher, tx_info.is_v6)?;
+    ok!(hasher.update(&branch_id.to_le_bytes()));
     ok!(hasher.update(&tx_info.locktime.to_le_bytes()));
     ok!(hasher.update(&tx_info.expiry_height.to_le_bytes()));
     ok!(hasher.finalize(&mut tx_info.header_digest));
@@ -367,7 +361,7 @@ fn finalize_signature_hash_from_transparent_digest(
 
     let mut personalization = [0u8; 16];
     personalization[..12].copy_from_slice(ZCASH_TX_PERSONALIZATION_PREFIX);
-    personalization[12..].copy_from_slice(&u32::from(branch_id).to_le_bytes());
+    personalization[12..].copy_from_slice(&branch_id.to_le_bytes());
 
     let mut hasher = Blake2b_256::default();
     ok!(hasher.init_with_perso(&personalization));
@@ -402,4 +396,199 @@ fn empty_digest(personalization: &[u8; 16]) -> Result<[u8; 32], ParserError> {
     ok!(hasher.init_with_perso(personalization));
     ok!(hasher.finalize(&mut hash));
     Ok(hash)
+}
+
+/// ZIP 248 bundle identifiers as they are encoded: a compactSize bundle type, then a compactSize
+/// variant. Both are below 253, so each is one byte.
+const V7_BUNDLE_TRANSPARENT: [u8; 2] = [0, 0];
+pub(crate) const V7_BUNDLE_ORCHARD: [u8; 2] = [3, 0];
+pub(crate) const V7_BUNDLE_IRONWOOD: [u8; 2] = [4, 0];
+const V7_BUNDLE_FEE: [u8; 2] = [5, 0];
+const V7_SIGHASH_VARIANT_0: u8 = 0;
+
+/// A present bundle can have a zero balance. In that case only its effects are committed.
+pub struct V7Bundles {
+    pub transparent: Option<i64>,
+    pub has_inputs: bool,
+    pub orchard: Option<i64>,
+    pub ironwood: Option<i64>,
+    pub fee: u64,
+}
+
+/// ZIP 248 commits to the ordered delta map separately from the ordered effects map.
+pub fn compute_v7_txid(
+    tx_info: &mut TxInfo,
+    pq_effects_digest: &[u8; 32],
+    bundles: V7Bundles,
+) -> Result<(), ParserError> {
+    let branch_id = tx_info
+        .branch_id
+        .expect("branch_id is set by the PCZT header, which every v7 parse starts with");
+
+    let mut header_digest = [0u8; 32];
+    let mut hasher = Blake2b_256::default();
+    ok!(hasher.init_with_perso(ZCASH_HEADERS_HASH_PERSONALIZATION_V7));
+    ok!(hasher.update(&(V7_TX_VERSION | OVERWINTERED_FLAG).to_le_bytes()));
+    ok!(hasher.update(&V7_VERSION_GROUP_ID.to_le_bytes()));
+    ok!(hasher.update(&branch_id.to_le_bytes()));
+    ok!(hasher.update(&tx_info.expiry_height.to_le_bytes()));
+    ok!(hasher.finalize(&mut header_digest));
+
+    let fee =
+        i64::try_from(bundles.fee).map_err(|_| ParserError::from_str("v7 fee out of range"))?;
+    let mut deltas_digest = [0u8; 32];
+    let mut hasher = Blake2b_256::default();
+    ok!(hasher.init_with_perso(ZCASH_VALUE_POOL_DELTAS_HASH_PERSONALIZATION));
+    for (id, delta) in [
+        (V7_BUNDLE_TRANSPARENT, bundles.transparent),
+        (V7_BUNDLE_ORCHARD, bundles.orchard),
+        (V7_BUNDLE_IRONWOOD, bundles.ironwood),
+        (V7_BUNDLE_FEE, Some(-fee)),
+    ] {
+        if let Some(value) = delta.filter(|value| *value != 0) {
+            ok!(hasher.update(&id));
+            ok!(hasher.update(&value.to_le_bytes()));
+        }
+    }
+    ok!(hasher.finalize(&mut deltas_digest));
+
+    let mut transparent_digest = [0u8; 32];
+    let mut hasher = Blake2b_256::default();
+    ok!(hasher.init_with_perso(ZCASH_TRANSPARENT_HASH_PERSONALIZATION_V7));
+    ok!(hasher.update(&tx_info.prevouts_hash));
+    ok!(hasher.update(&tx_info.sequence_hash));
+    ok!(hasher.update(&tx_info.outputs_hash));
+    ok!(hasher.update(pq_effects_digest));
+    if bundles.has_inputs {
+        ok!(hasher.update(&tx_info.locktime.to_le_bytes()));
+    }
+    ok!(hasher.finalize(&mut transparent_digest));
+
+    let mut effects_digest = [0u8; 32];
+    let mut hasher = Blake2b_256::default();
+    ok!(hasher.init_with_perso(ZCASH_EFFECTS_BUNDLES_HASH_PERSONALIZATION));
+    if bundles.transparent.is_some() {
+        ok!(hasher.update(&V7_BUNDLE_TRANSPARENT));
+        ok!(hasher.update(&transparent_digest));
+    }
+    if bundles.orchard.is_some() {
+        ok!(hasher.update(&V7_BUNDLE_ORCHARD));
+        ok!(hasher.update(&tx_info.orchard_digest));
+    }
+    if bundles.ironwood.is_some() {
+        ok!(hasher.update(&V7_BUNDLE_IRONWOOD));
+        ok!(hasher.update(&tx_info.ironwood_digest));
+    }
+    ok!(hasher.finalize(&mut effects_digest));
+
+    let mut personalization = [0u8; 16];
+    personalization[..12].copy_from_slice(ZCASH_TX_PERSONALIZATION_PREFIX);
+    personalization[12..].copy_from_slice(&branch_id.to_le_bytes());
+    let mut hasher = Blake2b_256::default();
+    ok!(hasher.init_with_perso(&personalization));
+    ok!(hasher.update(&header_digest));
+    ok!(hasher.update(&deltas_digest));
+    ok!(hasher.update(&effects_digest));
+    ok!(hasher.finalize(&mut tx_info.v7_txid));
+    debug!("v7 txid digest: {}", HexSlice(&tx_info.v7_txid));
+
+    Ok(())
+}
+
+/// Every variant 0 signature commits to all spent transparent coins and its own bundle ID.
+fn write_v7_signature_prefix(
+    hasher: &mut Blake2b_256,
+    tx_info: &TxInfo,
+    pq_spent_outputs_digest: &[u8; 32],
+    bundle: [u8; 2],
+) -> Result<(), ParserError> {
+    ok!(hasher.init_with_perso(ZCASH_SIGHASH_V7_PERSONALIZATION));
+    ok!(hasher.update(&[V7_SIGHASH_VARIANT_0]));
+    ok!(hasher.update(&tx_info.v7_txid));
+    ok!(hasher.update(&tx_info.amounts_hash));
+    ok!(hasher.update(&tx_info.scripts_hash));
+    ok!(hasher.update(pq_spent_outputs_digest));
+    ok!(hasher.update(&bundle));
+    Ok(())
+}
+
+/// ZIP 248 numbers actions within each pool, including dummy actions in the numbering.
+pub fn compute_v7_shielded_signature_digest(
+    tx_info: &mut TxInfo,
+    pq_spent_outputs_digest: &[u8; 32],
+    bundle: [u8; 2],
+    action_index: usize,
+) -> Result<(), ParserError> {
+    let index = u16::try_from(action_index)
+        .map_err(|_| ParserError::from_str("v7 action index out of range"))?;
+    let mut hasher = Blake2b_256::default();
+    write_v7_signature_prefix(&mut hasher, tx_info, pq_spent_outputs_digest, bundle)?;
+    ok!(hasher.update(&index.to_le_bytes()));
+    ok!(hasher.finalize(&mut tx_info.signature_digest));
+    Ok(())
+}
+
+/// Appends the legacy input's outpoint, amount, script, sequence and position to the
+/// shared prefix and sets `tx_info.signature_digest`. Variant 0 allows `SIGHASH_ALL` only.
+pub fn compute_v7_transparent_signature_digest(
+    tx_info: &mut TxInfo,
+    pq_spent_outputs_digest: &[u8; 32],
+    prevout: &[u8],
+    amount: &[u8; 8],
+    script_pubkey: &[u8],
+    sequence: u32,
+    index: usize,
+) -> Result<(), ParserError> {
+    let index = u16::try_from(index)
+        .map_err(|_| ParserError::from_str("v7 transparent input index out of range"))?;
+    tx_info.sighash_type = SIGHASH_ALL;
+
+    let mut hasher = Blake2b_256::default();
+    write_v7_signature_prefix(
+        &mut hasher,
+        tx_info,
+        pq_spent_outputs_digest,
+        V7_BUNDLE_TRANSPARENT,
+    )?;
+    ok!(hasher.update(prevout));
+    ok!(hasher.update(amount));
+    write_transparent_script(hasher.as_writer(), script_pubkey)?;
+    ok!(hasher.update(&sequence.to_le_bytes()));
+    ok!(hasher.update(&index.to_le_bytes()));
+    ok!(hasher.finalize(&mut tx_info.signature_digest));
+    debug!("v7 signature hash: {}", HexSlice(&tx_info.signature_digest));
+
+    Ok(())
+}
+
+/// Appends the PQ context tag and the input's outpoint, spent coin, sequence and
+/// position to the shared prefix and returns the digest to sign.
+pub fn compute_v7_pq_signature_digest(
+    tx_info: &TxInfo,
+    pq_spent_outputs_digest: &[u8; 32],
+    prevout: &[u8],
+    coin: &[u8],
+    sequence: u32,
+    index: usize,
+) -> Result<[u8; 32], ParserError> {
+    use crate::parser::personalization::ZCASH_PQ_SIGNATURE_CONTEXT_TAG;
+
+    let index = u16::try_from(index)
+        .map_err(|_| ParserError::from_str("v7 PQ input index out of range"))?;
+    let mut digest = [0u8; 32];
+    let mut hasher = Blake2b_256::default();
+    write_v7_signature_prefix(
+        &mut hasher,
+        tx_info,
+        pq_spent_outputs_digest,
+        V7_BUNDLE_TRANSPARENT,
+    )?;
+    ok!(hasher.update(ZCASH_PQ_SIGNATURE_CONTEXT_TAG));
+    ok!(hasher.update(prevout));
+    ok!(hasher.update(coin));
+    ok!(hasher.update(&sequence.to_le_bytes()));
+    ok!(hasher.update(&index.to_le_bytes()));
+    ok!(hasher.finalize(&mut digest));
+    debug!("v7 PQ signature hash: {}", HexSlice(&digest));
+    Ok(digest)
 }

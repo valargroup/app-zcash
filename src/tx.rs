@@ -6,7 +6,6 @@ use ledger_device_sdk::hash::HashError;
 use ledger_device_sdk::hash::blake2::Blake2b_256;
 use ledger_device_sdk::hash::sha2::Sha2_256;
 use ledger_device_sdk::libcall::swap::CreateTxParams;
-use ledger_device_sdk::nbgl::NbglHomeAndSettings;
 use zcash_primitives::transaction::TxVersion;
 use zcash_protocol::consensus::BranchId;
 
@@ -47,9 +46,45 @@ pub struct Hashers {
     pub v4_tx_hasher: Sha2_256,
 
     pub ironwood_hasher: Blake2b_256,
+
+    // ZIP 248 PQ effects digest of a v7 transaction, fed while its PQ outputs are parsed.
+    pub pq_effects_hasher: Blake2b_256,
 }
 
 impl Hashers {
+    // On Nano X a replacement header can arrive with the previous signature
+    // still on the stack. Avoid a second, multi-KiB set of hashers there.
+    fn reset(&mut self) {
+        let Self {
+            prevouts_hasher,
+            sequence_hasher,
+            outputs_hasher,
+            amounts_hasher,
+            scripts_hasher,
+            orchard_hasher,
+            sapling_hasher,
+            tx_memo_hasher,
+            tx_compact_hasher,
+            tx_non_compact_hasher,
+            v4_tx_hasher,
+            ironwood_hasher,
+            pq_effects_hasher,
+        } = self;
+        *prevouts_hasher = Default::default();
+        *sequence_hasher = Default::default();
+        *outputs_hasher = Default::default();
+        *amounts_hasher = Default::default();
+        *scripts_hasher = Default::default();
+        *orchard_hasher = Default::default();
+        *sapling_hasher = Default::default();
+        *tx_memo_hasher = Default::default();
+        *tx_compact_hasher = Default::default();
+        *tx_non_compact_hasher = Default::default();
+        *v4_tx_hasher = Default::default();
+        *ironwood_hasher = Default::default();
+        *pq_effects_hasher = Default::default();
+    }
+
     pub fn init_v5_tx_hashers(&mut self) -> Result<(), HashError> {
         self.prevouts_hasher
             .init_with_perso(ZCASH_PREVOUTS_HASH_PERSONALIZATION)?;
@@ -122,8 +157,8 @@ pub enum OutputAddressKind {
     /// The Orchard receiver re-encoded alone, because the host sent no receivers. The user cannot
     /// match it to the address they entered, so the review warns before showing it.
     ShieldedReceiverOnly,
-    /// An address of one of the user's own seed accounts, proven by decryption. There is nothing
-    /// to match.
+    /// An address of one of the user's own seed accounts, proven by decryption or, for a PQ
+    /// output, by its Bonsai key's setup tag. There is nothing to match.
     Owned,
     /// An internal address of one of the user's own seed accounts: change, or a note that decrypts
     /// under an internal viewing key. Wallets never show their user an internal address, so the
@@ -138,7 +173,8 @@ pub struct TxOutput {
     pub is_change: bool,
     pub memo: Option<TxOutputMemo>,
     pub pool: TxPool,
-    /// Seed account (ZIP 32) this output pays, proven by decryption; shown instead of an address.
+    /// Seed account (ZIP 32) this output pays, proven by decryption or, for a PQ output, by its
+    /// Bonsai key's setup tag; shown beside the address.
     pub own_account: Option<u32>,
     pub address_kind: OutputAddressKind,
 }
@@ -191,10 +227,29 @@ impl TransferType {
     }
 }
 
+/// Keep the host's exact ID for every hash. For supported formats only, assume
+/// an unfamiliar branch uses NU8 review rules. The device cannot check activation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TransactionBranch(u32);
+
+impl TransactionBranch {
+    pub fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    pub fn rules(self) -> BranchId {
+        BranchId::try_from(self.0).unwrap_or(BranchId::Nu8)
+    }
+
+    pub fn to_le_bytes(self) -> [u8; 4] {
+        self.0.to_le_bytes()
+    }
+}
+
 #[derive(Default)]
 pub struct TxInfo {
     pub tx_version: Option<TxVersion>,
-    pub branch_id: Option<BranchId>,
+    pub branch_id: Option<TransactionBranch>,
     pub locktime: u32,
     pub sighash_type: u8,
     pub expiry_height: u32,
@@ -238,7 +293,12 @@ pub struct TxInfo {
     pub ironwood_digest: [u8; 32],
     pub is_v6: bool,
     pub has_ironwood_bundle: bool,
-    pub branch_id_raw: u32,
+    /// A ZIP 248 v7 transaction, signed with `compute_v7_transparent_signature_digest` instead of
+    /// the v5/v6 digest tree.
+    pub is_v7: bool,
+    /// ZIP 248 transaction id of a v7 transaction, fixed once its outputs are reviewed. Every v7
+    /// signature digest starts from it.
+    pub v7_txid: [u8; 32],
 
     pub orchard_decipher_keys: Option<OrchardDecipherKeys>,
     /// IVKs of the other seed accounts paid, derived once each; wiped with the source keys.
@@ -339,6 +399,19 @@ pub fn check_change_returns_to_signing_account(
     Ok(())
 }
 
+/// [`check_change_returns_to_signing_account`] for a PQ input, whose Bonsai key belongs to
+/// `account`.
+pub fn check_change_returns_to_pq_account(tx_info: &TxInfo, account: u32) -> Result<(), AppSW> {
+    match tx_info.change_account {
+        // The recorded account keeps its hardening bit.
+        Some(change_account) if change_account != account | 0x8000_0000 => {
+            error!("Change account differs from the signing account");
+            Err(AppSW::ConditionsOfUseNotSatisfied)
+        }
+        _ => Ok(()),
+    }
+}
+
 pub enum SupportedTxVersion {
     V4,
     V5,
@@ -380,8 +453,11 @@ pub struct TxSigningState {
     pub total_input_count: usize,
 }
 
-#[derive(Default)]
 pub struct PendingVkResponse {
+    pub stream_id: [u8; 16],
+    pub page: u8,
+    pub mode: crate::P2VkMode,
+    pub account: u32,
     pub bytes: Vec<u8>,
     pub offset: usize,
 }
@@ -396,7 +472,6 @@ pub struct TxContext<'a> {
     pub trusted_input_info: TrustedInputInfo,
     pub hashers: Hashers,
 
-    pub home: NbglHomeAndSettings,
     pub legacy_parser: LegacyParser,
     pub pczt_parser: PcztParser,
     pub legacy_output_parser: LegacyOutputParser,
@@ -404,6 +479,7 @@ pub struct TxContext<'a> {
     pub is_vk_display_finished: bool,
     /// Not transaction state: [`TxContext::reset`] keeps it.
     pub key_switch: KeySwitchState,
+    pub export_ticks_remaining: u16,
     /// Swap parameters if running in swap mode.
     /// Used to validate the transaction against the Exchange's request.
     pub swap_params: Option<&'a CreateTxParams>,
@@ -412,9 +488,21 @@ pub struct TxContext<'a> {
     /// Deliberately outside the scope of [`TxContext::reset`]: a signature cannot be recalled, so
     /// this has to outlive the transaction state a host can reset at will.
     has_released_signature: bool,
+    /// The Bonsai key being set up. Not transaction state, so [`TxContext::reset`] keeps it.
+    pub bonsai: crate::bonsai::Provisioning,
 }
 
 impl<'s> TxContext<'s> {
+    pub fn abort_export(&mut self) {
+        self.export_ticks_remaining = 0;
+        self.vk_response = None;
+        self.is_vk_display_finished = false;
+        if self.bonsai.is_exporting_key() {
+            self.bonsai.reset();
+        }
+        crate::app_ui::menu::ui_menu_main();
+    }
+
     // Initializes `TxContext` directly at `ptr` without materializing the whole
     // context on the stack during a reset.
     //
@@ -435,15 +523,16 @@ impl<'s> TxContext<'s> {
             addr_of_mut!((*ptr).tx_info).write(TxInfo::default());
             addr_of_mut!((*ptr).trusted_input_info).write(TrustedInputInfo::default());
             addr_of_mut!((*ptr).hashers).write(Hashers::default());
-            addr_of_mut!((*ptr).home).write(NbglHomeAndSettings::default());
             addr_of_mut!((*ptr).legacy_parser).write(LegacyParser::new(mode));
             addr_of_mut!((*ptr).pczt_parser).write(PcztParser::new());
             addr_of_mut!((*ptr).legacy_output_parser).write(LegacyOutputParser::new());
             addr_of_mut!((*ptr).vk_response).write(None);
             addr_of_mut!((*ptr).is_vk_display_finished).write(false);
             addr_of_mut!((*ptr).key_switch).write(KeySwitchState::default());
+            addr_of_mut!((*ptr).export_ticks_remaining).write(0);
             addr_of_mut!((*ptr).swap_params).write(swap_params);
             addr_of_mut!((*ptr).has_released_signature).write(false);
+            addr_of_mut!((*ptr).bonsai).write(crate::bonsai::Provisioning::new());
         }
     }
 
@@ -455,12 +544,13 @@ impl<'s> TxContext<'s> {
         self.tx_signing_state = TxSigningState::default();
         self.tx_info = TxInfo::default();
         self.trusted_input_info = TrustedInputInfo::default();
-        self.hashers = Hashers::default();
+        self.hashers.reset();
         self.legacy_parser = LegacyParser::new(mode);
         self.pczt_parser = PcztParser::new();
         self.legacy_output_parser = LegacyOutputParser::new();
         self.vk_response = None;
         self.is_vk_display_finished = false;
+        self.export_ticks_remaining = 0;
     }
 
     /// Resets the context to start a new transaction, refusing when that would reuse an approval

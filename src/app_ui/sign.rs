@@ -23,7 +23,9 @@ use crate::{
 use alloc::{string::String, vec::Vec};
 use ledger_device_sdk::io::Comm;
 use ledger_device_sdk::log::error;
-use ledger_device_sdk::nbgl::{Field, NbglReview, nbgl_tag_value::TagValue};
+use ledger_device_sdk::nbgl::{
+    Field, NbglReview, NbglStreamingReview, NbglStreamingReviewStatus, nbgl_tag_value::TagValue,
+};
 
 use crate::app_ui::unverified_address::{
     ui_confirm_unverified_addresses, unverified_address_count,
@@ -177,6 +179,7 @@ pub fn ui_display_tx(
     transfer_type: TransferType,
     locktime: u32,
     expiry_height: u32,
+    is_v7: bool,
 ) -> Result<bool, AppSW> {
     // Allocations here are fallible or pre-bounded: the host controls the review's size.
     let fees_str = format_zec_amount(fees)?;
@@ -332,7 +335,15 @@ pub fn ui_display_tx(
         )
         .glyph(load_glyph());
 
-    ensure_heap_headroom(review_build_heap(&my_fields))?;
+    // The SDK copies each name and value. A full V7 review with long PQ transparent
+    // addresses can exceed the device heap even after all outputs fit in the parser.
+    if let Err(error) = ensure_heap_headroom(review_build_heap(&my_fields)) {
+        if !is_v7 || unverified != 0 {
+            return Err(error);
+        }
+        drop(review);
+        return review_in_sections(comm, &my_fields, transfer_type);
+    }
 
     // One warning for the whole transaction, after the heap checks so that a review too large to
     // draw is refused before the user is asked anything.
@@ -341,4 +352,38 @@ pub fn ui_display_tx(
     }
 
     Ok(review.show(comm, &my_fields))
+}
+
+/// Keep only one section of SDK copies live. Approval requires every section and the final prompt.
+#[inline(never)]
+fn review_in_sections(
+    comm: &mut Comm,
+    fields: &[Field],
+    transfer_type: TransferType,
+) -> Result<bool, AppSW> {
+    // Preflight the largest section plus the retained review icon and titles before
+    // displaying anything. Recheck each section after the SDK has started the review.
+    const FIELDS_PER_SECTION: usize = 3;
+    let largest = fields
+        .chunks(FIELDS_PER_SECTION)
+        .map(review_build_heap)
+        .max()
+        .ok_or(AppSW::TechnicalProblem)?;
+    ensure_heap_headroom(largest + REVIEW_TITLES_HEAP)?;
+    let review = NbglStreamingReview::new().glyph(load_glyph());
+    if !review.start(
+        comm,
+        "Review transaction to send ZEC",
+        Some(transfer_type.subtitle()),
+    ) {
+        return Ok(false);
+    }
+    // A public payment has three fields: amount, privacy and address.
+    for section in fields.chunks(FIELDS_PER_SECTION) {
+        ensure_heap_headroom(review_build_heap(section))?;
+        if !matches!(review.next(comm, section), NbglStreamingReviewStatus::Next) {
+            return Ok(false);
+        }
+    }
+    Ok(review.finish(comm, "Sign transaction"))
 }

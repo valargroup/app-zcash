@@ -1,0 +1,29 @@
+[package]
+name = "ledger-bonsai-vectors"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Use the published wallet and Common crates to derive keys and rebuild v7 transactions
+# independently of the device implementation.
+[workspace]
+
+[dependencies]
+rand = "0.10"
+incrementalmerkletree = "0.8"
+nonempty = "0.11"
+zcash_primitives = { package = "zakura-primitives", version = "=7.0.0", default-features = false, features = ["std"] }
+zcash_address = { package = "zakura-address", version = "=7.0.0" }
+zcash_protocol = { package = "zakura-protocol", version = "=7.0.0" }
+transparent = { package = "zakura-transparent", version = "=7.0.0" }
+sapling = { package = "zakura-sapling-crypto", version = "=7.0.0", default-features = false }
+orchard = { package = "zakura-orchard", version = "=7.0.0" }
+zakura-pq-keys = "=0.2.0-rc.3"
+zip32 = "0.2"
+zpq-blake2-160 = { version = "=0.4.0", default-features = false, features = ["sign"] }
+secrecy = "0.8"
+pbkdf2 = { version = "0.12", features = ["hmac"] }
+sha2 = "0.10"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

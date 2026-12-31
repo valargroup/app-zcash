@@ -1,4 +1,4 @@
-//! Prints `tests/testnet/testnet_vectors.py`'s values for account 0 of the Speculos default seed.
+//! Prints viewing keys for accounts 0 and 1 and the account 0 payment vectors for the Speculos default seed.
 //!
 //! Usage: `ledger-testnet-vectors [coin_type]` (default 1). Coin type 133 prints the mainnet values
 //! `tests/standalone` pins, which ties this generator to the device's derivation.
@@ -13,7 +13,7 @@ use pasta_curves::group::ff::PrimeField;
 use pasta_curves::pallas;
 use transparent::keys::AccountPrivKey;
 use zcash_address::unified::{Address, Encoding, Fvk, Receiver, Revision, Ufvk, Uitem};
-use zcash_protocol::consensus::{MAIN_NETWORK, NetworkType, TEST_NETWORK};
+use zcash_protocol::consensus::{MAIN_NETWORK, NetworkConstants, NetworkType, TEST_NETWORK};
 use zip32::AccountId;
 
 const SPECULOS_DEFAULT_MNEMONIC: &str = "glory promote mansion idle axis finger extra february uncover one trip \
@@ -37,29 +37,15 @@ fn py_bytes(name: &str, bytes: &[u8]) {
     println!("{name} = bytes.fromhex(\"{}\")", hex::encode(bytes));
 }
 
-fn main() {
-    let coin_type: u32 = std::env::args()
-        .nth(1)
-        .map(|arg| arg.parse().expect("coin type must be an integer"))
-        .unwrap_or(1);
-    let network = match coin_type {
-        1 => NetworkType::Test,
-        133 => NetworkType::Main,
-        _ => panic!("coin type must be 1 or 133"),
-    };
-
-    let seed = bip39_seed(SPECULOS_DEFAULT_MNEMONIC);
-    let sk = SpendingKey::from_zip32_seed(&seed, coin_type, AccountId::ZERO)
-        .expect("account 0 derives");
+fn account_keys(seed: &[u8], network: NetworkType, account: AccountId) -> (FullViewingKey, String) {
+    let sk = SpendingKey::from_zip32_seed(seed, network.coin_type(), account)
+        .expect("Orchard account derives");
     let fvk = FullViewingKey::from(&sk);
-    let external = fvk.address_at(0u32, Scope::External);
-    let internal = fvk.address_at(0u32, Scope::Internal);
-
     let account_pubkey = match network {
-        NetworkType::Test => AccountPrivKey::from_seed(&TEST_NETWORK, &seed, AccountId::ZERO),
-        _ => AccountPrivKey::from_seed(&MAIN_NETWORK, &seed, AccountId::ZERO),
+        NetworkType::Test => AccountPrivKey::from_seed(&TEST_NETWORK, seed, account),
+        _ => AccountPrivKey::from_seed(&MAIN_NETWORK, seed, account),
     }
-    .expect("transparent account 0 derives")
+    .expect("transparent account derives")
     .to_account_pubkey()
     .serialize();
     let ufvk = Ufvk::try_from_items(
@@ -72,13 +58,33 @@ fn main() {
         ],
     )
     .expect("valid UFVK items");
+    (fvk, ufvk.encode(&network))
+}
+
+fn main() {
+    let coin_type: u32 = std::env::args()
+        .nth(1)
+        .map(|arg| arg.parse().expect("coin type must be an integer"))
+        .unwrap_or(1);
+    let network = match coin_type {
+        1 => NetworkType::Test,
+        133 => NetworkType::Main,
+        _ => panic!("coin type must be 1 or 133"),
+    };
+
+    let seed = bip39_seed(SPECULOS_DEFAULT_MNEMONIC);
+    let (fvk, first) = account_keys(&seed, network, AccountId::ZERO);
+    let (_, second) = account_keys(&seed, network, AccountId::const_from_u32(1));
+    let external = fvk.address_at(0u32, Scope::External);
+    let internal = fvk.address_at(0u32, Scope::Internal);
     let uaddress = Address::try_from_items(
         Revision::R0,
         vec![Uitem::Data(Receiver::Orchard(external.to_raw_address_bytes()))],
     )
     .expect("valid unified address items");
 
-    println!("UFVK_ACCOUNT_0 = \"{}\"", ufvk.encode(&network));
+    println!("UFVK_ACCOUNT_0 = \"{first}\"");
+    println!("UFVK_ACCOUNT_1 = \"{second}\"");
     println!("UADDRESS_ACCOUNT_0 = \"{}\"", uaddress.encode(&network));
     py_bytes("ORCHARD_RAW_ADDRESS_ACCOUNT_0", &external.to_raw_address_bytes());
     py_bytes("ORCHARD_INTERNAL_RECIPIENT_ACCOUNT_0", &internal.to_raw_address_bytes());

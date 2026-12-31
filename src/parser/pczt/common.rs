@@ -10,8 +10,23 @@ pub(super) struct OutputRetention {
 }
 
 impl PcztParser {
+    // The trailer covers all actions, including earlier ones and change with a dummy spend.
+    pub(super) fn check_v7_flags(
+        &mut self,
+        flags: &::orchard::bundle::Flags,
+        spent: u64,
+        paid: u64,
+    ) -> Result<(), ParserError> {
+        if (spent != 0 && !flags.spends_enabled()) || (paid != 0 && !flags.outputs_enabled()) {
+            return Err(ParserError::from_str("Value on disabled shielded side"));
+        }
+        self.v7_shielded_spends_enabled |= flags.spends_enabled();
+        self.v7_shielded_outputs_enabled |= flags.outputs_enabled();
+        Ok(())
+    }
+
     /// Reuses account material only after checking the complete cached path. The validation key is
-    /// derived on the first real spend and wiped before review; each real action still checks rk.
+    /// derived on the first account spend and wiped before review. Each signed action checks rk.
     pub(super) fn prepare_shielded_account_keys(
         &mut self,
         ctx: &mut PcztParserCtx<'_>,
@@ -62,6 +77,23 @@ impl PcztParser {
         Ok(())
     }
 
+    // The spend header alone cannot distinguish padding from a ZIP 326 output action.
+    // Derive lazily if a restricted output precedes the first nonzero spend.
+    pub(super) fn prepare_output_spend_key(&mut self) -> Result<(), ParserError> {
+        if self.orchard_validation_key.is_none() {
+            let sk = self
+                .orchard_spending_key
+                .as_ref()
+                .ok_or_else(|| ParserError::from_sw(AppSW::BadState))?;
+            self.orchard_validation_key = Some(
+                derive_orchard_ask_from_sk(sk)
+                    .map_err(ParserError::from_sw)?
+                    .ledger_validation_key(),
+            );
+        }
+        Ok(())
+    }
+
     /// Returns recipient material only after matching a key from the checked account.
     pub(super) fn validated_spend_recipient(
         &self,
@@ -103,7 +135,7 @@ impl PcztParser {
         }
 
         let version = ok!(reader.read_u32_le());
-        if version != PCZT_VERSION_1 && version != PCZT_VERSION_2 {
+        if version != PCZT_VERSION_1 && version != PCZT_VERSION_2 && version != PCZT_VERSION_3 {
             return Err(ParserError::from_str("Unsupported PCZT version"));
         }
         self.pczt_version = version;
@@ -124,17 +156,25 @@ impl PcztParser {
 
         let is_v5 = tx_version_raw == V5_TX_VERSION && version_group_id == V5_VERSION_GROUP_ID;
         let is_v6 = tx_version_raw == V6_TX_VERSION && version_group_id == V6_VERSION_GROUP_ID;
+        let is_v7 = tx_version_raw == V7_TX_VERSION && version_group_id == V7_VERSION_GROUP_ID;
 
-        if !is_v5 && !is_v6 {
+        if !is_v5 && !is_v6 && !is_v7 {
             return Err(ParserError::from_str(
                 "Unsupported PCZT transaction version",
             ));
         }
 
-        let consensus_branch_id = ok!(BranchId::try_from(branch_id_raw));
-        // Refuse, before any review, a V6 transaction under a pre-V6 branch or the reverse.
-        let tx_version = if is_v6 { TxVersion::V6 } else { TxVersion::V5 };
-        if !tx_version.valid_in_branch(consensus_branch_id) {
+        let branch = crate::tx::TransactionBranch::new(branch_id_raw);
+        let consensus_branch_id = branch.rules();
+        // Refuse, before any review, a transaction under a branch that cannot carry its version.
+        // `zcash_primitives` has no v7, which NU8 introduces, so it is checked by the branch id.
+        let valid_in_branch = if is_v7 {
+            consensus_branch_id == BranchId::Nu8
+        } else {
+            let tx_version = if is_v6 { TxVersion::V6 } else { TxVersion::V5 };
+            tx_version.valid_in_branch(consensus_branch_id)
+        };
+        if !valid_in_branch {
             return Err(ParserError::from_str(
                 "PCZT transaction version not valid in its consensus branch",
             ));
@@ -149,10 +189,10 @@ impl PcztParser {
         }
 
         debug!(
-            "PCZT global: version {}, version_group_id {:08x}, branch {:?}, fallback_lock_time {:?}, expiry_height {}, coin_type {}, tx_modifiable {:02x}",
+            "PCZT global: version {}, version_group_id {:08x}, branch {:08x}, fallback_lock_time {:?}, expiry_height {}, coin_type {}, tx_modifiable {:02x}",
             tx_version_raw,
             version_group_id,
-            consensus_branch_id,
+            branch_id_raw,
             fallback_lock_time,
             expiry_height,
             coin_type,
@@ -162,13 +202,11 @@ impl PcztParser {
         if is_v5 {
             ctx.tx_info.tx_version = Some(TxVersion::V5);
         }
-        ctx.tx_info.branch_id = Some(consensus_branch_id);
-        ctx.tx_info.branch_id_raw = branch_id_raw;
+        ctx.tx_info.branch_id = Some(branch);
         ctx.tx_info.locktime = fallback_lock_time.unwrap_or_default();
         ctx.tx_info.expiry_height = expiry_height;
-        {
-            ctx.tx_info.is_v6 = is_v6;
-        }
+        ctx.tx_info.is_v6 = is_v6;
+        ctx.tx_info.is_v7 = is_v7;
 
         if is_v5 && self.pczt_version != PCZT_VERSION_1 {
             return Err(ParserError::from_str(
@@ -178,6 +216,11 @@ impl PcztParser {
         if is_v6 && self.pczt_version != PCZT_VERSION_2 {
             return Err(ParserError::from_str(
                 "PCZT version 2 required for V6 transaction",
+            ));
+        }
+        if is_v7 && self.pczt_version != PCZT_VERSION_3 {
+            return Err(ParserError::from_str(
+                "PCZT version 3 required for V7 transaction",
             ));
         }
 
@@ -282,6 +325,19 @@ impl PcztParser {
         });
     }
 
+    pub(super) fn transaction_fee(&self, tx: &TxInfo) -> Result<u64, ParserError> {
+        let net = i128::from(tx.total_amount) - i128::from(self.total_output_amount)
+            + i128::from(self.orchard_value_balance)
+            + i128::from(self.ironwood_value_balance);
+        let fee =
+            u64::try_from(net).map_err(|_| ParserError::from_str("PCZT fee value out of range"))?;
+        if tx.is_v7 {
+            // ZIP 2002 limits the explicit fee to MAX_MONEY.
+            ok!(Zatoshis::from_u64(fee));
+        }
+        Ok(fee)
+    }
+
     pub(super) fn review_outputs(
         &mut self,
         ctx: &mut PcztParserCtx<'_>,
@@ -294,26 +350,14 @@ impl PcztParser {
             ));
         }
 
-        let ironwood_vb: i64 = self.ironwood_value_balance;
-        let fees_i128 = i128::from(ctx.tx_info.total_amount)
-            + i128::from(self.orchard_value_balance)
-            + i128::from(ironwood_vb)
-            - i128::from(self.total_output_amount);
-
-        if fees_i128 < 0 {
-            return Err(ParserError::from_str("Failed to calculate PCZT fees"));
-        }
-
-        let fees = u64::try_from(fees_i128)
-            .map_err(|_| ParserError::from_str("PCZT fee value out of range"))?;
-
+        let fees = self.transaction_fee(ctx.tx_info)?;
         debug!(
             "PCZT fees: {}, transparent_input_total={}, transparent_output_total={}, orchard_value_balance={}, ironwood_value_balance={}",
             fees,
             ctx.tx_info.total_amount,
             self.total_output_amount,
             self.orchard_value_balance,
-            ironwood_vb
+            self.ironwood_value_balance
         );
 
         if self.output_refused {
@@ -348,7 +392,7 @@ impl PcztParser {
             reveal_self_transfer_outputs(ctx.tx_info).map_err(ParserError::from_sw)?;
         }
 
-        let spent_from_public = self.transparent_input_count > 0;
+        let spent_from_public = self.transparent_input_count > 0 || self.pq_input_count > 0;
         let transfer_type =
             TransferType::classify(spent_from_public, spent_from_private, &ctx.tx_info.outputs);
         // No validation remains: wipe every IVK and the OVK before the review wait.
@@ -356,6 +400,11 @@ impl PcztParser {
         self.orchard_validation_key = None;
         ctx.tx_info.orchard_decipher_keys = None;
         discard_own_account_keys(ctx.tx_info);
+        // Review allocations are temporary, but the inputs and outputs stay live for signing.
+        // Refuse here if even a single PQ signature cannot be started after approval.
+        if self.pq_input_count > 0 && !crate::bonsai::signing_fits() {
+            return self.refuse_reviewed_outputs(ctx);
+        }
         // Swap mode substitutes validation for review, exactly as the legacy path does: the user
         // already approved the operation in the Exchange app, which drives this flow without
         // interaction, so prompting here would both stall it and ask about something the user has
@@ -375,6 +424,7 @@ impl PcztParser {
                 transfer_type,
                 ctx.tx_info.locktime,
                 ctx.tx_info.expiry_height,
+                ctx.tx_info.is_v7,
             ) {
                 Ok(true) => {}
                 Ok(false) => return Err(ParserError::user()),

@@ -30,20 +30,20 @@ packet with `IncorrectData`, ending the PCZT session:
   hits. FVK and viewing-key derivation are reused; randomized verification keys,
   spend ownership, nullifiers, and commitments are still checked per action.
   Viewing keys are discarded before review, with FVK, IVK and OVK bytes zeroized.
-- The bundle command order is fixed:
-  `PCZT_HEADER`, then `PCZT_TRANSPARENT_INPUT`, then
-  `PCZT_TRANSPARENT_OUTPUT`, then `PCZT_ORCHARD_ACTION`, and for V6
-  transactions `PCZT_IRONWOOD_ACTION`.
+- Start every transaction with `PCZT_HEADER`, `PCZT_TRANSPARENT_INPUT`, then
+  `PCZT_TRANSPARENT_OUTPUT`. The remaining bundle commands depend on the version.
+  - V5 sends `PCZT_ORCHARD_ACTION`.
+  - V6 sends `PCZT_ORCHARD_ACTION` then `PCZT_IRONWOOD_ACTION`.
+  - V7 may omit both shielded commands when neither pool has actions.
+    Otherwise send both in the V6 order, with count zero for an absent pool.
+    Next send `PCZT_PQ_INPUT` if spending PQ coins. Always end with
+    `PCZT_PQ_OUTPUT`, including count zero on a shielded-only transaction.
 - `PCZT_HEADER` is sent exactly once and contains only the `Pczt` header and
   `common::Global` fields.
 - `PCZT_TRANSPARENT_INPUT` and `PCZT_TRANSPARENT_OUTPUT` are always sent. Use
   count `0` when either transparent section is empty.
-- `PCZT_ORCHARD_ACTION` is always sent. Use Orchard action count `0` when the
-  transaction has no Orchard actions.
-- `PCZT_IRONWOOD_ACTION` is always sent for a V6 transaction, and only for one.
-  Use Ironwood action count `0` when the transaction has no Ironwood actions;
-  omitting the command leaves a V6 transaction unsignable, because V6 defers the
-  user review to Ironwood finalization. See "Empty Ironwood bundle" below.
+- A shielded command with no actions consists of a single count of zero.
+  Once the Orchard section starts, V6 and V7 require the Ironwood command.
 - `P1_FIRST`, `P1_NEXT`, and `P1_LAST` frame the APDU packet sequence for one
   `PCZT_*` command.
 - A one-packet command uses `P1_FIRST`.
@@ -52,8 +52,8 @@ packet with `IncorrectData`, ending the PCZT session:
   command**. For V5 transactions this is the last packet of
   `PCZT_ORCHARD_ACTION`. For V6 transactions this is the last packet of
   `PCZT_IRONWOOD_ACTION`; the last `PCZT_ORCHARD_ACTION` packet must use
-  `P2_PCZT_CONTINUE` instead. Signing commands are accepted only after this
-  marker.
+  `P2_PCZT_CONTINUE` instead. For V7 transactions this is the last packet of
+  `PCZT_PQ_OUTPUT`. Signing commands are accepted only after this marker.
 - Small neighboring fields may be grouped into one APDU packet.
 - Large `Vec<u8>` fields are sent as their own APDU packet sequence. The first
   packet contains the CompactSize byte length followed by field bytes. If the
@@ -85,9 +85,11 @@ packet with `IncorrectData`, ending the PCZT session:
   shielding into four notes, for instance, fits beside a couple of dozen
   transparent inputs but not beside 32, and one recipient whose address cannot be
   checked, beside five change notes, fits beside 31 transparent inputs. A
-  payload combining them past what the heap can hold is refused with
-  `NotEnoughMemorySpace` — at a shielded action count packet when the remaining
-  actions would not fit, or before the review when its screens would not. Before
+  shielded action count that cannot fit returns `NotEnoughMemorySpace`.
+  Before offering approval, the device checks that a PQ spend can allocate its
+  signing state with all inputs and outputs retained. If that allocation or the
+  review screens cannot fit, it shows the refused-output screen and returns
+  `Deny` when dismissed. Signing reuses the space freed by review. Before
   the review is built, the heap must hold every block it allocates as one free
   block, which the first-fit allocator then serves in any order. A
   few allocations made while parsing an action, such as encoding a shielded
@@ -130,16 +132,23 @@ Single packet:
   - `coin_type u32`
   - `tx_modifiable u8`
 
-The app accepts a `consensus_branch_id` only if it is a consensus branch id defined by the protocol
-(Sprout's `0`, then Overwinter through NU8) and rejects any other value, ending the session with
-`SW_INVALID_TRANSACTION`. The transaction version must also be one that branch carries — V5 from
-NU5, V6 from NU6.3 — so a V6 transaction under NU5, or any version under Sprout's `0`, is refused the
-same way: the network could never mine it.
+For known consensus branches the app requires a transaction version the branch supports.
+V5 starts at NU5, V6 at NU6.3 and V7 at NU8. A mismatch, including any of these versions
+under Sprout (ID zero), ends the session with `SW_INVALID_TRANSACTION`.
+
+For an unfamiliar `consensus_branch_id`, the app applies NU8 rules, including the ban on
+net deposits to Orchard. It still requires a supported transaction version, version group
+and PCZT revision. Every hash uses the exact ID supplied by the host. The device cannot
+check which branch is active or whether an upgrade changed the meaning of a supported
+format. The host must verify compatibility before requesting a signature. A change to
+transaction encoding, review semantics or signature hashing may require an app update.
 
 The PCZT version field encodes the PCZT wire-format revision:
 
 - Version `1` is required for V5 (Orchard) transactions.
 - Version `2` is required for V6 (Ironwood) transactions.
+- Version `3` is required for V7 (ZIP 248) transactions. `fallback_lock_time` is still sent: V7 moves
+  the lock time into the transparent bundle, which commits to it when it has inputs.
 
 The app rejects a mismatch between the PCZT version and the transaction version.
 
@@ -250,7 +259,7 @@ action is accepted:
 
 - `rk` is recomputed from the signing key selected by `zip32_derivation` and the
   disclosed `alpha`.
-- A real spend's `alpha` must be non-zero: a zero `alpha` would publish the account's
+- Every device-signed action needs a nonzero `alpha`. Zero would publish the account's
   own `ak` as `rk`.
 - `cv_net` must match `ValueCommitment(spend_value - value, rcv)`.
 - `spend_recipient` must derive from the signing Orchard FVK's external or
@@ -261,17 +270,18 @@ action is accepted:
   the decrypted value and raw Orchard receiver must match `value` and
   `recipient`. One that does not is rejected, at the review (see "Refused
   shielded outputs").
-- A zero-valued output is settled by its commitment alone, before any
-  decryption: the app recomputes the Orchard note commitment from `recipient`,
-  `value == 0`, the action nullifier used as `rho`, and output `rseed`, accepts
-  the output as a dummy when it equals `cmx`, and rejects it otherwise, at the
-  review. A zero-valued output is never decrypted, so it is never shown, even
-  when it pays a third party with a memo, nor counted as change.
+- For a zero-valued output the app recomputes the note commitment from
+  `recipient`, zero, the action nullifier used as `rho`, and output `rseed`.
+  The commitment must match `cmx`. The app never decrypts, displays or counts
+  this output as change. The V7 receiver check below also applies to it.
 - The trailer's `value_sum` must equal the spends minus the outputs. Under a
-  consensus branch at or after NU6.3, in V5 as in V6, it must also be
+  consensus branch at or after NU6.3, in V5, V6 and V7, it must also be
   nonnegative: ZIP 258 lets no value enter the Orchard pool.
 
-Dummy spends are not represented by this compact APDU subset.
+For V7, a nonzero Orchard output must decrypt as internal change and return
+to that action's spent receiver. External shielded payments go to Ironwood
+([ZIP 326](https://zips.z.cash/zip-0326)). A zero-value input paired with
+Orchard change needs a device signature. Pure padding uses a host signature.
 
 ### Refused shielded outputs
 
@@ -304,8 +314,8 @@ account, so its failure is not answered on the action:
   revealed the same way, beside the recipients: the value it carries becomes
   public, so its amount, `Public (transparent)` and its account are shown rather
   than hidden as change.
-- Where the review would start, at the Orchard trailer in V5 or the
-  Ironwood trailer in V6, the app shows `Transaction cannot be verified` in its
+- Where the review would start, at the Orchard trailer in V5, the
+  Ironwood trailer in V6 or the final PQ output packet in V7, the app shows `Transaction cannot be verified` in its
   place. Both of its buttons reject: the screen answers `Deny`, like a rejected
   review, and the home screen comes back.
 - An output with a declared account is checked as described under the output
@@ -453,7 +463,7 @@ account's keys are derived:
 
 ## PCZT_IRONWOOD_ACTION
 
-Sent only for V6 transactions. The per-action wire layout is identical to
+Sent for V6 and for V7 with a shielded section. The per-action wire layout is identical to
 `PCZT_ORCHARD_ACTION` — the same packet types in the same order.
 
 Packet sequence:
@@ -473,9 +483,16 @@ Packet sequence:
    - `anchor [u8; 32]` — committed to the Ironwood authorizing-data digest;
      not included in the txid sighash
 
-The last APDU packet of the bundle trailer carries `P2_PCZT_FINISHED`,
+In V6 the last APDU packet of the bundle trailer carries `P2_PCZT_FINISHED`,
 triggering the device review screen and enabling signing commands. An empty
 bundle has no trailer, so its count packet carries the marker instead.
+In V7, a disabled spend or output side of a shielded bundle must have zero
+value in every action. Each transaction needs both an input and an output.
+Each side can be supplied by a legacy or PQ transparent entry or enabled by
+a nonempty shielded bundle. Empty bundles contribute neither side.
+
+In V7 all shielded packets use `P2_PCZT_CONTINUE`. No signing is possible
+until the user approves the transaction on the final PQ output packet.
 
 ### Empty Ironwood bundle
 
@@ -536,10 +553,9 @@ validation. Rho, randomness, nullifier and commitment checks still run per actio
 
 The normalized spend authorizing scalar is retained only during validation,
 bound to the complete cached account path. The path is checked even on a cache
-hit and each real action verifies its own randomized key. A leading dummy action
-prepares the viewing-key cache without materializing the scalar: the first action
-that spends derives it, and the real actions after that reuse it instead of
-repeating the normalization. A bundle that spends nothing never derives one.
+hit and every action the device signs verifies its own randomized key. The
+first spend that needs the scalar derives it. In V7 this can be the zero-value
+input of a restricted change action, even before the first nonzero spend.
 The retained scalar uses wipe-on-drop storage and redacted debug formatting; it
 is discarded before user review and on parser reset or error. The account FVK
 follows the same lifetime and is zeroized when dropped. Both are held across the
@@ -556,3 +572,105 @@ basepoints.
 Computed randomized verification keys stay typed as compressed keys until their
 bytes are compared with the action's wire encoding. This does not add curve-point
 decoding or change the key comparison.
+
+## PCZT_PQ_OUTPUT
+
+Send `0x5A` as the last bundle command of every V7 transaction, even when the PQ output count
+is zero. Send a single zero count byte in that case. Empty packets return `WrongApduLength`
+and end the session. The command carries the post-quantum outputs of the transparent bundle (ZIP 248):
+
+- output count `CompactSize`, at most `14` minus the number of legacy transparent and retained shielded outputs
+- per output:
+  - 42 bytes: `value u64`, `format u8`, `scheme u8`, `commitment [u8; 32]`
+  - `key u8`: `0` to omit key details, or `1` to supply one of this device's Bonsai
+    keys, followed by `account u32` and `index u32` big-endian, the
+    key's public key (40 bytes) and its tag (32 bytes) from `INS_BONSAI_KEY`
+
+Outputs follow the count in the same packet and in later ones, each whole within one packet. Only
+format `0` with scheme `1` (Bonsai) is accepted. Each payment is shown on the review as a Revision 2
+`tu` unified address holding one PQ receiver (typecode `0x04`, data `scheme || commitment`), for the
+app's network. The last output runs the review, or the count itself if zero.
+Large V7 reviews can show the same fields in sections to fit device memory. The user must
+advance through every section and approve the final prompt. Rejecting any section ends the session.
+
+An output that names a key is accepted only if its tag shows this device set up that public key
+for that account and index, and its commitment is the key's single-key script, as for
+`PCZT_PQ_INPUT`. Otherwise the session ends with `SW_INVALID_TRANSACTION`. A valid tag lets the
+review show the account beside the `tu` address.
+
+Under the [proposed ZIP 333 and ZIP 374 rules](https://github.com/zcash/zips/pull/1585), the
+app treats a PQ transparent output as change if its scheme and commitment match a verified PQ
+input at external scope 0, key index 0. The input proves ownership even when the output omits
+key details. With no matching input, even a tagged output appears as a payment.
+
+The review hides this change alongside a normal payment. A deliberate payment back to the same
+spent receiver is indistinguishable from change. When all outputs are change or the transaction
+spends shielded funds, the review shows the public amount and account. The app allows one
+transparent change output across legacy and PQ transparent receivers, refuses a combination
+with shielded change and checks the change account before signing each input.
+
+V7 reviews all pools together. The fee equals legacy and PQ inputs minus
+legacy and PQ outputs, plus each shielded pool's signed balance (spends
+minus outputs). Both kinds of transparent input count as public funds.
+
+The ZIP 248 transaction ID commits to the header and two ordered maps.
+The effects map includes each present bundle, with type 0 for transparent
+(including PQ), 3 for Orchard and 4 for Ironwood, all variant 0. Each
+shielded entry commits to its action digests and flags. Anchors belong to
+authorizing data. The value pool delta map contains only nonzero balances,
+including the negative fee under type 5.
+
+Every signature covers this ID, all legacy input amounts and scripts, and
+the digest of all spent PQ coins. For `PCZT_SIGN_ORCHARD` and
+`PCZT_SIGN_IRONWOOD`, append the pool's type and variant, then the action's
+zero-based index within that pool as a little-endian `u16`. Count dummy
+actions when assigning indices. Each signed action has its own digest.
+
+In V7, every Orchard action must have matching spend and output receivers,
+including zero-value inputs and outputs. Ironwood has the same restriction
+when bit 2 of its flags is clear. The device remembers mismatches across all
+actions until it reads the flags in the trailer. A mismatch in a restricted
+bundle leads to a refusal screen in place of approval.
+
+A wallet withdrawing funds pairs the spent note with a zero-value output at
+the same receiver and uses a random note ciphertext. To return Orchard change,
+use a separate action at an internal receiver. Its input has zero value but
+belongs to the account. Supply the account's derivation path, randomized key,
+randomizer and note details so the device can verify ownership and the nullifier.
+Request a signature for this action as well as each nonzero spend. This also
+applies to restricted Ironwood change. Host-signed padding still gets no
+device signature. See [ZIP 326](https://zips.z.cash/zip-0326#spending-from-and-rebalancing-within-the-orchard-pool).
+
+`PCZT_SIGN_TRANSPARENT` appends the transparent bundle ID, then the input's outpoint,
+amount, script, sequence and two-byte index. Variant 0 allows `SIGHASH_ALL` only.
+
+## PCZT_PQ_INPUT
+
+Send `0x5B` for a V7 transaction that spends PQ coins, after
+the optional shielded section and before `PCZT_PQ_OUTPUT`, with `P2_PCZT_CONTINUE`. A transaction
+without PQ inputs skips it. It carries every PQ input, each a coin of one of this device's Bonsai
+keys:
+
+- input count `CompactSize`, from `1` to `32`
+- per input, 162 bytes:
+  - `prevout_txid [u8; 32]`, `prevout_index u32` little-endian
+  - `sequence u32` little-endian
+  - the spent coin, 42 bytes as in `PCZT_PQ_OUTPUT`
+  - `account u32` and `index u32`, big-endian: the Bonsai key holding the coin
+  - the key's public key, 40 bytes, and its tag, 32 bytes, from `INS_BONSAI_KEY`
+
+Inputs follow the count in the same packet and in later ones, each whole within one packet. The
+device refuses an input with `IncorrectData` unless its tag shows this device set up that public key
+for that account and index, and its coin is format `0`, scheme `1`, and commits to the key's
+single-key script (BLAKE2b-256 personalized by `ZcashIP273Script` over
+`0x28 || public key || OP_CHECKBONSAISIG 0xba`). So every PQ input is
+the device's own coin. PQ inputs are refused under swap.
+
+Every V7 signature covers the legacy input amounts and scripts. S.4b adds the spent PQ coins
+to that same digest. A wrong input value changes the fee and produces signatures the network refuses.
+
+After the review, each PQ input is signed with `PCZT_SIGN_PQ`, and the signature streams out over
+`PCZT_SIGN_PQ_PATH` and `PCZT_SIGN_PQ_NEXT`. See "Signing" in [BONSAI_APDU.md](./BONSAI_APDU.md).
+Finish reading each PQ signature through its empty terminator before
+starting another signature. The session ends when all legacy and PQ inputs
+and all real shielded spends have been signed.

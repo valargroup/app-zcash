@@ -13,12 +13,16 @@ from ragger.bip import (
     calculate_public_key_and_chaincode,
     pack_derivation_path,
 )
+from ragger.navigator import NanoNavigator, TouchNavigator
+from ragger.navigator.navigation_scenario import NavigationScenarioData, UseCase
 
 from application_client.pczt import (
     PCZT_DEFAULT_SEED_FINGERPRINT,
     PcztGlobal,
     PcztIronwoodBundle,
     PcztOrchardBundle,
+    PcztPqInput,
+    PcztPqOutput,
     PcztTransparentInput,
     PcztTransparentOutput,
     declared_output_account,
@@ -120,7 +124,17 @@ class InsType(IntEnum):
     PCZT_SIGN_ORCHARD = 0x57
     PCZT_IRONWOOD_ACTION = 0x58
     PCZT_SIGN_IRONWOOD = 0x59
+    PCZT_PQ_OUTPUT = 0x5A
+    # PQ inputs and their Bonsai signatures.
+    PCZT_PQ_INPUT = 0x5B
+    PCZT_SIGN_PQ = 0x5C
+    PCZT_SIGN_PQ_PATH = 0x5D
+    PCZT_SIGN_PQ_NEXT = 0x5E
     KEY_SWITCH = 0x5F
+    # Bonsai key setup. See docs/BONSAI_APDU.md.
+    BONSAI_KEY_SETUP = 0x60
+    BONSAI_TOP_LEAVES = 0x61
+    BONSAI_KEY = 0x62
     # Answered only by a build carrying the `heap_probe` cargo feature, which no released
     # application does. A build without it refuses this instruction, and a test relying on it
     # must treat that refusal as the expected answer rather than a failure.
@@ -130,6 +144,7 @@ class InsType(IntEnum):
 class GetVkMode(IntEnum):
     UFVK = 0x00
     ORCHARD_FVK = 0x01
+    ACCOUNT = 0x02
 
 
 class GetShieldedAddressMode(IntEnum):
@@ -182,6 +197,8 @@ class ApduResponse:
 class ZcashCommandSender:
     def __init__(self, backend: BackendInterface) -> None:
         self.backend = backend
+        self.stream_id = b""
+        self.page = 0
         self.tx_chunks: dict = {}
         self.trusted_inputs: list[bytes] = []
         self.pczt_transparent_inputs: list[PcztTransparentInput] = []
@@ -212,6 +229,37 @@ class ZcashCommandSender:
             p2=P2.P2_NONE,
             data=b"",
         )
+
+    def review_export(self, approve: bool = True) -> None:
+        device = self.backend.device
+        navigator = (NanoNavigator if device.is_nano else TouchNavigator)(self.backend, device, False)
+        scenario = NavigationScenarioData(device, self.backend, UseCase.ADDRESS_CONFIRMATION, approve)
+        validation = scenario.validation
+        if device.touchable and approve:
+            validation = validation[:-1]
+        navigator.navigate_until_text(
+            navigate_instruction=scenario.navigation,
+            validation_instructions=validation,
+            text=scenario.pattern,
+            screen_change_after_last_instruction=False,
+        )
+
+    def bonsai_key_setup(self, account: int, index: int, *, approve: bool = True) -> None:
+        """Starts setting up Bonsai key `index` of `account`."""
+        data = account.to_bytes(4, "big") + index.to_bytes(4, "big")
+        if max(account, index) >= 1 << 31:
+            self.backend.exchange(cla=CLA, ins=InsType.BONSAI_KEY_SETUP, p1=0, p2=0, data=data)
+            return
+        with self.backend.exchange_async(cla=CLA, ins=InsType.BONSAI_KEY_SETUP, p1=0, p2=0, data=data):
+            self.review_export(approve)
+
+    def bonsai_top_leaves(self) -> RAPDU:
+        """The next page of the key's top-tree leaves."""
+        return self.backend.exchange(cla=CLA, ins=InsType.BONSAI_TOP_LEAVES, p1=0, p2=0, data=b"")
+
+    def bonsai_key(self) -> RAPDU:
+        """The finished key's public key, upper siblings and tag."""
+        return self.backend.exchange(cla=CLA, ins=InsType.BONSAI_KEY, p1=0, p2=0, data=b"")
 
     def get_version(self) -> RAPDU:
         return self.backend.exchange(cla=CLA, ins=InsType.GET_VERSION, p1=P1.P1_FIRST, p2=P2.P2_NONE, data=b"")
@@ -257,7 +305,7 @@ class ZcashCommandSender:
         response: RAPDU,
         mode: GetVkMode,
         continue_response: bool = False,
-    ) -> RAPDU:
+    ) -> ApduResponse | RAPDU:
         if continue_response or mode != GetVkMode.UFVK or len(response.data) < 2:
             return response
 
@@ -505,7 +553,7 @@ class ZcashCommandSender:
         pczt_version: int | None = None,
     ) -> bytes:
         if pczt_version is None:
-            pczt_version = 2 if pczt_global.tx_version == 6 else 1
+            pczt_version = {6: 2, 7: 3}.get(pczt_global.tx_version, 1)
         payload = bytearray(b"PCZT")
         payload.extend(pczt_version.to_bytes(4, byteorder="little"))
         payload.extend(pczt_global.tx_version.to_bytes(4, byteorder="little"))
@@ -1045,6 +1093,64 @@ class ZcashCommandSender:
             data=b"",
         )
 
+    @staticmethod
+    def _build_pczt_pq_packets(entries: list[bytes]) -> list[bytes]:
+        """The count, then whole encoded entries, packed into as few APDUs as fit."""
+        packets = [bytearray(write_varint(len(entries)))]
+        for encoded in entries:
+            if len(packets[-1]) + len(encoded) > MAX_APDU_LEN:
+                packets.append(bytearray())
+            packets[-1].extend(encoded)
+        return [bytes(packet) for packet in packets]
+
+    def _send_pczt_pq_inputs(self, pq_inputs: list[PcztPqInput]) -> None:
+        packets = self._build_pczt_pq_packets([pq_input.serialize() for pq_input in pq_inputs])
+        for idx, packet in enumerate(packets):
+            self.backend.exchange(
+                cla=CLA,
+                ins=InsType.PCZT_PQ_INPUT,
+                p1=self._pczt_chunk_p1(idx, len(packets)),
+                p2=P2.P2_NONE,
+                data=packet,
+            )
+
+    def pczt_sign_pq(self, input_index: int) -> RAPDU:
+        """Starts the Bonsai signature of a PQ input. The reply is the top-tree leaf whose path the
+        device needs, as a big-endian u16."""
+        return self.backend.exchange(cla=CLA, ins=InsType.PCZT_SIGN_PQ, p1=0, p2=input_index, data=b"")
+
+    def pczt_sign_pq_path(self, chunk: bytes, more: bool) -> RAPDU:
+        """Sends part of the started signature's top path."""
+        return self.backend.exchange(cla=CLA, ins=InsType.PCZT_SIGN_PQ_PATH, p1=0x80 if more else 0, p2=0, data=chunk)
+
+    def pczt_sign_pq_next(self) -> RAPDU:
+        """The next part of the started signature, empty once it is all out."""
+        return self.backend.exchange(cla=CLA, ins=InsType.PCZT_SIGN_PQ_NEXT, p1=0, p2=0, data=b"")
+
+    @contextmanager
+    def _send_pczt_pq_outputs(
+        self,
+        pq_outputs: list[PcztPqOutput],
+    ) -> Generator[None, None, None]:
+        """Finish the v7 PCZT on the last PQ output packet and wait for review."""
+        packets = self._build_pczt_pq_packets([pq_output.serialize_output() for pq_output in pq_outputs])
+        for idx, packet in enumerate(packets[:-1]):
+            self.backend.exchange(
+                cla=CLA,
+                ins=InsType.PCZT_PQ_OUTPUT,
+                p1=self._pczt_chunk_p1(idx, len(packets)),
+                p2=P2.P2_NONE,
+                data=packet,
+            )
+        with self.backend.exchange_async(
+            cla=CLA,
+            ins=InsType.PCZT_PQ_OUTPUT,
+            p1=self._pczt_chunk_p1(len(packets) - 1, len(packets)),
+            p2=P2.P2_PCZT_FINISHED,
+            data=packets[-1],
+        ) as response:
+            yield response
+
     @contextmanager
     def send_pczt(
         self,
@@ -1054,7 +1160,10 @@ class ZcashCommandSender:
         orchard_bundle: PcztOrchardBundle | None = None,
         ironwood_bundle: PcztIronwoodBundle | None = None,
         pczt_version: int | None = None,
+        pq_outputs: list[PcztPqOutput] | None = None,
+        pq_inputs: list[PcztPqInput] | None = None,
     ) -> Generator[None, None, None]:
+        """Send both shielded sections together. V7 always reviews on the final PQ output packet."""
         self.trusted_inputs = []
         self.pczt_transparent_inputs = transparent_inputs
         self.pczt_transparent_outputs = transparent_outputs
@@ -1065,7 +1174,17 @@ class ZcashCommandSender:
             self.pczt_transparent_outputs,
         )
 
-        if ironwood_bundle is None:
+        if pczt_global.tx_version == 7 and (orchard_bundle is not None or ironwood_bundle is not None):
+            self._send_pczt_orchard_actions_sync(orchard_bundle or PcztOrchardBundle([], 0, 0, bytes(32)))
+            with self._send_pczt_ironwood_actions(ironwood_bundle or PcztIronwoodBundle([], 0, 0, bytes(32))):
+                pass
+
+        if pq_inputs:
+            self._send_pczt_pq_inputs(pq_inputs)
+        if pczt_global.tx_version == 7 or pq_outputs is not None:
+            with self._send_pczt_pq_outputs(pq_outputs or []) as response:
+                yield response
+        elif ironwood_bundle is None:
             if orchard_bundle is None:
                 orchard_bundle = PcztOrchardBundle(
                     actions=[],

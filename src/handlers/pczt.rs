@@ -16,6 +16,8 @@ fn are_pczt_signatures_done(ctx: &TxContext) -> bool {
     are_pczt_transparent_signatures_done(ctx)
         && ctx.pczt_parser.are_orchard_signatures_done()
         && ironwood_done
+        && ctx.pczt_parser.are_pq_signatures_done()
+        && !ctx.bonsai.is_signing()
 }
 
 fn reset_pczt_parser_after_error(ctx: &mut TxContext) {
@@ -250,6 +252,143 @@ pub fn handler_pczt_ironwood_action<'a>(
     finish_pczt_if_requested(ctx, finished)?;
 
     Ok(comm.begin_response())
+}
+
+/// The last PQ output packet triggers review, even when the count is zero.
+pub fn handler_pczt_pq_output<'a>(
+    command: Command<'a>,
+    ctx: &mut TxContext,
+    first: bool,
+    last: bool,
+    finished: bool,
+) -> Result<CommandResponse<'a>, AppSW> {
+    if first {
+        debug!("Start PCZT PQ output parsing");
+    }
+
+    // Copied: UI callbacks may reuse the SDK buffer during review.
+    let data = arrayvec::ArrayVec::<u8, 255>::try_from(command.get_data())
+        .map_err(|_| reset_pczt_parser_with_sw(ctx, AppSW::WrongApduLength))?;
+    let comm = command.into_comm();
+
+    if let Err(e) = ctx.pczt_parser.parse_pq_outputs(
+        &mut PcztParserCtx {
+            comm,
+            tx_state: &mut ctx.tx_signing_state,
+            tx_info: &mut ctx.tx_info,
+            hashers: &mut ctx.hashers,
+            swap_params: ctx.swap_params,
+        },
+        &data,
+        finished,
+    ) {
+        error!("Error parsing PCZT PQ output data: {:#?}", e);
+        return Err(map_pczt_parser_error(ctx, e));
+    }
+
+    if last && !ctx.pczt_parser.is_pq_outputs_finished() {
+        error!("PCZT PQ output data ended before all outputs were parsed");
+        return Err(reset_pczt_parser_with_sw(ctx, AppSW::WrongApduLength));
+    }
+
+    finish_pczt_if_requested(ctx, finished)?;
+
+    Ok(comm.begin_response())
+}
+
+/// Parses the PQ inputs of a v7 transaction, the stage between its transparent outputs and its PQ
+/// outputs.
+// See `handler_pczt_sign_pq`.
+#[inline(never)]
+pub fn handler_pczt_pq_input<'a>(
+    command: Command<'a>,
+    ctx: &mut TxContext,
+    first: bool,
+    last: bool,
+) -> Result<CommandResponse<'a>, AppSW> {
+    if first {
+        debug!("Start PCZT PQ input parsing");
+    }
+    let data = arrayvec::ArrayVec::<u8, 255>::try_from(command.get_data())
+        .map_err(|_| reset_pczt_parser_with_sw(ctx, AppSW::WrongApduLength))?;
+    let comm = command.into_comm();
+
+    if let Err(e) = ctx.pczt_parser.parse_pq_inputs(
+        &mut PcztParserCtx {
+            comm,
+            tx_state: &mut ctx.tx_signing_state,
+            tx_info: &mut ctx.tx_info,
+            hashers: &mut ctx.hashers,
+            swap_params: ctx.swap_params,
+        },
+        &data,
+    ) {
+        error!("Error parsing PCZT PQ input data: {:#?}", e);
+        return Err(map_pczt_parser_error(ctx, e));
+    }
+
+    if last && !ctx.pczt_parser.is_pq_inputs_finished() {
+        error!("PCZT PQ input data ended before all inputs were parsed");
+        return Err(reset_pczt_parser_with_sw(ctx, AppSW::WrongApduLength));
+    }
+
+    Ok(comm.begin_response())
+}
+
+/// Starts the Bonsai signature of PQ input `input_index` of the approved PCZT, and replies with the
+/// top-tree leaf whose path the host sends next, as a big-endian u16. The signature itself follows
+/// over `INS_PCZT_SIGN_PQ_PATH` and `INS_PCZT_SIGN_PQ_NEXT`.
+// Not inlined: `handle_apdu`'s frame is on the stack for every command, Orchard signing included.
+#[inline(never)]
+pub fn handler_pczt_sign_pq<'a>(
+    command: Command<'a>,
+    ctx: &mut TxContext,
+    input_index: usize,
+) -> Result<CommandResponse<'a>, AppSW> {
+    use crate::tx::check_change_returns_to_pq_account;
+
+    if !command.get_data().is_empty() {
+        return Err(reset_pczt_parser_with_sw(ctx, AppSW::WrongApduLength));
+    }
+    let request = ctx
+        .pczt_parser
+        .pq_signing_request(&ctx.tx_info, input_index)
+        .map_err(|sw| reset_pczt_parser_with_sw(ctx, sw))?;
+    check_change_returns_to_pq_account(&ctx.tx_info, request.account)
+        .map_err(|sw| reset_pczt_parser_with_sw(ctx, sw))?;
+
+    let leaf = ctx
+        .bonsai
+        .begin_signing(
+            request.account,
+            request.index,
+            &request.public_key,
+            &request.digest,
+        )
+        .map_err(|sw| reset_pczt_parser_with_sw(ctx, sw))?;
+    ctx.pczt_parser.note_pq_signed(input_index);
+    let mut response = command.into_response();
+    response.append(&leaf.to_be_bytes())?;
+    Ok(response)
+}
+
+/// Only the empty response after the last signature chunk completes a PQ input.
+#[inline(never)]
+pub fn handler_pczt_sign_pq_next<'a>(
+    command: Command<'a>,
+    ctx: &mut TxContext,
+    buffer: &mut crate::bonsai::SignatureBuffer,
+) -> Result<CommandResponse<'a>, AppSW> {
+    let response =
+        crate::handlers::bonsai::handler_pczt_sign_pq_next(command, &mut ctx.bonsai, buffer)?;
+    // A host may stop before the empty terminator. Count release from the first
+    // verified chunk so a swap approval cannot be reused for a new header.
+    ctx.note_signature_released();
+    if are_pczt_signatures_done(ctx) {
+        ctx.set_finished();
+        ctx.pczt_parser.reset();
+    }
+    Ok(response)
 }
 
 pub fn handler_pczt_sign_transparent<'a>(
