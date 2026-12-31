@@ -233,3 +233,4 @@ impl TryFrom<u8> for P2ShieldedAddrMode {
 pub const OVERWINTERED_FLAG: u32 = 0x8000_0000;
 pub const V6_TX_VERSION: u32 = 6;
 pub const V6_VERSION_GROUP_ID: u32 = 0xD884B698;
+pub const INS_DELEGATE_VOTE: u8 = 0x5A;

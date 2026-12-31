@@ -120,6 +120,7 @@ class InsType(IntEnum):
     PCZT_SIGN_ORCHARD = 0x57
     PCZT_IRONWOOD_ACTION = 0x58
     PCZT_SIGN_IRONWOOD = 0x59
+    DELEGATE_VOTE = 0x5A
     KEY_SWITCH = 0x5F
     # Answered only by a build carrying the `heap_probe` cargo feature, which no released
     # application does. A build without it refuses this instruction, and a test relying on it

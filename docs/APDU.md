@@ -456,6 +456,21 @@ must be the one this action spends from; otherwise the command returns
 binding as on the Orchard and transparent signing paths, and an Ironwood output
 decrypting under the internal viewing key is change just as an Orchard one is.
 
+## INS_DELEGATE_VOTE
+
+Send one command with INS `0x5A`, P1 and P2 zero and 140 data bytes.
+The device supports account zero and refuses swaps. The payload contains
+`ZV01`, the build's coin type and account as little-endian u32s, a nonzero
+canonical 32-byte randomizer, the 32-byte round ID, the 32-byte vote
+authority commitment and the 32-byte TX1 digest.
+
+Approval returns a 64-byte randomized RedPallas signature on the exact
+112 bytes `ZcashVoteAuthV1!` followed by the round, commitment and digest.
+The device never signs the last field by itself. The wallet and vote
+chain check the signature against the randomized key in the delegation
+proof. The device displays the commitment and cannot identify its owner
+or independently verify note eligibility.
+
 ## INS_KEY_SWITCH
 
 A prototype. Prepares a key switch, or builds, shows and approves the transaction that makes one: it
