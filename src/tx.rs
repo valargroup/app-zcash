@@ -14,6 +14,7 @@ use ledger_device_sdk::log::error;
 
 use crate::AppSW;
 use crate::consts::UNHARDENED_MASK;
+use crate::handlers::key_switch::KeySwitchState;
 use crate::parser::orchard_decipher::{OrchardDecipherKeys, OwnAccountKeys};
 use crate::parser::personalization::ZCASH_IRONWOOD_HASH_PERSONALIZATION;
 use crate::parser::personalization::{
@@ -401,6 +402,8 @@ pub struct TxContext<'a> {
     pub legacy_output_parser: LegacyOutputParser,
     pub vk_response: Option<PendingVkResponse>,
     pub is_vk_display_finished: bool,
+    /// Not transaction state: [`TxContext::reset`] keeps it.
+    pub key_switch: KeySwitchState,
     /// Swap parameters if running in swap mode.
     /// Used to validate the transaction against the Exchange's request.
     pub swap_params: Option<&'a CreateTxParams>,
@@ -438,6 +441,7 @@ impl<'s> TxContext<'s> {
             addr_of_mut!((*ptr).legacy_output_parser).write(LegacyOutputParser::new());
             addr_of_mut!((*ptr).vk_response).write(None);
             addr_of_mut!((*ptr).is_vk_display_finished).write(false);
+            addr_of_mut!((*ptr).key_switch).write(KeySwitchState::default());
             addr_of_mut!((*ptr).swap_params).write(swap_params);
             addr_of_mut!((*ptr).has_released_signature).write(false);
         }

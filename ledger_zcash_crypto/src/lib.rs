@@ -1,4 +1,6 @@
 #![no_std]
+// Builds the hash that Bonsai spends its time in for speed, in an app that is built for size.
+#![feature(optimize_attribute)]
 #![cfg_attr(test, feature(custom_test_frameworks))]
 #![cfg_attr(test, no_main)]
 #![cfg_attr(test, test_runner(ledger_device_sdk::testing::sdk_test_runner))]
@@ -7,6 +9,7 @@
 extern crate alloc;
 
 pub mod blake2b;
+pub mod bonsai;
 mod bytes;
 pub mod ff1;
 mod hashtocurve;
@@ -415,6 +418,15 @@ pub fn prf_expand_orchard_nk(sk: &[u8; 32]) -> Result<Zeroizing<[u8; PRF_EXPAND_
 /// Computes `PrfExpand::ORCHARD_RIVK.with(sk)`.
 pub fn prf_expand_orchard_rivk(sk: &[u8; 32]) -> Result<Zeroizing<[u8; PRF_EXPAND_BYTES]>, Error> {
     prf_expand_with_domain_separator(sk, ORCHARD_RIVK_DOMAIN_SEPARATOR)
+}
+
+/// Computes `PRF^expand_key([domain_separator] || inputs)` for a caller with its own separator.
+pub fn prf_expand(
+    key: &[u8; 32],
+    domain_separator: u8,
+    inputs: &[&[u8]],
+) -> Result<Zeroizing<[u8; PRF_EXPAND_BYTES]>, Error> {
+    prf_expand_with_domain_separator_and_inputs(key, domain_separator, inputs)
 }
 
 /// Computes `PrfExpand::ORCHARD_RIVK_INTERNAL.with(rivk, ak, nk)`.

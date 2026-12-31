@@ -45,6 +45,8 @@ pub const ORCHARD_OUT_CIPHERTEXT_SIZE: usize = ORCHARD_OUT_PLAINTEXT_SIZE + ORCH
 pub const ORCHARD_RAW_ADDRESS_SIZE: usize = 43;
 
 const HASH_SIZE: usize = 32;
+/// The first byte of ZIP 302's empty memo, whose other bytes are zero.
+const EMPTY_MEMO_TAG: u8 = 0xf6;
 const DIVERSIFIER_SIZE: usize = 11;
 const VALUE_SIZE: usize = 8;
 const NOTE_VALUE_OFFSET: usize = 1 + DIVERSIFIER_SIZE;
@@ -52,6 +54,7 @@ const RSEED_OFFSET: usize = NOTE_VALUE_OFFSET + VALUE_SIZE;
 const L_ORCHARD_BASE: usize = 255;
 const NOTE_COMMITMENT_MESSAGE_BITS: usize = 32 * 8 + 32 * 8 + 64 + L_ORCHARD_BASE + L_ORCHARD_BASE;
 const PRF_OCK_ORCHARD_PERSONALIZATION: [u8; 16] = *b"Zcash_Orchardock";
+const PRF_OCK_JOINSPLIT_PERSONALIZATION: [u8; 16] = *b"Zcash_IrnJSplOck";
 const KDF_ORCHARD_PERSONALIZATION: [u8; 16] = *b"Zcash_OrchardKDF";
 const NOTE_COMMITMENT_PERSONALIZATION: &str = "z.cash:Orchard-NoteCommit";
 
@@ -302,6 +305,19 @@ fn spend_nullifier_inner(
     Ok(extract_p_pallas(&nullifier_point).to_repr())
 }
 
+/// What an input of a key switch's Orchard proof reveals in place of a nullifier when its note, with
+/// `rho` and `rseed`, has no value: `Extract_P([psi] K^Orchard)`. The proof doesn't look for such a
+/// note in the tree, so its nullifier could be chosen to be that of someone else's note.
+#[inline(never)]
+pub fn unused_orchard_input(
+    rho: &[u8; HASH_SIZE],
+    rseed: &[u8; HASH_SIZE],
+) -> Result<[u8; HASH_SIZE], Error> {
+    let psi = pallas_scalar_from_repr(*orchard_psi(rseed, &pallas_base_from_repr(*rho)?)?)?;
+    let point = pallas_basepoint_mul(Basepoint::Nullifier, &scalar_bytes_be(&psi))?;
+    Ok(extract_p_pallas(&point_from_sdk_point(&point)?).to_repr())
+}
+
 #[inline(never)]
 pub fn note_commitment_bytes(
     raw_address: &[u8; ORCHARD_RAW_ADDRESS_SIZE],
@@ -340,7 +356,8 @@ fn try_output_recovery_with_ovk(
         return Ok(None);
     }
 
-    let ock = Zeroizing::new(prf_ock_orchard(
+    let ock = Zeroizing::new(prf_ock(
+        PRF_OCK_ORCHARD_PERSONALIZATION,
         ovk,
         &action.cv_net,
         &action.compact.cmx,
@@ -609,7 +626,8 @@ fn parse_and_validate_note_plaintext(
 /// an output opening under the account's OVK as well adds nothing. Results are discarded.
 #[inline(never)]
 pub fn mirror_ovk_attempt(ovk: &[u8; HASH_SIZE], action: &OrchardActionCiphertext<'_>) {
-    let Ok(ock) = prf_ock_orchard(
+    let Ok(ock) = prf_ock(
+        PRF_OCK_ORCHARD_PERSONALIZATION,
         ovk,
         &action.cv_net,
         &action.compact.cmx,
@@ -717,18 +735,20 @@ pub fn complete_recognition_work(
     work.done = RecognitionWork::ALL;
 }
 
-fn prf_ock_orchard(
+/// The key of an output's `out_ciphertext`. `bound` is what the pool binds it to beside the output:
+/// an action's value commitment, or the note's `rho` in a JoinSplit, which has none.
+fn prf_ock(
+    mut personalization: [u8; 16],
     ovk: &[u8; HASH_SIZE],
-    cv: &[u8; HASH_SIZE],
+    bound: &[u8; HASH_SIZE],
     cmx: &[u8; HASH_SIZE],
     ephemeral_key: &[u8; HASH_SIZE],
 ) -> Result<[u8; HASH_SIZE], Error> {
-    let mut personalization = PRF_OCK_ORCHARD_PERSONALIZATION;
     let mut output = [0u8; HASH_SIZE];
 
     let mut blake2b = Blake2b_256::new_with_salt_and_perso(None, Some(&mut personalization))?;
     blake2b.update(ovk)?;
-    blake2b.update(cv)?;
+    blake2b.update(bound)?;
     blake2b.update(cmx)?;
     blake2b.update(ephemeral_key)?;
     blake2b.finalize(&mut output)?;
@@ -774,6 +794,18 @@ fn chacha20poly1305_decrypt<const PLAINTEXT_SIZE: usize>(
             tag.into(),
         )
         .is_ok()
+}
+
+/// Encrypts `message` in place, all but its last [`ORCHARD_AEAD_TAG_SIZE`] bytes, which get the tag.
+fn chacha20poly1305_encrypt(key: &[u8; HASH_SIZE], message: &mut [u8]) -> Result<(), Error> {
+    let (plaintext, tag) = message
+        .split_last_chunk_mut::<ORCHARD_AEAD_TAG_SIZE>()
+        .ok_or(Error::OutOfMemory)?;
+    let made = ChaCha20Poly1305::new(key.into())
+        .encrypt_inout_detached((&[0u8; 12]).into(), &[], plaintext.into())
+        .map_err(|_| Error::OutOfMemory)?;
+    tag.copy_from_slice(&made);
+    Ok(())
 }
 
 fn chacha20_decrypt_compact(
@@ -993,6 +1025,74 @@ pub(crate) fn orchard_note_commitment_v3(
 
     let g_d = crate::diversify_hash_ledger(&diversifier)?;
     note_commitment_v3(&g_d, &pk_d, value, &rho, rseed)
+}
+
+/// An output of a JoinSplit as it goes on chain. It is large for a stack, so [`joinsplit_output`] makes
+/// it in place.
+pub struct JoinSplitOutput {
+    pub cmx: [u8; HASH_SIZE],
+    pub ephemeral_key: [u8; HASH_SIZE],
+    pub enc_ciphertext: [u8; ORCHARD_ENC_CIPHERTEXT_SIZE],
+    pub out_ciphertext: [u8; ORCHARD_OUT_CIPHERTEXT_SIZE],
+}
+
+impl JoinSplitOutput {
+    /// The place for one.
+    pub const EMPTY: Self = Self {
+        cmx: [0; HASH_SIZE],
+        ephemeral_key: [0; HASH_SIZE],
+        enc_ciphertext: [0; ORCHARD_ENC_CIPHERTEXT_SIZE],
+        out_ciphertext: [0; ORCHARD_OUT_CIPHERTEXT_SIZE],
+    };
+}
+
+/// Makes the V3 note of `value` to `raw_address` under `rseed` and `rho` into the empty `output`,
+/// encrypted to that address with the empty memo (ZIP 302), and to the sender so that `ovk` recovers
+/// it. What an error leaves there is no output.
+#[inline(never)]
+pub fn joinsplit_output(
+    output: &mut JoinSplitOutput,
+    ovk: &[u8; HASH_SIZE],
+    raw_address: &[u8; ORCHARD_RAW_ADDRESS_SIZE],
+    value: u64,
+    rho: &[u8; HASH_SIZE],
+    rseed: &[u8; HASH_SIZE],
+) -> Result<(), Error> {
+    let rho_base = pallas_base_from_repr(*rho)?;
+    let esk = orchard_esk(rseed, &rho_base)?;
+    let diversifier: &[u8; DIVERSIFIER_SIZE] = raw_address
+        .first_chunk()
+        .ok_or(Error::MalformedPallasPoint)?;
+    let pk_d: &[u8; HASH_SIZE] = raw_address
+        .last_chunk()
+        .ok_or(Error::MalformedPallasPoint)?;
+    let pk_d_point =
+        validated_nonidentity_pallas_point(pk_d)?.ok_or(Error::MalformedPallasPoint)?;
+
+    let shared_secret = Zeroizing::new(key_agreement_with_point(&esk, pk_d_point)?);
+    let g_d = crate::DiversifiedBase::derive(diversifier)?;
+    output.ephemeral_key = key_agreement_with_point(&esk, g_d.to_validated_point()?)?;
+    output.cmx = note_commitment_v3(&g_d.to_bytes(), pk_d, value, &rho_base, rseed)?;
+
+    output.out_ciphertext[..HASH_SIZE].copy_from_slice(pk_d);
+    output.out_ciphertext[HASH_SIZE..ORCHARD_OUT_PLAINTEXT_SIZE].copy_from_slice(&*esk);
+    let ock = Zeroizing::new(prf_ock(
+        PRF_OCK_JOINSPLIT_PERSONALIZATION,
+        ovk,
+        rho,
+        &output.cmx,
+        &output.ephemeral_key,
+    )?);
+    chacha20poly1305_encrypt(&ock, &mut output.out_ciphertext)?;
+
+    let note = &mut output.enc_ciphertext;
+    note[0] = NOTE_VERSION_IRONWOOD;
+    note[1..NOTE_VALUE_OFFSET].copy_from_slice(diversifier);
+    note[NOTE_VALUE_OFFSET..RSEED_OFFSET].copy_from_slice(&value.to_le_bytes());
+    note[RSEED_OFFSET..ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE].copy_from_slice(rseed);
+    note[ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE] = EMPTY_MEMO_TAG;
+    let k_enc = Zeroizing::new(kdf_orchard(&shared_secret, &output.ephemeral_key)?);
+    chacha20poly1305_encrypt(&k_enc, note)
 }
 
 #[inline(never)]

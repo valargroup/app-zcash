@@ -77,7 +77,7 @@ use crate::zip32::{
 };
 
 use super::reader::{ByteReader, ReadBytesExt};
-use super::{ParserError, finalize_and_log_hash, ok};
+use super::{ParserError, ParserSourceError, finalize_and_log_hash, ok};
 
 mod common;
 mod ironwood;
@@ -274,7 +274,7 @@ enum OutputKind {
 
 /// A receiver of the unified address the user entered.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum UserReceiver {
+pub(crate) enum UserReceiver {
     P2pkh([u8; UA_TRANSPARENT_RECEIVER_LEN]),
     P2sh([u8; UA_TRANSPARENT_RECEIVER_LEN]),
     Sapling([u8; UA_SHIELDED_RECEIVER_LEN]),
@@ -302,7 +302,7 @@ impl UserReceiver {
 }
 
 /// Receivers of the user's unified address other than the paid one, in ascending typecode order.
-type UserAddressReceivers = ArrayVec<UserReceiver, UA_MAX_TRANSPORTED_RECEIVERS>;
+pub(crate) type UserAddressReceivers = ArrayVec<UserReceiver, UA_MAX_TRANSPORTED_RECEIVERS>;
 
 /// What the output extension block declared.
 #[derive(Default, Debug)]
@@ -514,6 +514,31 @@ fn user_unified_address(
     // The encoder allocates the string and its jumbled copies without a way to report failure.
     ensure_heap_headroom(USER_ADDRESS_ENCODE_HEAP_HEADROOM).map_err(ParserError::from_sw)?;
     Ok(address.encode(&network))
+}
+
+/// The user address receivers in the extension block of a shielded output, which may have nothing
+/// else.
+pub(crate) fn parse_user_address_extension(
+    block: &[u8],
+) -> Result<Option<UserAddressReceivers>, ParserError> {
+    let extensions = parse_output_extensions(&mut ByteReader::new(block), OutputKind::Shielded)?;
+    if extensions.account.is_some() {
+        return Err(ParserError::from_str("An account beside a user address"));
+    }
+    Ok(extensions.user_address)
+}
+
+/// The unified address of the Orchard receiver `paid` and the other `receivers`.
+pub(crate) fn encode_user_address(
+    receivers: &UserAddressReceivers,
+    paid: [u8; UA_SHIELDED_RECEIVER_LEN],
+) -> Result<String, AppSW> {
+    user_unified_address(receivers, UserReceiver::Orchard(paid), ZCASH_NETWORK).map_err(|error| {
+        match error.source {
+            ParserSourceError::AppSW(status) => status,
+            _ => AppSW::IncorrectData,
+        }
+    })
 }
 
 /// Another seed account's ZIP 32 path, keeping the source's purpose and coin type (no cross-network

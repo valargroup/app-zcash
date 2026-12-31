@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Prototype: build and show a wallet's request to move account 0's Ironwood or Orchard notes to
+  addresses of its Bonsai (post-quantum) key (`INS_KEY_SWITCH`, `0x5F`), then have the "Zcash Prover"
+  app prove it. The transaction format is the one planned for NU9 and may still change. A Nano X
+  refuses the request, since its RAM is too small for the proof
+
 ## 3.12.0
 
 - Accept the NU8 consensus branch id (`0x42e13092`). V5 and V6 transactions sign under it as under
