@@ -135,24 +135,28 @@ pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, Ap
             ));
         }
     }
-    for (i, output) in review.outputs.iter().enumerate() {
-        let name = match output.scope {
-            Some(Scope::Internal) => "Keep",
-            Some(Scope::External) => "Pay yourself",
-            // The checks refuse a key switch that pays someone else.
-            None => return Err(AppSW::TechnicalProblem),
-        };
+    let (mut paid, mut kept) = (0, 0);
+    for output in &review.outputs {
+        // An address of the account that no wallet shows its user would tell them nothing.
+        if output.scope == Some(Scope::Internal) {
+            kept += output.value;
+            continue;
+        }
+        paid += 1;
         rows.push((
-            try_format(format_args!("{} (output {})", name, i + 1))?,
+            try_format(format_args!("Pay yourself (output {paid})"))?,
             format_zec_amount(output.value)?,
         ));
-        // An address of the account that no wallet shows its user tells them nothing.
-        if output.scope == Some(Scope::External) {
-            rows.push((
-                try_format(format_args!("Output {} address", i + 1))?,
-                encode_address(output)?,
-            ));
-        }
+        rows.push((
+            try_format(format_args!("Output {paid} address"))?,
+            encode_address(output)?,
+        ));
+    }
+    if kept > 0 {
+        rows.push((
+            try_format(format_args!("Moved to new keys"))?,
+            format_zec_amount(kept)?,
+        ));
     }
     rows.push((
         try_format(format_args!("Fees"))?,

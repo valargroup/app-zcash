@@ -539,6 +539,7 @@ takes over the link with a protocol of its own
 three seconds, when that app is up. When the proof is done or refused, the Zcash
 app closes.
 
+A key switch's review has its outputs for change as one amount, "Moved to new keys".
 A payment is reviewed as every other one is: its change is shown only when it pays nothing else.
 With the user address receivers of an output, an empty list if the address has only the paid one,
 the app shows the whole address that the user entered. Without them, an address of someone else

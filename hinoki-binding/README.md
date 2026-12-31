@@ -72,7 +72,7 @@ The rest is the proof's arithmetic, from the bottom up:
 | The ring switch and the trace packing | `ring_stage.c`, `trace_stage.c` |
 | The opening | `open_weights.c`, `open_stage.c` |
 
-Each stage's header says what halo2's prover keeps in memory and how the stage here does without it. Where a comment says "as halo2's `fold`", that is a function in `crates/hinoki` of [zakura-core/common](https://github.com/zakura-core/common/tree/18b3a519bfa398097485f03e39470a23138e93bd/crates/hinoki/src), at the commit whose proof the app makes.
+Each stage's header says what halo2's prover keeps in memory and how the stage here does without it. Where a comment says "as halo2's `fold`", that is a function in `crates/hinoki` of [zakura-core/common](https://github.com/zakura-core/common/tree/083e57e692feafe8e07011faf296d0e7ba94ece2/crates/hinoki/src), at the commit whose proof the app makes.
 
 ## Layout
 

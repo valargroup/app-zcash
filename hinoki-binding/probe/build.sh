@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 export RUSTFLAGS=
 # build.rs builds the app's C with a flag that only Clang has.
 export CC=${CC:-clang}
-./checkout.sh halo2 zakura-core/common 18b3a519bfa398097485f03e39470a23138e93bd probe/halo2.patch \
+./checkout.sh halo2 zakura-core/common 083e57e692feafe8e07011faf296d0e7ba94ece2 probe/halo2.patch \
     /crates/hinoki/src
 (cd probe && cargo +1.97.1 build --release 2>&1 | grep -E "^error|^warning|Finished" -A8 >&2)
 probe/target/release/hinoki-probe export data
