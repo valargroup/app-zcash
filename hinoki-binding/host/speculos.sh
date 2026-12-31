@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
-# Pairs the Zcash app with the demo wallet (phone/) and makes a key switch, which the Zcash app has
-# the proof app prove, all in Speculos, Ledger's emulator.
+# Pairs the Zcash app with the demo wallet (phone/), makes payments, and makes two key switches, which
+# the Zcash app has the proof app prove, all in Speculos, Ledger's emulator.
 #
 #   host/speculos.sh [model] [proof app ELF] [name for the outputs in build/]
 #
 # Needs both apps built for the model, the Zcash app by `cargo ledger build <model>` in the
 # repository's root, and data/ from probe/build.sh. The emulated device has Speculos's published
 # test seed. host/approve.py approves on its screen, which a touch model needs to have.
+# PAYMENTS=1 stops before the key switches, which take minutes.
 # REJECT=<pair, prepare, review or run> says no to the pairing, or to preparing a key switch, or to
-# the key switch in the Zcash app's review, or stops the proof.
+# the first transaction in the Zcash app's review, or stops the proof.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 model=${1:-flex}
@@ -31,10 +32,13 @@ trap 'docker kill "$name" > /dev/null 2>&1 || true' EXIT
 docker run -d --rm --name "$name" -v "$(dirname "$PWD")":/work -w "/work/$(basename "$PWD")" "$image" sh -ec "
     host/weights.sh build/weights-linux
     python3 host/relocated.py ../target/$model/release/zcash $out/zcash.elf
-    exec speculos --model $model --display headless --apdu-port 9999 --api-port 5000 \
-        --seed '$phrase' --log-level apdu:WARNING \
-        -l 'Zcash Prover:$elf' $out/zcash.elf > $out/speculos.out 2>&1" > /dev/null
+    # The Zcash app closes after each proof, and its user opens it again.
+    for opened in 1 2 3; do
+        speculos --model $model --display headless --apdu-port 9999 --api-port 5000 \
+            --seed '$phrase' --log-level apdu:WARNING \
+            -l 'Zcash Prover:$elf' $out/zcash.elf
+    done > $out/speculos.out 2>&1" > /dev/null
 sleep 5
 docker exec -d "$name" sh -c "python3 host/approve.py $out ${REJECT:+--reject=$REJECT} > $out/screens.log 2>&1"
-"$phone" --seed "$seed" "$out" docker exec "$name" python3 -u host/serve.py data \
+"$phone" ${PAYMENTS:+--payments} --seed "$seed" "$out" docker exec "$name" python3 -u host/serve.py data \
     --weights build/weights-linux 2>&1 | tee "$out/run.log"

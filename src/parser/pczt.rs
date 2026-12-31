@@ -99,7 +99,7 @@ const ORCHARD_ENC_CIPHERTEXT_TAG_OFFSET: usize =
     ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE + ORCHARD_MEMO_SIZE;
 
 const ZCASH_MEMO_TEXT_MAX_TAG: u8 = 0xF4;
-const ZCASH_MEMO_EMPTY_TAG: u8 = 0xF6;
+pub(crate) const ZCASH_MEMO_EMPTY_TAG: u8 = 0xF6;
 
 /// Hexadecimal length of a memo hash, the fixed-size rendering used when the text is not kept.
 const MEMO_HASH_DISPLAY_LEN: usize = 2 * HASH_SIZE;
@@ -185,8 +185,12 @@ fn claim_displayed_shielded_output(tx_info: &mut TxInfo) -> Result<(), ParserErr
 /// Render a shielded output's memo for the review, within the transaction's retention budget.
 ///
 /// Shared by both shielded pools: Ironwood repeats Orchard's note format, and a divergence here
-/// would leave one of them with the unbounded behaviour the other lost.
-fn memo_display(tx_info: &mut TxInfo, memo: &[u8]) -> Result<Option<TxOutputMemo>, ParserError> {
+/// would leave one of them with the unbounded behaviour the other lost. The payments of `key_switch`
+/// share it too. `retained_memo_bytes` is what the transaction's earlier memos took of the budget.
+pub(crate) fn memo_display(
+    retained_memo_bytes: &mut usize,
+    memo: &[u8],
+) -> Result<Option<TxOutputMemo>, ParserError> {
     if memo.len() != ORCHARD_MEMO_SIZE {
         return Err(ParserError::from_sw(AppSW::TechnicalProblem));
     }
@@ -203,7 +207,7 @@ fn memo_display(tx_info: &mut TxInfo, memo: &[u8]) -> Result<Option<TxOutputMemo
         return Ok(None);
     };
 
-    let budget = MAX_RETAINED_MEMO_BYTES.saturating_sub(tx_info.retained_memo_bytes);
+    let budget = MAX_RETAINED_MEMO_BYTES.saturating_sub(*retained_memo_bytes);
 
     if memo[0] <= ZCASH_MEMO_TEXT_MAX_TAG
         && memo_len <= budget
@@ -211,7 +215,7 @@ fn memo_display(tx_info: &mut TxInfo, memo: &[u8]) -> Result<Option<TxOutputMemo
         && is_displayable_memo_text(text)
     {
         let retained = try_retain(text)?;
-        tx_info.retained_memo_bytes += memo_len;
+        *retained_memo_bytes += memo_len;
         return Ok(Some(TxOutputMemo::text(retained)));
     }
 
@@ -237,7 +241,7 @@ fn memo_display(tx_info: &mut TxInfo, memo: &[u8]) -> Result<Option<TxOutputMemo
         // Writes into the capacity reserved just above, so it cannot reach the allocator again.
         let _ = write!(&mut retained, "{byte:02x}");
     }
-    tx_info.retained_memo_bytes += MEMO_HASH_DISPLAY_LEN;
+    *retained_memo_bytes += MEMO_HASH_DISPLAY_LEN;
 
     Ok(Some(TxOutputMemo::hash(retained)))
 }
@@ -630,7 +634,7 @@ fn push_own_account_output(
         }
     };
     let memo = match output.memo.as_ref() {
-        Some(memo) => memo_display(tx_info, memo)?,
+        Some(memo) => memo_display(&mut tx_info.retained_memo_bytes, memo)?,
         None => None,
     };
 
@@ -1512,8 +1516,7 @@ mod tests {
     /// The returned `String` is heap-allocated, so comparing it needs no relocation of a
     /// `&'static` pointer — unlike the memo's `label`, which is left alone here.
     fn rendered(content: &[u8]) -> Result<alloc::string::String, ()> {
-        let mut tx_info = TxInfo::default();
-        match memo_display(&mut tx_info, &memo_field(content)) {
+        match memo_display(&mut 0, &memo_field(content)) {
             Ok(Some(memo)) => Ok(memo.value),
             _ => Err(()),
         }
@@ -1646,12 +1649,9 @@ mod tests {
         name: "memo_over_the_retention_budget_is_hashed",
         f: || {
             let memo = memo_field(&[b'x'; ORCHARD_MEMO_SIZE]);
-            let mut tx_info = TxInfo {
-                retained_memo_bytes: MAX_RETAINED_MEMO_BYTES - 100,
-                ..Default::default()
-            };
+            let mut retained = MAX_RETAINED_MEMO_BYTES - 100;
 
-            let Ok(Some(rendered)) = memo_display(&mut tx_info, &memo) else {
+            let Ok(Some(rendered)) = memo_display(&mut retained, &memo) else {
                 return Err(());
             };
             if rendered.value.len() != 2 * HASH_SIZE {

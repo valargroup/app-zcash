@@ -1,12 +1,12 @@
 # Key switch proof on a Ledger
 
-"Zcash Prover" is a Ledger app that makes one proof, orchard's key switch authorization. A wallet needs one for each key switch, which moves an account's notes to addresses that commit to its Bonsai key. The Zcash app, in the root of this repository, checks the wallet's request and shows it to the user. Once the user approves, it calls the app here, which works out the proof from the device's own spending key.
+"Zcash Prover" is a Ledger app that makes one proof, orchard's key switch authorization. A wallet needs one for each key switch, which moves an account's notes to addresses that commit to its Bonsai key. The Zcash app, in the root of this repository, checks the wallet's request and shows it to the user. Once the user approves, it calls the app here, which works out the proof from the device's own spending key. A payment from the new addresses needs no proof from the device, so the Zcash app signs it without this app.
 
 No secret leaves the device, encrypted or not. The app fits the 400 KB an app may have. A proof takes about 14 minutes on a Flex over USB and 22 over Bluetooth. From the same key and the same hashed seeds, it is byte for byte the proof that halo2's own prover makes.
 
 ## How it works
 
-1. The host passes a wallet's request to the Zcash app (`INS_KEY_SWITCH` in `docs/APDU.md`). The request has only the notes to spend and to make, up to 30 old Ironwood ones or 20 old Orchard ones to spend. The Zcash app builds the transaction from them, with this device's own key commitment, and checks that all of it goes to addresses of this device's own Bonsai key. It shows what is spent, each output, the fee and the Bonsai key, and answers with the SigHash, which the wallet compares with its own.
+1. The host passes a wallet's request to the Zcash app (`INS_KEY_SWITCH` in `docs/APDU.md`). The request has only the notes to spend and to make, up to 30 old Ironwood ones or 20 old Orchard ones to spend. The Zcash app builds the transaction from them, with this device's own key commitment, and checks that none of it goes back to the account's old addresses, and with Orchard notes that all of it is change. It shows what is spent, whom it pays, what goes to this device's own Bonsai key, the fee and that key, and answers with the SigHash, which the wallet compares with its own.
 2. After approval the Zcash app calls the proof app with `os_lib_call`, the way Ledger's Exchange app calls a coin app. It passes the transaction's first nullifier, the SigHash and a tag over both (`app/src/call.h`). Nothing in the call is secret.
 3. The proof app checks the call, draws its random seeds and makes the proof. The host talks to it over the same link (`app/src/session.h`).
 4. It wipes its RAM, which it shares with the caller, and returns. The host puts the response together for the wallet.
@@ -100,7 +100,7 @@ The checks and the demo wallet need a Mac with Rust 1.97.1, Clang and Python 3. 
 probe/build.sh
 ```
 
-For a whole key switch in the emulator, first build the Zcash app in the repository's root, with `cargo ledger build flex` in the same Docker image, `ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest`. Then this pairs the demo wallet through the Zcash app's normal viewing key export, sends key switches that the Zcash app has to refuse, and makes the real one, of 20 old Ironwood notes. It takes about ten minutes.
+For a whole key switch in the emulator, first build the Zcash app in the repository's root, with `cargo ledger build flex` in the same Docker image, `ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest`. Then this pairs the demo wallet through the Zcash app's normal viewing key export, makes payments, sends key switches that the Zcash app has to refuse, makes one of 20 Ironwood notes that also pays someone and another of 5 old Orchard notes, and pays with the notes they moved. It takes about ten minutes. With `PAYMENTS=1` it stops after the first payments, in about two.
 
 ```bash
 host/speculos.sh flex
@@ -140,7 +140,7 @@ It lists two kinds of finds and does not fail on them. In 1,140 runs a mask left
 
 The times, passes and requests here are from the build of 27 December, before halo2 changed the proof in three places: its key's digest, the first tree's leaves and what the opening's challenges follow from. The build here follows those changes and has only run in the emulator.
 
-A key switch of 20 Ironwood and 5 old Orchard notes on a Flex over USB that day, before the Zcash app refused to move both at once. The Zcash app paired, refused bad requests in 1 to 33 seconds each, and showed the real one. The demo chain accepted the proof. It is one run.
+A key switch of 20 Ironwood and 5 old Orchard notes on a Flex over USB that day, before the Zcash app refused to move both at once. The Zcash app paired, refused 15 bad requests in 1 to 33 seconds each, and showed the real one. The demo chain accepted the proof, and four payments around it, one of them from the moved notes. The app took 13 seconds to sign each payment, and 10 to 11 in a second run that day, with the faster hashes it has now. The proof is from one run.
 
 | Stage | Passes | Requests | Time |
 | --- | ---: | ---: | ---: |

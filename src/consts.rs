@@ -164,6 +164,8 @@ pub const INS_HEAP_PROBE: u8 = 0xF0;
 pub const P1_FIRST: u8 = 0x00;
 pub const P1_NEXT: u8 = 0x80;
 pub const P1_LAST: u8 = 0x01;
+/// Asks for the next part of the signature of a payment that `INS_KEY_SWITCH` had approved.
+pub const P1_KEY_SWITCH_SIGNATURE: u8 = 0x02;
 
 pub const P1_GET_PUBLIC_KEY_NO_DISPLAY: u8 = 0x00;
 pub const P1_GET_PUBLIC_KEY_DISPLAY: u8 = 0x01;
@@ -209,6 +211,8 @@ impl TryFrom<u8> for P2VkMode {
 pub enum P2ShieldedAddrMode {
     UAddress = 0x0,
     OrchardAddress = 0x1,
+    /// As [`Self::UAddress`], at the address that commits to the account's Bonsai key.
+    Bonsai = 0x2,
 }
 
 impl TryFrom<u8> for P2ShieldedAddrMode {
@@ -218,6 +222,7 @@ impl TryFrom<u8> for P2ShieldedAddrMode {
         match value {
             0x00 => Ok(P2ShieldedAddrMode::UAddress),
             0x01 => Ok(P2ShieldedAddrMode::OrchardAddress),
+            0x02 => Ok(P2ShieldedAddrMode::Bonsai),
             _ => Err(AppSW::WrongP1P2),
         }
     }

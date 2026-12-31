@@ -83,6 +83,7 @@ pub enum Error {
     SinsemillaMessageTooLong,
     OutOfMemory,
     Base58EncodeFailed,
+    InvalidSignature,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

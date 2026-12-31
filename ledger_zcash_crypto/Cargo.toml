@@ -33,3 +33,9 @@ zeroize = { workspace = true }
 #   QT_QPA_PLATFORM=offscreen cargo test -p ledger_zcash_crypto --features unit_test \
 #       --target apex_p
 unit_test = ["ledger_device_sdk/unit_test"]
+
+# The device being built for, which cargo-ledger passes as a cfg.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(ledger_device, values("apex_p", "stax", "flex", "nanos", "nanox", "nanosplus"))',
+] }

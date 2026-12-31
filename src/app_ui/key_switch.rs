@@ -7,9 +7,14 @@ use orchard::keys::Scope;
 
 use crate::AppSW;
 use crate::app_ui::load_glyph;
-use crate::app_ui::sign::{REVIEW_TITLES_HEAP, format_zec_amount, review_build_heap, try_format};
-use crate::key_switch::Review;
+use crate::app_ui::sign::{
+    REVIEW_TITLES_HEAP, format_zec_amount, review_build_heap, try_format, ui_display_tx,
+};
+use crate::app_ui::unverified_address::ui_confirm_unverified_addresses;
+use crate::consts::UNVERIFIED_ADDRESS_FIELD_VALUE;
+use crate::key_switch::{Kind, Review, ReviewedOutput};
 use crate::parser::encode_user_address;
+use crate::tx::{OutputAddressKind, TransferType, TxOutput, TxOutputMemo, TxPool};
 use crate::utils::{HexSlice, ensure_heap_headroom};
 
 /// Asks whether to share what the wallet needs to build a key switch. That lets a wallet with the
@@ -27,13 +32,16 @@ pub fn ui_confirm_prepare(comm: &mut Comm) -> bool {
     )
 }
 
-/// Asks whether to check a key switch from a wallet that didn't prepare one in this run of the app.
-/// The answer tells it if the notes in it are the account's.
+/// Asks whether to check a transaction from a wallet that didn't prepare a key switch in this run of
+/// the app. The answer tells it if the notes in it are the account's.
 #[inline(never)]
-pub fn ui_confirm_check(comm: &mut Comm) -> bool {
+pub fn ui_confirm_check(comm: &mut Comm, kind: Kind) -> bool {
     NbglChoice::new().glyph(load_glyph()).show(
         comm,
-        "Check a key switch?",
+        match kind {
+            Kind::KeySwitch => "Check a key switch?",
+            Kind::Payment => "Check a payment?",
+        },
         "This wallet will learn if the notes in it belong to your 1st Account.",
         "Check",
         "Reject",
@@ -47,11 +55,83 @@ pub fn ui_show_checking() {
     unsafe { nbgl_useCaseSpinner(c"Checking the request".as_ptr()) };
 }
 
-/// Shows a key switch and returns whether the user approved it.
+/// Shows that the app signs, until [`crate::handlers::key_switch::serve_signature`] is done.
+pub fn ui_show_signing() {
+    // SAFETY: as in [`ui_show_checking`].
+    unsafe { nbgl_useCaseSpinner(c"Signing the payment".as_ptr()) };
+}
+
+/// The unified address that the user entered for `output`, or the one with only its receiver when
+/// the wallet didn't send the others.
+fn encode_address(output: &ReviewedOutput) -> Result<String, AppSW> {
+    encode_user_address(
+        output.receivers.as_ref().unwrap_or(&Default::default()),
+        output.address,
+    )
+}
+
+/// Takes the memo out of `output`, as a copy. The memos lie behind the memory that the request had.
+/// Left there, they would split what a review needs in one piece.
+fn take_memo(output: &mut ReviewedOutput) -> Result<Option<TxOutputMemo>, AppSW> {
+    let Some(memo) = output.memo.take() else {
+        return Ok(None);
+    };
+    Ok(Some(TxOutputMemo {
+        value: try_format(format_args!("{}", memo.value))?,
+        ..memo
+    }))
+}
+
+/// Shows a payment as the app shows every other one, and returns whether the user approved it. Takes
+/// the memos out of `review`.
 #[inline(never)]
-pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, AppSW> {
+pub fn ui_review_payment(comm: &mut Comm, review: &mut Review) -> Result<bool, AppSW> {
+    let mut outputs = Vec::new();
+    outputs
+        .try_reserve_exact(review.outputs.len())
+        .map_err(|_| AppSW::NotEnoughMemorySpace)?;
+    let is_change = |output: &ReviewedOutput| output.scope == Some(Scope::Internal);
+    // Change is left out, but not when there is nothing else to show: see
+    // `reveal_self_transfer_outputs`.
+    let has_payee = !review.outputs.iter().all(is_change);
+    for output in &mut review.outputs {
+        let address_kind = match (output.scope, &output.receivers) {
+            (Some(Scope::Internal), _) => OutputAddressKind::Internal,
+            (_, Some(_)) => OutputAddressKind::UserEntered,
+            (Some(Scope::External), None) => OutputAddressKind::Owned,
+            (None, None) => OutputAddressKind::ShieldedReceiverOnly,
+        };
+        let address = match address_kind {
+            OutputAddressKind::Internal => String::new(),
+            _ => encode_address(output)?,
+        };
+        outputs.push(TxOutput {
+            amount: output.value,
+            address,
+            is_change: has_payee && is_change(output),
+            memo: take_memo(output)?,
+            pool: TxPool::Orchard,
+            own_account: output.scope.map(|_| 0),
+            address_kind,
+        });
+    }
+    ui_display_tx(
+        comm,
+        &outputs,
+        review.fee,
+        TransferType::PrivateToPrivate,
+        0,
+        review.expiry_height,
+    )
+}
+
+/// Shows a key switch, with whom it pays, and returns whether the user approved it. Takes the memos
+/// out of `review`.
+#[inline(never)]
+pub fn ui_review_key_switch(comm: &mut Comm, review: &mut Review) -> Result<bool, AppSW> {
     let mut rows: Vec<(String, String)> = Vec::new();
-    rows.try_reserve_exact(2 * review.outputs.len() + 5)
+    // The two pools, up to four rows of each payment, what is kept, and three more.
+    rows.try_reserve_exact(4 * review.outputs.len() + 6)
         .map_err(|_| AppSW::NotEnoughMemorySpace)?;
 
     for (pool, spent) in [("Ironwood", &review.ironwood), ("Orchard", &review.orchard)] {
@@ -62,27 +142,39 @@ pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, Ap
             ));
         }
     }
-    let (mut paid, mut kept) = (0, 0);
-    for output in &review.outputs {
+    let (mut paid, mut kept, mut unverified) = (0, 0, 0);
+    for output in &mut review.outputs {
         // An address of the account that no wallet shows its user would tell them nothing.
-        if output.scope == Scope::Internal {
+        if output.scope == Some(Scope::Internal) {
             kept += output.value;
             continue;
         }
         paid += 1;
+        let payee = match output.scope {
+            Some(_) => "Pay yourself",
+            None => "Pay",
+        };
         rows.push((
-            try_format(format_args!("Pay yourself (output {paid})"))?,
+            try_format(format_args!("{payee} (output {paid})"))?,
             format_zec_amount(output.value)?,
         ));
+        if output.scope.is_none() && output.receivers.is_none() {
+            unverified += 1;
+            rows.push((
+                try_format(format_args!("Output {paid} warning"))?,
+                try_format(format_args!("{UNVERIFIED_ADDRESS_FIELD_VALUE}"))?,
+            ));
+        }
         rows.push((
             try_format(format_args!("Output {paid} address"))?,
-            // The one that the user knows, or the one with only its receiver when the wallet didn't
-            // send the others.
-            encode_user_address(
-                output.receivers.as_ref().unwrap_or(&Default::default()),
-                output.address,
-            )?,
+            encode_address(output)?,
         ));
+        if let Some(memo) = take_memo(output)? {
+            rows.push((
+                try_format(format_args!("Output {paid} {}", memo.label))?,
+                memo.value,
+            ));
+        }
     }
     if kept > 0 {
         rows.push((
@@ -114,12 +206,24 @@ pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, Ap
     fields.extend(rows.iter().map(|(name, value)| Field { name, value }));
 
     ensure_heap_headroom(REVIEW_TITLES_HEAP + review_build_heap(&fields))?;
-    Ok(NbglReview::new()
-        .titles(
+    if unverified > 0 && !ui_confirm_unverified_addresses(comm, unverified)? {
+        return Ok(false);
+    }
+    let (title, subtitle, question) = if paid > 0 {
+        (
+            "Review payment and key switch",
+            "The rest moves to a Bonsai key from your recovery phrase.",
+            "Sign payment and key switch?",
+        )
+    } else {
+        (
             "Review key switch",
             "This moves your funds to a Bonsai key from your recovery phrase.",
             "Sign key switch?",
         )
+    };
+    Ok(NbglReview::new()
+        .titles(title, subtitle, question)
         .glyph(load_glyph())
         .show(comm, &fields))
 }

@@ -4,10 +4,10 @@
     serve.py <data directory> [--port 9999 | --hid] --request <file> --response <file>
              [--sighash <hex>] [--weights build/weights]
 
-The request is one of docs/APDU.md's, and the response is what the wallet wants for it: the keys or
-the proof. The exit status is 0 with a response, 3 when the request failed the Zcash app's checks, and
-1 when anything else stopped it. That includes an app that approved another SigHash than the wallet's,
-which would go unseen until the proof is made.
+The request is one of docs/APDU.md's, and the response is what the wallet wants for it: the keys, the
+signature or the proof. The exit status is 0 with a response, 3 when the request failed the Zcash
+app's checks, and 1 when anything else stopped it. That includes an app that approved another SigHash
+than the wallet's, which would go unseen until the proof is made.
 
 The Zcash app answers a pairing itself. Once the user approves a key switch in it, it opens the
 proof app, which this script then talks to over the same link. That app keeps every secret to
@@ -98,11 +98,7 @@ def main():
     args = parser.parse_args()
 
     host = Host(args.data, args.weights)
-    try:
-        link = Hid() if args.hid else Tcp("127.0.0.1", args.port)
-    except OSError as error:
-        sys.exit(str(error))
-    open_zcash(link)
+    link = open_zcash(Hid if args.hid else lambda: Tcp("127.0.0.1", args.port))
     hand_off(link, args.request, args.response, args.sighash)
 
     away = 0.0

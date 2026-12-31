@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Loads the proof app and the Zcash app onto a Ledger on this machine's USB, pairs it with the demo
-# wallet (phone/) and makes a key switch. Someone at the device unlocks it, approves both installs,
-# opens the Zcash app, and then approves the pairing, preparing a key switch and the key switch.
+# wallet (phone/), makes payments and makes two key switches. Someone at the device unlocks it,
+# approves both installs, opens the Zcash app, and then approves the pairing, preparing a key switch,
+# the payments and the key switches. After each proof they open the Zcash app again. A payment comes
+# last.
 # Until the app that is due is open, host/wait_for.py closes any other one.
 #
 #   host/device.sh <proof app> <Zcash app> <name for the outputs in build/>
@@ -11,7 +13,7 @@
 #
 # Needs venv/ with hidapi and ledgerblue, data/ from probe/build.sh, and the demo wallet from
 # phone/build.sh. The load script removes an earlier copy of each app first. LOAD=0 runs the copies
-# already installed.
+# already installed. PAYMENTS=1 stops before the key switches.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 proof=$1 zcash=$2 run=$3
@@ -35,7 +37,7 @@ py=venv/bin/python
     echo "[$(date +%H:%M:%S)] open Zcash on the device"
     $py host/wait_for.py Zcash || exit 1
     echo "[$(date +%H:%M:%S)] running the prover"
-    caffeinate -i phone/target/release/hinoki-phone "build/run-$run" $py -u host/serve.py data --hid
+    caffeinate -i phone/target/release/hinoki-phone ${PAYMENTS:+--payments} "build/run-$run" $py -u host/serve.py data --hid
     status=$?
     echo "[$(date +%H:%M:%S)] finished with status $status"
     exit $status

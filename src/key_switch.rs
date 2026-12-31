@@ -1,10 +1,12 @@
 //! The key switch: moving an account's notes to addresses that commit to a Bonsai (post-quantum)
-//! key, which comes from the seed as the spending key does.
+//! key, which comes from the seed as the spending key does. And the payments from those addresses.
 //!
 //! The wallet sends the notes that the transaction spends and makes. [`build`] makes the transaction
-//! from them with this account's keys, as the wallet does, so nothing is proved but what the user
-//! reviews. It also checks that all of it goes to addresses of this device's own Bonsai key. Once the
-//! user approves it, [`prove`] has a second app make the proof, which takes most of the RAM.
+//! from them with this account's keys, as the wallet does, so nothing is proved or signed but what
+//! the user reviews. For a key switch it also checks that all of it goes to addresses of this
+//! device's own Bonsai key. Once the user approves a key switch, [`prove`] has a second app make the
+//! proof, which takes most of the RAM. Once they approve a payment, [`sign_payment`] signs it with the
+//! Bonsai key.
 //!
 //! No ZIP defines these bundles yet. Their types, the JoinSplits' tag and the consensus branch id
 //! below are those of Vizor's key switch demo and its chain.
@@ -17,17 +19,18 @@ use ledger_device_sdk::sys::{
     nbgl_screenReset, os_lib_call, setjmp, try_context_s, try_context_set,
 };
 use ledger_zcash_crypto::bonsai::{
-    BONSAI_PUBLIC_KEY_SIZE, BONSAI_SEED_SIZE, bonsai_public_key, bonsai_rivk,
+    BONSAI_PUBLIC_KEY_SIZE, BONSAI_SAVED_KEY_SIZE, BONSAI_SECRET_SIZE, BONSAI_SEED_SIZE,
+    BONSAI_SIGNATURE_SIZE, BonsaiPublicKey, bonsai_public_key, bonsai_rivk, bonsai_sign,
 };
 use ledger_zcash_crypto::orchard::{
-    JoinSplitOutput, ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE, ORCHARD_NOTE_PLAINTEXT_SIZE,
+    JoinSplitOutput, ORCHARD_MEMO_SIZE, ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE,
     ORCHARD_RAW_ADDRESS_SIZE, ValidatedRecipient, joinsplit_output, spend_nullifier_for_recipient,
     spend_nullifier_v3_for_recipient, unused_orchard_input,
 };
 use ledger_zcash_crypto::{
     DiversifiedBase, orchard_dk_ovk, orchard_ivk, orchard_rivk_internal, prf_expand,
 };
-use orchard::keys::Scope;
+use orchard::keys::{IncomingViewingKey, Scope};
 use zcash_protocol::value::MAX_MONEY;
 use zeroize::Zeroizing;
 
@@ -36,53 +39,68 @@ use crate::consts::{
     UA_SHIELDED_RECEIVER_LEN, UA_TRANSPARENT_RECEIVER_LEN, UNHARDENED_MASK, ZCASH_BIP44_COIN_TYPE,
     ZIP32_PURPOSE,
 };
-use crate::parser::{UserAddressReceivers, parse_user_address_extension};
+use crate::parser::{
+    UserAddressReceivers, ZCASH_MEMO_EMPTY_TAG, memo_display, parse_user_address_extension,
+};
+use crate::settings::{BONSAI_KEY_TAG_SIZE, Settings};
+use crate::tx::TxOutputMemo;
 use crate::utils::bip32_path::Bip32Path;
 use crate::utils::blake2b_256_pers::Blake2b256Personalization as _;
+use crate::utils::secure_memcmp;
 use crate::zip32::{
     RetainedOrchardFvk, derive_orchard_fvk_from_sk, derive_orchard_sk_bytes,
     map_ledger_crypto_error,
 };
 
-/// The most proofs that a wallet makes for one transaction: one for each JoinSplit and one for every
-/// ten Orchard notes. Nodes relay no transaction with more.
+/// The most proofs that a wallet makes for one transaction: one for each JoinSplit and, in a key
+/// switch, one for every ten Orchard notes. Nodes relay no transaction with more.
 const MAX_PROOFS: usize = 3;
-/// How many notes one of those spends, and how many a JoinSplit makes.
-const INPUTS: usize = 10;
-const OUTPUTS: usize = 2;
+/// The most notes that one of those spends and makes.
+const MAX_INPUTS: usize = 10;
+const MAX_OUTPUTS: usize = 5;
+/// The most outputs with value that a transaction may have. It bounds the stack that a review takes.
+const MAX_REVIEWED_OUTPUTS: usize = 6;
 
 /// Bytes of a note that is spent: its address, value, `rho` and `rseed`.
 const INPUT_SIZE: usize = ORCHARD_RAW_ADDRESS_SIZE + 8 + 32 + 32;
-/// The most bytes of a note that is made: its address, value, `rseed` and payload hash, and the
-/// extension block with the receivers that a transparent and a Sapling address add.
+/// The most bytes of a note that is made: its address, value, `rseed` and payload hash, the extension
+/// block with the receivers that a transparent and a Sapling address add, and the length of its memo.
 const MAX_OUTPUT_SIZE: usize = ORCHARD_RAW_ADDRESS_SIZE
     + 8
     + 32
     + 32
-    + (1 + 2 + 1 + UA_TRANSPARENT_RECEIVER_LEN + 1 + UA_SHIELDED_RECEIVER_LEN);
-/// The most bytes a request may have, which one with [`MAX_PROOFS`] JoinSplits takes.
-pub const MAX_REQUEST_SIZE: usize =
-    1 + 4 + 1 + MAX_PROOFS * (2 + INPUTS * INPUT_SIZE + OUTPUTS * MAX_OUTPUT_SIZE) + 1;
+    + (1 + 2 + 1 + UA_TRANSPARENT_RECEIVER_LEN + 1 + UA_SHIELDED_RECEIVER_LEN)
+    + 2;
+/// The most bytes a request may have, which a key switch with [`MAX_PROOFS`] JoinSplits and a memo
+/// takes. A payment, which has fewer notes, has room for more memos.
+pub const MAX_REQUEST_SIZE: usize = 1
+    + 4
+    + 1
+    + MAX_PROOFS * (2 + MAX_INPUTS * INPUT_SIZE + 2 * MAX_OUTPUT_SIZE)
+    + ORCHARD_MEMO_SIZE
+    + 1;
 
-/// What a request to prepare a key switch starts with, and one to approve it.
+/// What a request to prepare a key switch starts with. The others start with [`Kind::tag`].
 const PREPARE_REQUEST: u8 = 0;
-const KEY_SWITCH_REQUEST: u8 = 3;
 /// Bytes of the answer to [`Request::Prepare`]: the trapdoor secret and the Bonsai public key.
 pub const PREPARE_RESPONSE_SIZE: usize = 32 + BONSAI_PUBLIC_KEY_SIZE;
 
 /// The v7 transaction header with the overwintered bit, its version group and the branch id.
 const TX_HEADER: [u32; 3] = [7 | 1 << 31, 0x8787_a320, BRANCH_ID];
 const BRANCH_ID: u32 = 0x3d9f_4c21;
-/// The type and variant of the bundles, each a compactSize: the Orchard notes, the JoinSplits and the
-/// fee.
+/// The type and variant of the bundles, each a compactSize: a key switch's Orchard notes, the
+/// JoinSplits and the fee.
 const ORCHARD_BUNDLE: &[u8] = &[3, 1];
 const JOINSPLIT_BUNDLE: &[u8] = &[4, 1];
 const FEE_BUNDLE: &[u8] = &[5, 0];
-/// The byte that marks a key switch in the JoinSplit bundle.
-const KEY_SWITCH_TAG: u8 = 3;
 /// The highest fee a transaction may pay, in zatoshis: 0.005 ZEC, about twice what nodes ask for the
 /// largest.
 const MAX_FEE: u64 = 500_000;
+/// What a Bonsai signature of a payment is made under. The demo's circuit checks it.
+const PAYMENT_CONTEXT: &[u8] = b"Zcash Ironwood spend";
+/// Bytes of what a payment's signature signs: the SigHash, then the first of the inputs that it
+/// authorizes and the one after the last.
+pub const PAYMENT_MESSAGE_SIZE: usize = 32 + 2 + 2;
 
 /// Domains of the account's hardware wallet secrets, each `PRF^expand_sk` of one of these.
 const TRAPDOOR_SECRET_DOMAIN: u8 = 0xfd;
@@ -90,6 +108,8 @@ const BONSAI_SECRET_DOMAIN: u8 = 0xf0;
 const BONSAI_SEED_DOMAIN: u8 = 0xf1;
 /// The domain of the tag on a call to the second app, over the key switch to prove.
 const CALL_TAG_DOMAIN: u8 = 0xf2;
+/// The domain of the tag on the saved Bonsai public key.
+const SAVED_KEY_DOMAIN: u8 = 0xf3;
 /// The domain of a key switch's trapdoor, `PRF^expand` under the trapdoor secret.
 const TRAPDOOR_DOMAIN: u8 = 0xfc;
 /// The domain of the key commitment, `PRF^expand` under the trapdoor.
@@ -103,27 +123,60 @@ fn refused(why: &str) -> AppSW {
     AppSW::IncorrectData
 }
 
+/// What a transaction does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Moves notes of the old addresses to the ones that commit to the account's Bonsai key. May pay
+    /// anyone from them on the way.
+    KeySwitch,
+    /// Pays anyone from the latter.
+    Payment,
+}
+
+impl Kind {
+    /// The sizes that its JoinSplits may have: how many notes one spends, and how many it makes.
+    const fn sizes(self) -> &'static [[u8; 2]] {
+        match self {
+            Self::KeySwitch => &[[10, 2]],
+            Self::Payment => &[[2, 2], [5, 5]],
+        }
+    }
+
+    /// The byte that marks it in the JoinSplit bundle, and in a request.
+    const fn tag(self) -> u8 {
+        match self {
+            Self::KeySwitch => 3,
+            Self::Payment => 1,
+        }
+    }
+}
+
 /// What the device answers a request with.
 pub enum Request<'a> {
     /// Share what a wallet needs to build a key switch beside the account's viewing key, which it
     /// gets from `INS_GET_VK`.
     Prepare,
-    /// Build and show the key switch that these notes describe, then have it proved.
-    KeySwitch(&'a [u8]),
+    /// Build and show the transaction that `notes` describes, then prove or sign it.
+    Approve { kind: Kind, notes: &'a [u8] },
 }
 
 impl<'a> Request<'a> {
-    /// Reads a request, up to a key switch's notes.
+    /// Reads a request, up to a transaction's notes.
     pub fn parse(request: &'a [u8]) -> Result<Self, AppSW> {
         let mut reader = Reader(request);
-        match reader.byte()? {
-            PREPARE_REQUEST => {
-                reader.finish()?;
-                Ok(Self::Prepare)
-            }
-            KEY_SWITCH_REQUEST => Ok(Self::KeySwitch(reader.0)),
-            _ => Err(refused("unknown request")),
+        let tag = reader.byte()?;
+        if tag == PREPARE_REQUEST {
+            reader.finish()?;
+            return Ok(Self::Prepare);
         }
+        let kind = [Kind::KeySwitch, Kind::Payment]
+            .into_iter()
+            .find(|kind| kind.tag() == tag)
+            .ok_or_else(|| refused("unknown request"))?;
+        Ok(Self::Approve {
+            kind,
+            notes: reader.0,
+        })
     }
 }
 
@@ -190,14 +243,10 @@ struct ScopeKeys {
 }
 
 impl Keys {
-    /// Derives the keys of account 0. The Bonsai public key takes a while to work out, so a caller
-    /// that has it from before passes it in `public_key`. Otherwise it is left there, and
-    /// `stay_responsive` is called as it is built.
+    /// Derives the keys of account 0. See [`public_key`] for when that takes a while, and calls
+    /// `stay_responsive`.
     #[inline(never)]
-    pub fn derive(
-        public_key: &mut Option<[u8; BONSAI_PUBLIC_KEY_SIZE]>,
-        stay_responsive: &mut dyn FnMut(),
-    ) -> Result<Self, AppSW> {
+    pub fn derive(stay_responsive: &mut dyn FnMut()) -> Result<Self, AppSW> {
         let sk = spending_key()?;
         let fvk = RetainedOrchardFvk::new(derive_orchard_fvk_from_sk(&sk)?);
         let mut viewing_key = Zeroizing::new([[0; 32]; 3]);
@@ -208,15 +257,10 @@ impl Keys {
             .as_ref()
             .try_into()
             .map_err(|_| AppSW::TechnicalProblem)?;
-
-        let public_key = match public_key {
-            Some(public_key) => *public_key,
-            None => *public_key.insert(derive_public_key(key, stay_responsive)?),
-        };
         Ok(Self {
             viewing_key,
             trapdoor_secret: expand(key, TRAPDOOR_SECRET_DOMAIN, &[])?,
-            public_key,
+            public_key: public_key(key, stay_responsive)?.bytes,
         })
     }
 
@@ -252,8 +296,31 @@ impl Keys {
 
     /// The keys of both scopes of the addresses that commit to the device's Bonsai key.
     fn new_scopes(&self) -> Result<[ScopeKeys; 2], AppSW> {
+        self.scopes(&*self.new_rivk()?)
+    }
+
+    /// The `rivk` of those addresses.
+    fn new_rivk(&self) -> Result<Zeroizing<[u8; 32]>, AppSW> {
         let [ak, nk, _] = &*self.viewing_key;
-        self.scopes(&*bonsai_rivk(&self.public_key, ak, nk).map_err(map_ledger_crypto_error)?)
+        bonsai_rivk(&self.public_key, ak, nk).map_err(map_ledger_crypto_error)
+    }
+
+    /// The first of those addresses, which is the one to receive at.
+    #[inline(never)]
+    pub fn new_address(&self) -> Result<[u8; ORCHARD_RAW_ADDRESS_SIZE], AppSW> {
+        let [ak, nk, _] = &*self.viewing_key;
+        let rivk = self.new_rivk()?;
+        let (dk, _) = orchard_dk_ovk(&rivk, ak, nk).map_err(map_ledger_crypto_error)?;
+        let ivk = orchard_ivk(ak, nk, &rivk).map_err(map_ledger_crypto_error)?;
+        let mut key = Zeroizing::new([[0; 32]; 2]);
+        *key = [*dk, *ivk];
+        let key = key.as_flattened().try_into().ok();
+        let key = key.and_then(|key| IncomingViewingKey::from_bytes(key).into_option());
+        let address = key
+            .ok_or(AppSW::TechnicalProblem)?
+            .address_at_ledger(0u32)
+            .map_err(map_ledger_crypto_error)?;
+        Ok(address.to_raw_address_bytes())
     }
 
     /// The keys of both scopes of the account's viewing key with `rivk`.
@@ -299,24 +366,71 @@ fn expand<const N: usize>(
 }
 
 /// The Bonsai public key of the account with spending key `sk`.
+///
+/// It takes a while to work out, so it is saved for the next time, with a tag that only `sk` makes. A
+/// saved one without that tag, such as that of another recovery phrase or passphrase, is not used, and
+/// gives way to this account's. Calls `stay_responsive` as it works the key out.
 #[inline(never)]
-fn derive_public_key(
-    sk: &[u8; 32],
-    stay_responsive: &mut dyn FnMut(),
-) -> Result<[u8; BONSAI_PUBLIC_KEY_SIZE], AppSW> {
+fn public_key(sk: &[u8; 32], stay_responsive: &mut dyn FnMut()) -> Result<BonsaiPublicKey, AppSW> {
+    let mut saved = Settings.bonsai_key();
+    let (key, tag) = saved
+        .split_first_chunk_mut::<BONSAI_SAVED_KEY_SIZE>()
+        .ok_or(AppSW::TechnicalProblem)?;
+    let expected: Zeroizing<[u8; BONSAI_KEY_TAG_SIZE]> = expand(sk, SAVED_KEY_DOMAIN, &[key])?;
+    if secure_memcmp(&*expected, tag) {
+        return Ok(BonsaiPublicKey::from_saved(key));
+    }
+
     let secret = expand(sk, BONSAI_SECRET_DOMAIN, &[])?;
     let seed: Zeroizing<[u8; BONSAI_SEED_SIZE]> = expand(sk, BONSAI_SEED_DOMAIN, &[])?;
-    bonsai_public_key(&secret, &seed, stay_responsive).map_err(map_ledger_crypto_error)
+    let public_key =
+        bonsai_public_key(&secret, &seed, stay_responsive).map_err(map_ledger_crypto_error)?;
+    *key = public_key.to_saved();
+    let made: Zeroizing<[u8; BONSAI_KEY_TAG_SIZE]> = expand(sk, SAVED_KEY_DOMAIN, &[key])?;
+    tag.copy_from_slice(&*made);
+    Settings.set_bonsai_key(&saved);
+    Ok(public_key)
 }
 
-/// An output with value.
+/// Signs the payment with this [`Review::payment_message`] into `signature`, with account 0's Bonsai
+/// key. Only for one that the user approved. Leaves no part of a signature behind when it fails.
+#[inline(never)]
+pub fn sign_payment(
+    message: &[u8; PAYMENT_MESSAGE_SIZE],
+    signature: &mut [u8; BONSAI_SIGNATURE_SIZE],
+    stay_responsive: &mut dyn FnMut(),
+) -> Result<(), AppSW> {
+    let (secret, public_key) = {
+        let sk = spending_key()?;
+        let key = sk
+            .as_ref()
+            .try_into()
+            .map_err(|_| AppSW::TechnicalProblem)?;
+        let secret: Zeroizing<[u8; BONSAI_SECRET_SIZE]> = expand(key, BONSAI_SECRET_DOMAIN, &[])?;
+        (secret, public_key(key, stay_responsive)?)
+    };
+    bonsai_sign(
+        &secret,
+        &public_key,
+        PAYMENT_CONTEXT,
+        message,
+        signature,
+        stay_responsive,
+    )
+    .map_err(map_ledger_crypto_error)
+}
+
+/// An output with value or a memo.
 pub struct ReviewedOutput {
     pub address: [u8; ORCHARD_RAW_ADDRESS_SIZE],
     pub value: u64,
-    /// Which scope of the account's Bonsai key the address is of. The internal one is for change.
-    pub scope: Scope,
+    /// Which scope of the account's Bonsai key the address is of, or `None` when it is someone
+    /// else's. The internal one is for change.
+    pub scope: Option<Scope>,
     /// What else the unified address has that the user entered, if the wallet sent it.
     pub receivers: Option<UserAddressReceivers>,
+    /// Never on change.
+    pub memo: Option<TxOutputMemo>,
 }
 
 /// The notes with value that a transaction spends from one pool.
@@ -329,17 +443,23 @@ impl Spent {
     const EMPTY: Self = Self { notes: 0, value: 0 };
 }
 
-/// A key switch as the user reviews it. Notes of no value only fill the places that a proof's size
-/// leaves over, so they are not here. It is large for a stack, so [`build`] fills it in place.
+/// A transaction as the user reviews it. Notes of no value and no memo only fill the places that a
+/// proof's size leaves over, so they are not here. It is large for a stack, so [`build`] fills it in
+/// place.
 pub struct Review {
     pub ironwood: Spent,
+    /// Only a key switch has any.
     pub orchard: Spent,
-    pub outputs: ArrayVec<ReviewedOutput, { MAX_PROOFS * OUTPUTS }>,
+    pub outputs: ArrayVec<ReviewedOutput, MAX_REVIEWED_OUTPUTS>,
+    /// Bytes of the outputs' memos, which take from the budget that [`memo_display`] keeps.
+    memo_bytes: usize,
     pub fee: u64,
     pub expiry_height: u32,
     pub public_key: [u8; BONSAI_PUBLIC_KEY_SIZE],
-    /// What is proved once the user approves.
-    pub approving: KeySwitch,
+    /// How many notes the JoinSplits spend, those of no value too.
+    inputs: u16,
+    /// What is proved or signed once the user approves.
+    pub approving: Transaction,
 }
 
 impl Review {
@@ -348,14 +468,25 @@ impl Review {
         ironwood: Spent::EMPTY,
         orchard: Spent::EMPTY,
         outputs: ArrayVec::new_const(),
+        memo_bytes: 0,
         fee: 0,
         expiry_height: 0,
         public_key: [0; BONSAI_PUBLIC_KEY_SIZE],
-        approving: KeySwitch {
+        inputs: 0,
+        approving: Transaction {
             nullifier: [0; 32],
             sighash: [0; 32],
         },
     };
+
+    /// What the Bonsai key signs for this payment. It authorizes every input, since all of them are
+    /// the account's own notes, which [`build`] checked.
+    pub fn payment_message(&self) -> [u8; PAYMENT_MESSAGE_SIZE] {
+        let mut message = [0; PAYMENT_MESSAGE_SIZE];
+        message[..32].copy_from_slice(&self.approving.sighash);
+        message[34..].copy_from_slice(&self.inputs.to_le_bytes());
+        message
+    }
 }
 
 /// The JoinSplits' parts of the transaction id: the compact parts, the memos, the rest, and the
@@ -377,21 +508,23 @@ type NullifierOf = fn(
 ) -> Result<[u8; 32], ledger_zcash_crypto::Error>;
 
 /// The nullifiers of the notes that a transaction spends from one pool.
-type Nullifiers = ArrayVec<[u8; 32], { MAX_PROOFS * INPUTS }>;
+type Nullifiers = ArrayVec<[u8; 32], { MAX_PROOFS * MAX_INPUTS }>;
 
-/// Builds the key switch that `notes` describes, as `docs/APDU.md` lays it out, into the empty
-/// `review`. What an error leaves there must not be used.
+/// Builds the transaction of `kind` that `notes` describes, as `docs/APDU.md` lays it out, into the
+/// empty `review`. What an error leaves there must not be used.
 ///
-/// Refuses one that spends a note twice or one that isn't the account's, that pays anything but the
-/// account's addresses that commit to its Bonsai key, that has no output of any value, or whose fee,
-/// which is what it takes from the pools, is over [`MAX_FEE`]. Calls `stay_responsive` before each
-/// note.
+/// Refuses one that spends a note twice or one that isn't the account's, that has no output of any
+/// value or over [`MAX_REVIEWED_OUTPUTS`] of them, or whose fee, which is what it takes from the pools,
+/// is over [`MAX_FEE`]. A key switch spends notes of the old addresses and may not pay those. One that
+/// has Orchard notes pays nobody. A payment spends only notes of the addresses that commit to the
+/// account's Bonsai key. Calls `stay_responsive` before each note.
 ///
 /// The hashes of the outputs' opaque payloads go into the SigHash as they are. The payloads don't
 /// come from the notes, and can't change who is paid or how much.
 #[inline(never)]
 pub fn build(
     keys: &Keys,
+    kind: Kind,
     notes: &[u8],
     review: &mut Review,
     stay_responsive: &mut dyn FnMut(),
@@ -403,8 +536,12 @@ pub fn build(
         return Err(refused("no JoinSplit, or too many"));
     }
 
-    let old = keys.old_scopes()?;
     let new = keys.new_scopes()?;
+    let old = match kind {
+        Kind::KeySwitch => Some(keys.old_scopes()?),
+        Kind::Payment => None,
+    };
+    let spent = old.as_ref().unwrap_or(&new);
     review.expiry_height = u32::from_le_bytes(*expiry_height);
     review.public_key = keys.public_key;
     let mut nullifiers = Nullifiers::new();
@@ -418,7 +555,8 @@ pub fn build(
     for _ in 0..joinsplits {
         released += build_joinsplit(
             keys,
-            [&old, &new],
+            kind,
+            [spent, &new],
             &mut notes,
             &mut hashers,
             &mut nullifiers,
@@ -427,43 +565,55 @@ pub fn build(
         )?;
     }
     review.approving.nullifier = *nullifiers.first().ok_or(AppSW::TechnicalProblem)?;
+    review.inputs = nullifiers.len() as u16;
+    let commitment = match kind {
+        Kind::KeySwitch => Some(keys.commitment(&review.approving.nullifier)?),
+        Kind::Payment => None,
+    };
     let joinsplits_hash = hash(
         b"ZTxIdIrnJSpl_Hsh",
         &[
             &finish(hashers.compact)?,
             &finish(hashers.memos)?,
             &finish(hashers.rest)?,
-            &[KEY_SWITCH_TAG],
-            &keys.commitment(&review.approving.nullifier)?,
+            &[kind.tag()],
+            commitment.as_ref().map_or(&[], |commitment| commitment),
             &finish(hashers.payloads)?,
         ],
     )?;
 
     let mut bundles = hasher(b"ZTxIdEffBnd_Hash")?;
     let mut orchard_released = 0;
-    let proofs = notes.byte()?.into();
-    if joinsplits + proofs > MAX_PROOFS {
-        return Err(refused("too many proofs"));
-    }
-    if proofs > 0 {
-        // One transaction with both would show that one account had them.
-        if review.ironwood.notes > 0 {
-            return Err(refused("Ironwood and Orchard notes together"));
+    if kind == Kind::KeySwitch {
+        let proofs = notes.byte()?.into();
+        if joinsplits + proofs > MAX_PROOFS {
+            return Err(refused("too many proofs"));
         }
-        // The pools' nullifiers are apart.
-        nullifiers.clear();
-        let orchard_hash;
-        (orchard_released, orchard_hash) = spend_orchard(
-            keys,
-            &old,
-            proofs,
-            &mut notes,
-            &mut nullifiers,
-            &mut review.orchard,
-            stay_responsive,
-        )?;
-        update(&mut bundles, ORCHARD_BUNDLE)?;
-        update(&mut bundles, &orchard_hash)?;
+        if proofs > 0 {
+            // One transaction with both would show that one account had them.
+            if review.ironwood.notes > 0 {
+                return Err(refused("Ironwood and Orchard notes together"));
+            }
+            // Moving them shows their total, which would then be tied to the payment.
+            let is_change = |output: &ReviewedOutput| output.scope == Some(Scope::Internal);
+            if !review.outputs.iter().all(is_change) {
+                return Err(refused("a payment with Orchard notes"));
+            }
+            // The pools' nullifiers are apart.
+            nullifiers.clear();
+            let orchard_hash;
+            (orchard_released, orchard_hash) = spend_orchard(
+                keys,
+                spent,
+                proofs,
+                &mut notes,
+                &mut nullifiers,
+                &mut review.orchard,
+                stay_responsive,
+            )?;
+            update(&mut bundles, ORCHARD_BUNDLE)?;
+            update(&mut bundles, &orchard_hash)?;
+        }
     }
     notes.finish()?;
     update(&mut bundles, JOINSPLIT_BUNDLE)?;
@@ -504,9 +654,14 @@ pub fn build(
 /// Builds the JoinSplit that the next of `notes` describes, and adds what it hashes to, its
 /// nullifiers and what the user sees of it. Returns the value it releases.
 #[inline(never)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is what one JoinSplit reads or adds to"
+)]
 fn build_joinsplit(
     keys: &Keys,
-    [old, new]: [&[ScopeKeys; 2]; 2],
+    kind: Kind,
+    [spent, new]: [&[ScopeKeys; 2]; 2],
     notes: &mut Reader<'_>,
     hashers: &mut EffectHashers,
     nullifiers: &mut Nullifiers,
@@ -514,16 +669,16 @@ fn build_joinsplit(
     stay_responsive: &mut dyn FnMut(),
 ) -> Result<i64, AppSW> {
     let size: &[u8; 2] = notes.array()?;
-    if size.map(usize::from) != [INPUTS, OUTPUTS] {
+    if !kind.sizes().contains(size) {
         return Err(refused("not a size that its JoinSplits have"));
     }
     let first = nullifiers.len();
     let mut balance = 0;
-    for _ in 0..INPUTS {
+    for _ in 0..size[0] {
         stay_responsive();
         balance += spend(
             keys,
-            old,
+            spent,
             spend_nullifier_v3_for_recipient,
             notes,
             nullifiers,
@@ -534,8 +689,8 @@ fn build_joinsplit(
     update(&mut hashers.compact, nullifiers.as_flattened())?;
 
     // The balance is hashed before the outputs that it takes in.
-    let mut outputs = ArrayVec::<_, OUTPUTS>::new();
-    for _ in 0..OUTPUTS {
+    let mut outputs = ArrayVec::<_, MAX_OUTPUTS>::new();
+    for _ in 0..size[1] {
         let output = Output::read(notes)?;
         balance -= output.value.cast_signed();
         outputs.push(output);
@@ -545,9 +700,15 @@ fn build_joinsplit(
     // Output i's rho is the nullifier of input i.
     for (output, rho) in outputs.iter().zip(nullifiers) {
         stay_responsive();
-        let reviewed = make(new, output, rho, hashers)?;
-        if output.value != 0 {
-            review.outputs.push(reviewed);
+        // A key switch that left a note where it was would only look like one.
+        if kind == Kind::KeySwitch && recipient(spent, output.address)?.is_some() {
+            return Err(refused("an output to an old address of the account"));
+        }
+        if let Some(reviewed) = make(new, output, rho, hashers, &mut review.memo_bytes)? {
+            review
+                .outputs
+                .try_push(reviewed)
+                .map_err(|_| refused("too many outputs to review"))?;
         }
     }
     Ok(balance)
@@ -561,6 +722,8 @@ struct Output<'a> {
     payload_hash: &'a [u8; 32],
     /// The extension block of a PCZT's output, which may only have the user address receivers.
     extensions: &'a [u8],
+    /// The memo without the zeros that fill it up, or nothing for ZIP 302's empty one.
+    memo: &'a [u8],
 }
 
 impl<'a> Output<'a> {
@@ -575,41 +738,61 @@ impl<'a> Output<'a> {
                 let length = notes.byte()?;
                 notes.take(length.into())?
             },
+            memo: {
+                let length = u16::from_le_bytes(*notes.array()?);
+                notes.take(length.into())?
+            },
         })
     }
 }
 
-/// Makes `output` with `rho`, adds what it hashes to, and returns what the user sees of it. `new` are
-/// the keys of the account's addresses that commit to its Bonsai key.
+/// Makes `output` with `rho`, adds what it hashes to, and returns what the user sees of it, or `None`
+/// if it has no value and no memo. `new` are the keys of the account's addresses that commit to its
+/// Bonsai key, and `memo_bytes` is [`Review::memo_bytes`].
 #[inline(never)]
 fn make(
     new: &[ScopeKeys; 2],
     output: &Output<'_>,
     rho: &[u8; 32],
     hashers: &mut EffectHashers,
-) -> Result<ReviewedOutput, AppSW> {
-    let (_, payee) = recipient(new, output.address)?
-        .ok_or_else(|| refused("an output isn't to the account's Bonsai key"))?;
+    memo_bytes: &mut usize,
+) -> Result<Option<ReviewedOutput>, AppSW> {
+    let payee = recipient(new, output.address)?.map(|(_, keys)| keys);
+    let scope = payee.map(|keys| keys.scope);
+    // No wallet writes to itself, and the reviews have no place for it.
+    if !output.memo.is_empty() && scope == Some(Scope::Internal) {
+        return Err(refused("a memo on change"));
+    }
+    let mut memo = [0; ORCHARD_MEMO_SIZE];
+    memo.get_mut(..output.memo.len())
+        .ok_or_else(|| refused("too long a memo"))?
+        .copy_from_slice(output.memo);
+    if output.memo.is_empty() {
+        memo[0] = ZCASH_MEMO_EMPTY_TAG;
+    }
+    let reviewed_memo = memo_display(memo_bytes, &memo).map_err(|_| AppSW::NotEnoughMemorySpace)?;
+    let is_reviewed = output.value != 0 || reviewed_memo.is_some();
     let receivers = parse_user_address_extension(output.extensions)
         .map_err(|_| refused("invalid user address receivers"))?;
-    if receivers.is_some() && (payee.scope == Scope::Internal || output.value == 0) {
+    if receivers.is_some() && (scope == Some(Scope::Internal) || !is_reviewed) {
         return Err(refused("a user address that the review would leave out"));
     }
     let mut made = JoinSplitOutput::EMPTY;
     joinsplit_output(
         &mut made,
-        &payee.ovk,
+        // The account's own external key is the one that recovers what it paid to others.
+        &payee.unwrap_or(&new[0]).ovk,
         output.address,
         output.value,
         rho,
         output.rseed,
+        &memo,
     )
     .map_err(|_| refused("an invalid output"))?;
     let (compact, rest) = made
         .enc_ciphertext
         .split_at(ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE);
-    let (memo, rest) =
-        rest.split_at(ORCHARD_NOTE_PLAINTEXT_SIZE - ORCHARD_NOTE_PLAINTEXT_PREFIX_SIZE);
+    let (memo, rest) = rest.split_at(ORCHARD_MEMO_SIZE);
     for part in [&made.cmx[..], &made.ephemeral_key, compact] {
         update(&mut hashers.compact, part)?;
     }
@@ -617,16 +800,17 @@ fn make(
     update(&mut hashers.rest, rest)?;
     update(&mut hashers.rest, &made.out_ciphertext)?;
     update(&mut hashers.payloads, output.payload_hash)?;
-    Ok(ReviewedOutput {
+    Ok(is_reviewed.then_some(ReviewedOutput {
         address: *output.address,
         value: output.value,
-        scope: payee.scope,
+        scope,
         receivers,
-    })
+        memo: reviewed_memo,
+    }))
 }
 
-/// Spends the Orchard notes, ten for each of the `proofs`. Returns the value they release and the
-/// hash of what they put on chain.
+/// Spends the Orchard notes of a key switch, ten for each of its `proofs`. Returns the value they
+/// release and the hash of what they put on chain.
 #[inline(never)]
 fn spend_orchard(
     keys: &Keys,
@@ -642,7 +826,7 @@ fn spend_orchard(
     for _ in 0..proofs {
         let first = nullifiers.len();
         let mut balance = 0;
-        for _ in 0..INPUTS {
+        for _ in 0..MAX_INPUTS {
             stay_responsive();
             balance += spend(
                 keys,
@@ -773,17 +957,18 @@ fn hash(personalization: &[u8; 16], parts: &[&[u8]]) -> Result<[u8; 32], AppSW> 
     finish(hasher)
 }
 
-/// What the second app proves of a key switch: `key_switch_t` in that app's `call.h`. It derives the
-/// spending key itself, so nothing here is secret.
+/// What is left of a transaction that was built. For a key switch, it is what the second app proves:
+/// `key_switch_t` in that app's `call.h`. It derives the spending key itself, so nothing here is
+/// secret.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct KeySwitch {
-    /// The transaction's first, which the key commitment binds. Worked out here from the note.
+pub struct Transaction {
+    /// The transaction's first, which a key switch's commitment binds. Worked out here from the note.
     pub nullifier: [u8; 32],
     pub sighash: [u8; 32],
 }
 
-impl KeySwitch {
+impl Transaction {
     /// Vouches for this key switch to the second app, which can't tell what the SigHash is of or
     /// which app calls it. Only for one that the user approved.
     #[inline(never)]
@@ -813,7 +998,7 @@ const CALL_TAG_SIZE: usize = 32;
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct VouchedKeySwitch {
-    key_switch: KeySwitch,
+    key_switch: Transaction,
     tag: [u8; CALL_TAG_SIZE],
     /// The second app sets this to 1 once it has made the proof.
     result: u32,

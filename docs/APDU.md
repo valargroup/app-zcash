@@ -238,15 +238,17 @@ per-run derivation cap as `INS_GET_SHIELD_ADDR` and answers
 - INS: `0x51`
 - P1:
   - `0x00`: derive without displaying the address
-  - `0x01`: display the address for user approval, accepted with P2 `0x00` only
+  - `0x01`: display the address for user approval, accepted with P2 `0x00` and `0x02` only
 - P2:
   - `0x00`: unified address string response
   - `0x01`: raw Orchard address bytes
+  - `0x02`: as `0x00`, with the account's address that commits to its Bonsai key. A prototype, see
+    [INS_KEY_SWITCH](#ins_key_switch)
 - Data:
-  - P2 `0x00`: Orchard BIP32 account path followed by transparent BIP32 address path.
+  - P2 `0x00` and `0x02`: Orchard BIP32 account path followed by transparent BIP32 address path.
   - P2 `0x01`: Orchard BIP32 account path.
 - Response:
-  - P2 `0x00`: string response containing the unified address.
+  - P2 `0x00` and `0x02`: string response containing the unified address.
   - P2 `0x01`: raw Orchard address bytes.
 
 If P1 is `0x01` and the user rejects the address, the command returns `Deny`
@@ -259,7 +261,12 @@ has no encoding the holder could read back against their own wallet, so there
 is no screen this mode could show, and answering a request for the user's
 confirmation without asking for it is what the refusal prevents.
 
-Both P2 modes derive an Orchard key, and the Secure Element does not reclaim
+P2 `0x02` is for account 0 only, and returns `IncorrectData` for any other. With
+P1 `0x00` it returns `WrongP1P2`: a wallet that prepared a key switch works the
+address out itself, and needs the device only to show it. Where
+`INS_KEY_SWITCH` isn't supported, neither is this mode.
+
+Every P2 mode derives an Orchard key, and the Secure Element does not reclaim
 what such a derivation consumes until the next power cycle. The app therefore
 caps the derivations of one run and answers `NotEnoughMemorySpace` (`0x6A84`)
 past the cap. The ceiling sits well above a session of normal use.
@@ -453,36 +460,41 @@ decrypting under the internal viewing key is change just as an Orchard one is.
 
 A prototype. Prepares a key switch, or builds, shows and approves the transaction that makes one: it
 moves account 0's Ironwood or Orchard notes to addresses that commit to the account's Bonsai
-(post-quantum) key. Both the spending key and the Bonsai key come from the seed. The transaction
-format is the one planned for NU9 and may still change.
+(post-quantum) key, and may pay someone from the Ironwood ones. Also does so for a payment from
+those addresses, and signs it with that key. Both the spending key and the Bonsai key come from the
+seed. The transaction format is the one planned for NU9 and may still change.
 
 - INS: `0x5F`
 - P1:
   - `0x00`: first piece of a request
   - `0x80`: next piece
+  - `0x02`: the next part of an approved payment's signature, with P2 `0x00` and no data
 - P2:
   - `0x00`: more pieces follow
   - `0x01`: last piece
-- Data: the next piece of the request, at least one byte. A request is at most 4561 bytes in all,
+- Data: the next piece of the request, at least one byte. A request is at most 5085 bytes in all,
   with its numbers in little endian and its values in zatoshis. To prepare a key switch it is the
-  byte `0x00`. For a key switch it is:
-  - `0x03`
+  byte `0x00`. For a transaction it is:
+  - `0x01` for a payment, or `0x03` for a key switch
   - the expiry height `u32`
   - the number of JoinSplits `u8`, 1 to 3
-  - for each JoinSplit the bytes `0A 02`, then its 10 inputs and 2 outputs. An input is
+  - for each JoinSplit how many inputs and outputs it has, `u8` each, then the inputs and the
+    outputs. A key switch's has 10 and 2, and a payment's has 2 and 2 or 5 and 5. An input is
     `address [u8; 43]`, `value u64`, `rho [u8; 32]` and `rseed [u8; 32]`. An output is
-    `address [u8; 43]`, `value u64`, `rseed [u8; 32]`, the hash of its payload `[u8; 32]`, and an
-    extension block with its length `u8` in front. The block is a PCZT output's, and may only have
-    the user address receivers (tag `0x02`)
-  - the number of proofs of old Orchard notes `u8`, then ten notes for each, laid out as an input is.
-    JoinSplits and these proofs are at most 3 together
+    `address [u8; 43]`, `value u64`, `rseed [u8; 32]`, the hash of its payload `[u8; 32]`, an
+    extension block with its length `u8` in front, and a memo with its length `u16` in front. The
+    block is a PCZT output's, and may only have the user address receivers (tag `0x02`). The memo is
+    at most 512 bytes, without the zeros that fill it up, and ZIP 302's empty one has no bytes
+  - for a key switch, the number of proofs of old Orchard notes `u8`, then ten notes for each, laid
+    out as an input is. JoinSplits and these proofs are at most 3 together
 
-  Notes of value 0 fill the places that are left over.
+  Notes of value 0 with no memo fill the places that are left over.
 - Response:
   - Before the last piece: empty.
   - To prepare one: the secret that the trapdoors of the account's key commitments come from
     `[u8; 32]` and the Bonsai public key `[u8; 36]`.
-  - For a key switch: its SigHash `[u8; 32]`. `0x9000` says that the user approved it.
+  - For a transaction: its SigHash `[u8; 32]`. `0x9000` says that the user approved it.
+  - For the next part of a signature: up to 255 bytes. All 8954 take 36 commands.
 
 To build a key switch, a wallet also needs account 0's Orchard viewing key,
 which it gets from `INS_GET_VK`. This command doesn't return it. For a few
@@ -494,28 +506,27 @@ one account. Its trapdoor comes from the secret above and the transaction's
 first nullifier, which the commitment also binds.
 
 The app builds the transaction from the request's notes and the account's own keys, as the wallet
-does: the nullifiers, the output commitments and their encryption, the key commitment, the balances
-and the fee. The wallet never sends the transaction. It compares the SigHash that comes
+does: the nullifiers, the output commitments and their encryption, a key switch's key commitment,
+the balances and the fee. The wallet never sends the transaction. It compares the SigHash that comes
 back with its own, and has nothing to submit if they differ. An output's `rho` is the nullifier of
-the input in the same place, and its memo is empty.
+the input in the same place.
 
-The app asks before it derives anything: each time whether to prepare a key switch, and for a key
-switch whether to check it, unless the user agreed to either earlier in the run. The first
-derivation of a run also works out the Bonsai public key, under a screen that says "Checking the
-request". A rejection there or in the review returns `Deny`. A key switch on a device without the
-"Zcash Prover" app returns `ProofAppNotInstalled` before any question.
+The app asks before it derives anything: each time whether to prepare a key switch, and for a
+transaction whether to check it, unless the user agreed to either earlier in the run. It then works
+under a screen that says "Checking the request". That takes longer the first time, when the app
+makes the Bonsai public key and saves it. A tag on the saved one says that it is this account's, and
+with another seed or passphrase the app makes and saves that one's key instead. A rejection there or
+in the review returns `Deny`. A key switch on a device without the "Zcash Prover" app returns
+`ProofAppNotInstalled` before any question.
 
-A key switch that spends a note twice or one that isn't the account's, that has Ironwood notes of
-any value and a proof of Orchard notes, that has an output anywhere but at the Bonsai key's
-addresses or none of any value, or whose fee is over 0.005 ZEC returns `IncorrectData`. The app
-works out those addresses itself and takes none from the wallet. It can't check what an output's
-payload hash is of, and only binds it in the signed message. The transaction's tree roots are not in
-the request, since the signed message doesn't cover them.
-
-The review shows the whole address of an output to one of the account's external addresses, with the
-user address receivers that the wallet sent for it. The outputs for change are one amount in it,
-"Moved to new keys". Those receivers are refused with `IncorrectData` on an output for change or of
-no value, whose address the review leaves out.
+A transaction that spends a note twice or one that isn't the account's, that has no output to review
+or more than six, or whose fee is over 0.005 ZEC returns `IncorrectData`. So does a key switch that
+has Ironwood notes of any value and a proof of Orchard notes, that has an output at one of the
+account's old addresses, or that spends Orchard notes and has an output to review that isn't change,
+and a payment that spends a note of any other address than the Bonsai key's. The app works out those
+addresses itself and takes none from the wallet. It can't check what an output's payload hash is of,
+and only binds it in the signed message. The transaction's tree roots are not in the request, since
+the signed message doesn't cover them.
 
 Every request draws on the same per-run derivation cap as `INS_GET_SHIELD_ADDR`. A next piece with
 no first one returns `BadState`, and any other command drops the pieces that came before it. A
@@ -529,3 +540,25 @@ takes over the link with a protocol of its own
 (`hinoki-binding/app/src/session.h`). The host opens the link again after about
 three seconds, when that app is up. When the proof is done or refused, the Zcash
 app closes.
+
+A key switch's review has a row for what its notes give, then whom it pays, then its change as one
+amount, "Moved to new keys". A payment is reviewed as every other one is: its change is shown only
+when it pays nothing else.
+With the user address receivers of an output, an empty list if the address has only the paid one,
+the app shows the whole address that the user entered. Without them, an address of someone else
+comes with the warning that the device can't check it. A memo is shown as a PCZT output's is, so as
+its hash if it isn't plain text, and an output of value 0 is reviewed too if it has one. What the
+review would leave out is refused with `IncorrectData`: a memo on change, and receivers on change or
+on an output with neither value nor memo.
+
+The signature is over the SigHash, then the numbers 0 and how many inputs the JoinSplits have, `u16`
+each, under the context `Zcash Ironwood spend`. The second and third say which inputs it authorizes,
+which is all of them, since the app takes only the account's own notes.
+
+After the app answers `0x9000`, the wallet asks for the signature part by part.
+The app makes it when it is first asked, checks the whole of it, and only then
+gives out the first part. Any other command ends that with `BadState`, as does
+the command after the last part, and the app drops the signature when no
+command comes for 30 seconds. Signing again takes a new approval. A payment
+needs no proof from the device, so not the "Zcash Prover" app either. The
+wallet makes that proof, with the signature.

@@ -10,8 +10,10 @@ NAME = b"Zcash"
 # Its command for normal pairing, which here asks for the Orchard viewing key of the account
 # m/32'/133'/0'.
 EXPORT_VIEWING_KEY = struct.pack(">6B3I", ZCASH_CLA, 0x50, 0, 1, 13, 3, *(1 << 31 | i for i in (32, 133, 0)))
-# What a request to prepare a key switch starts with.
-PREPARE = 0
+# What a request to prepare a key switch and one to approve a payment start with.
+PREPARE, PAYMENT = 0, 1
+# The first parameter that asks for the next part of a payment's signature, and its size in all.
+NEXT_PART, SIGNATURE_SIZE = 2, 8954
 
 # The proof app's, from app/src/session.h.
 CLA, START, CONTINUE, REPEAT = 0xD8, 0x10, 0x11, 0x12
@@ -162,20 +164,46 @@ class Hid(Commands):
         return bytes(answer[2 : want - 2]), struct.unpack_from(">H", answer, want - 2)[0]
 
 
-def open_zcash(link):
-    """Check that the Zcash app is the one open. The dashboard and every app answer this with
-    the name of what is open."""
-    data, status = link.unlocked(bytes([0xB0, 0x01, 0, 0, 0]))
-    if status != OK or data[2 : 2 + data[1]] != NAME:
-        sys.exit(f"{NAME.decode()} is not the app that is open: nothing more was sent")
+def open_zcash(connect):
+    """The link that `connect` opens, once the Zcash app is the one open, which it is not after a
+    proof. The dashboard and every app answer this command with the name of what is open."""
+    told = False
+    deadline = time.time() + RECONNECT_FOR
+    while time.time() < deadline:
+        try:
+            link = connect()
+            data, status = link.unlocked(bytes([0xB0, 0x01, 0, 0, 0]))
+            if status == OK and data[2 : 2 + data[1]] == NAME:
+                return link
+            link.close()
+        except OSError:
+            pass
+        if not told:
+            print("open Zcash on the device to carry on", flush=True)
+            told = True
+        time.sleep(1)
+    sys.exit("Zcash was not opened: nothing more was sent")
+
+
+def read_signature(link):
+    """The signature of the payment that the user just approved. The app makes it before it gives the
+    first part."""
+    signature = b""
+    while len(signature) < SIGNATURE_SIZE:
+        part, status = link.unlocked(bytes([ZCASH_CLA, KEY_SWITCH, NEXT_PART, 0, 0]))
+        if status != OK or not part:
+            sys.exit(f"the Zcash app gave no signature: status {status:04x}")
+        signature += part
+    return signature
 
 
 def hand_off(link, request, response, sighash=None):
     """Have the Zcash app answer the wallet's request in the file `request`. Returns once the user
     approved a key switch there and the proof app is up. Ends the script when the app refuses, when it
-    approved another SigHash than `sighash`, if that is given, and when the request was a pairing, whose
-    answer goes to the file `response`. That is the viewing key, which the app only gives in a normal
-    pairing, and what the key switch needs beside it."""
+    approved another SigHash than `sighash`, if that is given, and when the request was a pairing or a
+    payment, whose answer goes to the file `response`. For a pairing, that is the viewing key, which the
+    app only gives in a normal pairing, and what the key switch needs beside it. For a payment, it is
+    the signature."""
     wanted = open(request, "rb").read()
     pieces = [wanted[at : at + 255] for at in range(0, len(wanted), 255)]
     commands = [
@@ -204,6 +232,12 @@ def hand_off(link, request, response, sighash=None):
         sys.exit(0)
     if sighash not in (None, answer):
         sys.exit("the Zcash app approved another transaction than the wallet made")
+    if wanted[0] == PAYMENT:
+        start = time.time()
+        signature = read_signature(link)
+        open(response, "wb").write(signature)
+        print(f"the user approved the payment, and the app signed it in {time.time() - start:.1f} s")
+        sys.exit(0)
     print("the user approved the key switch in the Zcash app, and the proof app takes over", flush=True)
     # A command sent before the proof app is up is lost. Ledger's wallet waits three seconds before
     # it talks to an app that another one called. `reconnect` waits the last of them.
