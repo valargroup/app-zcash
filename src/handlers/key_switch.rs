@@ -145,7 +145,7 @@ fn answer(
     data.extend(review.approving.sighash);
     state.approved = Some(match kind {
         Kind::KeySwitch => {
-            if !ui_review_key_switch(comm, &review)? {
+            if !ui_review_key_switch(comm, &mut review)? {
                 return Err(AppSW::Deny);
             }
             Approved::KeySwitch(review.approving.vouch()?)

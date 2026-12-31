@@ -11,6 +11,63 @@ index 45d88b1..d71e98c 100644
  blake2b_simd = "1"
  zpq-blake2-144 = { version = "=0.1.0-alpha.1", features = ["sign"] }
  zcash_note_encryption = { package = "zakura-note-encryption", version = "=8.0.0-alpha.10", features = ["alloc"] }
+diff --git a/rust/hw_demo/src/demo.rs b/rust/hw_demo/src/demo.rs
+index e0a08a9..1f5ad77 100644
+--- a/rust/hw_demo/src/demo.rs
++++ b/rust/hw_demo/src/demo.rs
+@@ -284,7 +284,11 @@ impl Demo {
+             return Err("the node hasn't answered about the last transaction yet".into());
+         }
+         match action {
+-            "key_switch" => self.begin_key_switch(),
++            "key_switch" => self.begin_key_switch(self.phone.key_switch(&self.chain)?),
++            "pay_and_switch" => {
++                let payee = (bob(), 3 * ZATOSHIS, text_memo(MEMO));
++                self.begin_key_switch(self.phone.pay_and_switch(&self.chain, payee)?)
++            }
+             "pay_bob_3" => self.begin_payment("Payment 1", 3 * ZATOSHIS, false),
+             "pay_bob_4" => {
+                 self.begin_payment("Payment 2 (spends the late note)", 4 * ZATOSHIS, false)
+@@ -477,13 +481,12 @@ impl Demo {
+         self.save()
+     }
+ 
+-    /// Builds a key switch of the notes at old addresses and sends it to the device.
+-    fn begin_key_switch(&mut self) -> Result<(), String> {
++    /// Sends the key switch `prepared` to the device.
++    fn begin_key_switch(&mut self, prepared: Prepared) -> Result<(), String> {
+         let step = match self.phone.switch_height {
+             None => "Key switch",
+             Some(_) => "Key switch again",
+         };
+-        let prepared = self.phone.key_switch(&self.chain)?;
+         let request = prepared.request();
+         let mut facts = vec![
+             fact(
+diff --git a/rust/hw_demo/src/phone.rs b/rust/hw_demo/src/phone.rs
+index bca9085..226e701 100644
+--- a/rust/hw_demo/src/phone.rs
++++ b/rust/hw_demo/src/phone.rs
+@@ -276,6 +276,19 @@ impl Phone {
+         profile.key_switch(chain.target(), &chain.inputs(&notes)?, orchard)
+     }
+ 
++    /// Builds a key switch of the Ironwood notes at old addresses that also pays `payee`.
++    pub fn pay_and_switch(
++        &self,
++        chain: &Chain,
++        payee: (Address, u64, Memo),
++    ) -> Result<Prepared, String> {
++        let mut notes = self.unspent(true);
++        notes.sort_by_key(|owned| std::cmp::Reverse(owned.value()));
++        notes.truncate(KeySwitchBatch::next(notes.len(), 0).ironwood_notes());
++        let inputs = chain.inputs(&notes)?;
++        (self.profile()?).key_switch_paying(chain.target(), &inputs, None, Some(payee))
++    }
++
+     /// Builds a payment of `amount` to `recipient` with `memo`, spending the newest notes
+     /// first.
+     pub fn payment(
 diff --git a/rust/key_switch/Cargo.toml b/rust/key_switch/Cargo.toml
 index b7277aa..c05a9f7 100644
 --- a/rust/key_switch/Cargo.toml
@@ -25,10 +82,43 @@ index b7277aa..c05a9f7 100644
  blake2b_simd = "1"
  zcash_note_encryption = { package = "zakura-note-encryption", version = "=8.0.0-alpha.10", features = ["alloc"] }
 diff --git a/rust/key_switch/src/build.rs b/rust/key_switch/src/build.rs
-index 5c7ee29..2f325b4 100644
+index 5c7ee29..f4cb9c3 100644
 --- a/rust/key_switch/src/build.rs
 +++ b/rust/key_switch/src/build.rs
-@@ -505,6 +505,7 @@ fn build_sized<const N: usize, const M: usize>(
+@@ -305,6 +305,17 @@ impl Profile {
+         target: Target,
+         inputs: &[Input],
+         orchard: Option<OrchardBundle>,
++    ) -> Result<Prepared, String> {
++        self.key_switch_paying(target, inputs, orchard, None)
++    }
++
++    /// The same, but its first JoinSplit also pays `payee`: an address, what it gets, and a memo.
++    pub fn key_switch_paying(
++        &self,
++        target: Target,
++        inputs: &[Input],
++        orchard: Option<OrchardBundle>,
++        mut payee: Option<(Address, u64, Memo)>,
+     ) -> Result<Prepared, String> {
+         if inputs.is_empty() && orchard.is_none() {
+             return Err("no notes to spend".into());
+@@ -324,7 +335,13 @@ impl Profile {
+             let amount = (total(inputs) + std::mem::take(&mut released))
+                 .checked_sub(std::mem::take(&mut fee))
+                 .ok_or("the first notes don't cover the fee")?;
+-            let outputs = [(change, amount, EMPTY_MEMO)];
++            let payee = payee.take();
++            let left = amount
++                .checked_sub(payee.map_or(0, |(_, paid, _)| paid))
++                .ok_or("the first notes don't cover the payment")?;
++            let outputs: Vec<_> = (payee.into_iter())
++                .chain([(change, left, EMPTY_MEMO)])
++                .collect();
+             build_sized(
+                 (&self.old, &self.new),
+                 target,
+@@ -505,6 +522,7 @@ fn build_sized<const N: usize, const M: usize>(
      let memos = outputs.map(|(.., memo)| memo);
      let built = JoinSplitWitness::<N, M>::new(
          fvk.clone(),

@@ -6,11 +6,12 @@
 //! The demo's phone shows a request as QR codes. This reads the payload back out of them, has the
 //! command (host/serve.py) carry what the apps need of it to them, and shows the phone their answer
 //! as a Keystone would. It pairs, and pays with notes that another wallet sent to the new addresses.
-//! Then it tries key switches that the Zcash app must refuse, makes the real one, and pays with the
-//! notes it moved. The SigHash that the Zcash app works out has to be the demo's each time, and the
-//! demo's chain has to accept each transaction. With `--payments` it stops before the key switches,
-//! whose proof takes long. With the device's BIP 39 seed it also checks that the Zcash app has the
-//! keys, and makes the signatures, that the demo's virtual Keystone makes from it.
+//! Then it tries key switches that the Zcash app must refuse. It makes one of the old Ironwood notes
+//! that also pays someone, and another of the old Orchard notes, and pays with what they moved. The
+//! SigHash that the Zcash app works out has to be the demo's each time, and the demo's chain has to
+//! accept each transaction. With `--payments` it stops before the key switches, whose proofs take long.
+//! With the device's BIP 39 seed it also checks that the Zcash app has the keys, and makes the
+//! signatures, that the demo's virtual Keystone makes from it.
 
 use std::{
     env, fs,
@@ -258,6 +259,22 @@ impl Payer<'_> {
             assert!(response == expected, "the app's signature is not a Keystone's");
             println!("   the app made the signature a Keystone makes with its seed");
         }
+        self.sends(demo, name, response);
+    }
+
+    /// Has the app approve the key switch that the phone shows and the proof app prove it, and shows it
+    /// the answer.
+    fn switches(&self, demo: &mut Demo, name: &str) {
+        let notes = Notes::new(&shown(demo)).in_full(self.own);
+        let auth_proof = self
+            .link
+            .ask(name, &notes.encode(), Some(notes.sighash))
+            .expect("the device proved the key switch");
+        self.sends(demo, name, Response::KeySwitch { auth_proof }.encode());
+    }
+
+    /// Shows the phone `response`, with which the demo chain has to accept its transaction.
+    fn sends(&self, demo: &mut Demo, name: &str, response: Vec<u8>) {
         let height = |demo: &Demo| demo.snapshot()["chain"]["height"].as_u64().expect("a height");
         let before = height(demo);
         scan(demo, response);
@@ -370,25 +387,25 @@ fn main() {
     refuses("an-orchard-note-twice", &|notes| notes.orchard[0][1] = notes.orchard[0][0]);
     refuses("too-many-proofs", &|notes| notes.orchard.push(notes.orchard[0]));
     refuses("a-large-fee", &|notes| notes.joinsplits[0].0.outputs[0].1 -= 500_000);
-    // The user came to move the notes to their Bonsai key, not to pay or to keep them where they are.
-    refuses("a-payment", &|notes| {
+    refuses("a-payment-with-orchard-notes", &|notes| {
         let outputs = &mut notes.joinsplits[0].0.outputs;
         outputs[0].1 -= 1;
         (outputs[1].0, outputs[1].1) = (stranger(), 1);
     });
-    refuses("a-memo", &|notes| notes.joinsplits[0].0.outputs[0].3[..6].copy_from_slice(b"hidden"));
-    let old_address = phone.old_address().expect("the old address");
-    refuses("an-old-address", &|notes| notes.joinsplits[0].0.outputs[0].0 = old_address);
+    refuses("a-memo-on-change", &|notes| notes.joinsplits[0].0.outputs[0].3[..6].copy_from_slice(b"hidden"));
+    demo.run("phone_cancel");
 
-    let auth_proof = link
-        .ask("key-switch", &request.encode(), Some(request.sighash))
-        .expect("the device proved the key switch");
-    scan(&mut demo, Response::KeySwitch { auth_proof }.encode());
-    let switched = demo.snapshot()["wallet"]["switched"] == Value::Bool(true);
-    println!("the demo chain accepted the key switch: {switched}");
-    if !switched {
-        exit(1);
-    }
+    run(&mut demo, "pay_and_switch");
+    let request = Notes::new(&shown(&demo));
+    let old_address = phone.old_address().expect("the old address");
+    link.refuses("a-payment-to-an-old-address", &request.with(|notes| {
+        notes.joinsplits[0].0.outputs[0].0 = old_address;
+    }));
+    payer.switches(&mut demo, "payment-and-key-switch");
+    // What is left at the old addresses, the Orchard notes.
+    run(&mut demo, "key_switch");
+    payer.switches(&mut demo, "key-switch");
+    assert_eq!(demo.snapshot()["wallet"]["switched"], Value::Bool(true));
     run(&mut demo, "pay_bob_3");
     payer.signs(&mut demo, "payment-of-moved-notes");
 }

@@ -6,7 +6,7 @@ No secret leaves the device, encrypted or not. The app fits the 400 KB an app ma
 
 ## How it works
 
-1. The host passes a wallet's request to the Zcash app (`INS_KEY_SWITCH` in `docs/APDU.md`). The request has only the notes to spend and to make, up to 30 to spend, old Orchard ones among them. The Zcash app builds the transaction from them, with this device's own key commitment, and checks that all of it goes to addresses of this device's own Bonsai key. It shows what is spent, each output, the fee and the Bonsai key, and answers with the SigHash, which the wallet compares with its own.
+1. The host passes a wallet's request to the Zcash app (`INS_KEY_SWITCH` in `docs/APDU.md`). The request has only the notes to spend and to make, up to 30 to spend, old Orchard ones among them. The Zcash app builds the transaction from them, with this device's own key commitment, and checks that none of it goes back to the account's old addresses, and with Orchard notes that all of it is change. It shows what is spent, whom it pays, what goes to this device's own Bonsai key, the fee and that key, and answers with the SigHash, which the wallet compares with its own.
 2. After approval the Zcash app calls the proof app with `os_lib_call`, the way Ledger's Exchange app calls a coin app. It passes the transaction's first nullifier, the SigHash and a tag over both (`app/src/call.h`). Nothing in the call is secret.
 3. The proof app checks the call, draws its random seeds and makes the proof. The host talks to it over the same link (`app/src/session.h`).
 4. It wipes its RAM, which it shares with the caller, and returns. The host puts the response together for the wallet.
@@ -100,7 +100,7 @@ The checks and the demo wallet need a Mac with Rust 1.97.1, Clang and Python 3. 
 probe/build.sh
 ```
 
-For a whole key switch in the emulator, first build the Zcash app in the repository's root, with `cargo ledger build flex` in the same Docker image, `ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest`. Then this pairs the demo wallet through the Zcash app's normal viewing key export, makes payments, sends key switches that the Zcash app has to refuse, makes the real one, of 20 Ironwood notes and 5 old Orchard ones, and pays with the notes it moved. It takes about ten minutes. With `PAYMENTS=1` it stops after the first payments, in about two.
+For a whole key switch in the emulator, first build the Zcash app in the repository's root, with `cargo ledger build flex` in the same Docker image, `ghcr.io/ledgerhq/ledger-app-builder/ledger-app-dev-tools:latest`. Then this pairs the demo wallet through the Zcash app's normal viewing key export, makes payments, sends key switches that the Zcash app has to refuse, makes one of 20 Ironwood notes that also pays someone and another of 5 old Orchard notes, and pays with the notes they moved. It takes about ten minutes. With `PAYMENTS=1` it stops after the first payments, in about two.
 
 ```bash
 host/speculos.sh flex

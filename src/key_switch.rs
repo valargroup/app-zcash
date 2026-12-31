@@ -71,10 +71,14 @@ const MAX_OUTPUT_SIZE: usize = ORCHARD_RAW_ADDRESS_SIZE
     + 32
     + (1 + 2 + 1 + UA_TRANSPARENT_RECEIVER_LEN + 1 + UA_SHIELDED_RECEIVER_LEN)
     + 2;
-/// The most bytes a request may have, which a key switch with [`MAX_PROOFS`] JoinSplits takes. A
-/// payment, which has fewer notes, has room for memos.
-pub const MAX_REQUEST_SIZE: usize =
-    1 + 4 + 1 + MAX_PROOFS * (2 + MAX_INPUTS * INPUT_SIZE + 2 * MAX_OUTPUT_SIZE) + 1;
+/// The most bytes a request may have, which a key switch with [`MAX_PROOFS`] JoinSplits and a memo
+/// takes. A payment, which has fewer notes, has room for more memos.
+pub const MAX_REQUEST_SIZE: usize = 1
+    + 4
+    + 1
+    + MAX_PROOFS * (2 + MAX_INPUTS * INPUT_SIZE + 2 * MAX_OUTPUT_SIZE)
+    + ORCHARD_MEMO_SIZE
+    + 1;
 
 /// What a request to prepare a key switch starts with. The others start with [`Kind::tag`].
 const PREPARE_REQUEST: u8 = 0;
@@ -122,7 +126,8 @@ fn refused(why: &str) -> AppSW {
 /// What a transaction does.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// Moves notes of the old addresses to the ones that commit to the account's Bonsai key.
+    /// Moves notes of the old addresses to the ones that commit to the account's Bonsai key. May pay
+    /// anyone from them on the way.
     KeySwitch,
     /// Pays anyone from the latter.
     Payment,
@@ -420,11 +425,11 @@ pub struct ReviewedOutput {
     pub address: [u8; ORCHARD_RAW_ADDRESS_SIZE],
     pub value: u64,
     /// Which scope of the account's Bonsai key the address is of, or `None` when it is someone
-    /// else's, which only a payment has. The internal one is for change.
+    /// else's. The internal one is for change.
     pub scope: Option<Scope>,
     /// What else the unified address has that the user entered, if the wallet sent it.
     pub receivers: Option<UserAddressReceivers>,
-    /// Only on an output that a payment makes to an address for receiving.
+    /// Never on change.
     pub memo: Option<TxOutputMemo>,
 }
 
@@ -510,9 +515,9 @@ type Nullifiers = ArrayVec<[u8; 32], { MAX_PROOFS * MAX_INPUTS }>;
 ///
 /// Refuses one that spends a note twice or one that isn't the account's, that has no output of any
 /// value or over [`MAX_REVIEWED_OUTPUTS`] of them, or whose fee, which is what it takes from the pools,
-/// is over [`MAX_FEE`]. A key switch spends notes of the old addresses and may pay only the account's
-/// addresses that commit to its Bonsai key. A payment spends only notes of those. Calls
-/// `stay_responsive` before each note.
+/// is over [`MAX_FEE`]. A key switch spends notes of the old addresses and may not pay those. One that
+/// has Orchard notes pays nobody. A payment spends only notes of the addresses that commit to the
+/// account's Bonsai key. Calls `stay_responsive` before each note.
 ///
 /// The hashes of the outputs' opaque payloads go into the SigHash as they are. The payloads don't
 /// come from the notes, and can't change who is paid or how much.
@@ -585,6 +590,11 @@ pub fn build(
             return Err(refused("too many proofs"));
         }
         if proofs > 0 {
+            // Moving them shows their total, which would then be tied to the payment.
+            let is_change = |output: &ReviewedOutput| output.scope == Some(Scope::Internal);
+            if !review.outputs.iter().all(is_change) {
+                return Err(refused("a payment with Orchard notes"));
+            }
             // The pools' nullifiers are apart.
             nullifiers.clear();
             let orchard_hash;
@@ -686,7 +696,11 @@ fn build_joinsplit(
     // Output i's rho is the nullifier of input i.
     for (output, rho) in outputs.iter().zip(nullifiers) {
         stay_responsive();
-        if let Some(reviewed) = make(kind, new, output, rho, hashers, &mut review.memo_bytes)? {
+        // A key switch that left a note where it was would only look like one.
+        if kind == Kind::KeySwitch && recipient(spent, output.address)?.is_some() {
+            return Err(refused("an output to an old address of the account"));
+        }
+        if let Some(reviewed) = make(new, output, rho, hashers, &mut review.memo_bytes)? {
             review
                 .outputs
                 .try_push(reviewed)
@@ -733,7 +747,6 @@ impl<'a> Output<'a> {
 /// Bonsai key, and `memo_bytes` is [`Review::memo_bytes`].
 #[inline(never)]
 fn make(
-    kind: Kind,
     new: &[ScopeKeys; 2],
     output: &Output<'_>,
     rho: &[u8; 32],
@@ -741,13 +754,10 @@ fn make(
     memo_bytes: &mut usize,
 ) -> Result<Option<ReviewedOutput>, AppSW> {
     let payee = recipient(new, output.address)?.map(|(_, keys)| keys);
-    if payee.is_none() && kind == Kind::KeySwitch {
-        return Err(refused("an output isn't to the account's Bonsai key"));
-    }
     let scope = payee.map(|keys| keys.scope);
     // No wallet writes to itself, and the reviews have no place for it.
-    if !output.memo.is_empty() && (scope == Some(Scope::Internal) || kind == Kind::KeySwitch) {
-        return Err(refused("a memo on change or in a key switch"));
+    if !output.memo.is_empty() && scope == Some(Scope::Internal) {
+        return Err(refused("a memo on change"));
     }
     let mut memo = [0; ORCHARD_MEMO_SIZE];
     memo.get_mut(..output.memo.len())
