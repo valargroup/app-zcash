@@ -446,6 +446,10 @@ pub fn build(
         return Err(refused("too many proofs"));
     }
     if proofs > 0 {
+        // One transaction with both would show that one account had them.
+        if review.ironwood.notes > 0 {
+            return Err(refused("Ironwood and Orchard notes together"));
+        }
         // The pools' nullifiers are apart.
         nullifiers.clear();
         let orchard_hash;
