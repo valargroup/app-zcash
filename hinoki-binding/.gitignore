@@ -1,0 +1,6 @@
+build/
+target*/
+venv/
+__pycache__/
+# What a host serves the proof app, which probe/build.sh writes from orchard.
+data/
