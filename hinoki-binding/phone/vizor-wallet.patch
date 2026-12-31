@@ -1,0 +1,51 @@
+diff --git a/rust/hw_demo/Cargo.toml b/rust/hw_demo/Cargo.toml
+index 45d88b1..d71e98c 100644
+--- a/rust/hw_demo/Cargo.toml
++++ b/rust/hw_demo/Cargo.toml
+@@ -9,7 +9,7 @@ description = "Demo of the hardware-wallet key switch: a virtual Keystone, a pho
+ # rust/hw_demo/README.md before bumping them.
+ [dependencies]
+ key_switch = { path = "../key_switch" }
+-orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.10", features = ["hardware-wallet", "mlkem1024", "pq-shielded-proofs", "wallet", "zip32-addresses"] }
++orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.10", features = ["hardware-wallet", "pq-shielded-proofs", "wallet", "zip32-addresses"] }
+ blake2b_simd = "1"
+ zpq-blake2-144 = { version = "=0.1.0-alpha.1", features = ["sign"] }
+ zcash_note_encryption = { package = "zakura-note-encryption", version = "=8.0.0-alpha.10", features = ["alloc"] }
+diff --git a/rust/hw_demo/src/phone.rs b/rust/hw_demo/src/phone.rs
+index bca9085..a27c1f5 100644
+--- a/rust/hw_demo/src/phone.rs
++++ b/rust/hw_demo/src/phone.rs
+@@ -263,6 +263,8 @@ impl Phone {
+         let old = tree.as_ref().map(|_| self.unspent_orchard());
+         let old = old.unwrap_or_default();
+         let mut notes = self.unspent(true);
++        // The Zcash app takes one pool at a time.
++        let old = if notes.is_empty() { old } else { Vec::new() };
+         notes.sort_by_key(|owned| std::cmp::Reverse(owned.value()));
+         let batch = KeySwitchBatch::next(notes.len(), old.len());
+         notes.truncate(batch.ironwood_notes());
+diff --git a/rust/key_switch/Cargo.toml b/rust/key_switch/Cargo.toml
+index b7277aa..c05a9f7 100644
+--- a/rust/key_switch/Cargo.toml
++++ b/rust/key_switch/Cargo.toml
+@@ -8,7 +8,7 @@ description = "The hardware wallet key switch and payments after it, for the dem
+ # The circuit pins live in the root manifest's [patch.crates-io]; see
+ # rust/hw_demo/README.md before bumping them.
+ [dependencies]
+-orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.10", features = ["hardware-wallet", "mlkem1024", "pq-shielded-proofs", "wallet", "zip32-addresses"] }
++orchard = { package = "zakura-orchard", version = "=8.0.0-alpha.10", features = ["hardware-wallet", "pq-shielded-proofs", "wallet", "zip32-addresses"] }
+ zpq-blake2-144 = { version = "=0.1.0-alpha.1", features = ["sign"] }
+ blake2b_simd = "1"
+ zcash_note_encryption = { package = "zakura-note-encryption", version = "=8.0.0-alpha.10", features = ["alloc"] }
+diff --git a/rust/key_switch/src/build.rs b/rust/key_switch/src/build.rs
+index 5c7ee29..2f325b4 100644
+--- a/rust/key_switch/src/build.rs
++++ b/rust/key_switch/src/build.rs
+@@ -505,6 +505,7 @@ fn build_sized<const N: usize, const M: usize>(
+     let memos = outputs.map(|(.., memo)| memo);
+     let built = JoinSplitWitness::<N, M>::new(
+         fvk.clone(),
++        None,
+         RecoveryAnchor::from_bytes(target.anchor.0),
+         spent.try_into().map_err(|_| "too many inputs")?,
+         made,
