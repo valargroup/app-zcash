@@ -1,0 +1,6 @@
+build/
+bin/
+debug/
+obj/
+# Written by the Makefile.
+src/gen/
