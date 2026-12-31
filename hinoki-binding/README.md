@@ -6,7 +6,7 @@ No secret leaves the device, encrypted or not. The app fits the 400 KB an app ma
 
 ## How it works
 
-1. The host passes a wallet's request to the Zcash app (`INS_KEY_SWITCH` in `docs/APDU.md`). The request has only the notes to spend and to make, up to 30 to spend, old Orchard ones among them. The Zcash app builds the transaction from them, with this device's own key commitment, and checks that all of it goes to addresses of this device's own Bonsai key. It shows what is spent, each output, the fee and the Bonsai key, and answers with the SigHash, which the wallet compares with its own.
+1. The host passes a wallet's request to the Zcash app (`INS_KEY_SWITCH` in `docs/APDU.md`). The request has only the notes to spend and to make, up to 30 old Ironwood ones or 20 old Orchard ones to spend. The Zcash app builds the transaction from them, with this device's own key commitment, and checks that all of it goes to addresses of this device's own Bonsai key. It shows what is spent, each output, the fee and the Bonsai key, and answers with the SigHash, which the wallet compares with its own.
 2. After approval the Zcash app calls the proof app with `os_lib_call`, the way Ledger's Exchange app calls a coin app. It passes the transaction's first nullifier, the SigHash and a tag over both (`app/src/call.h`). Nothing in the call is secret.
 3. The proof app checks the call, draws its random seeds and makes the proof. The host talks to it over the same link (`app/src/session.h`).
 4. It wipes its RAM, which it shares with the caller, and returns. The host puts the response together for the wallet.
