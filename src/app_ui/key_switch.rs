@@ -10,6 +10,8 @@ use crate::app_ui::load_glyph;
 use crate::app_ui::sign::{
     REVIEW_TITLES_HEAP, format_zec_amount, review_build_heap, try_format, ui_display_tx,
 };
+use crate::app_ui::unverified_address::ui_confirm_unverified_addresses;
+use crate::consts::UNVERIFIED_ADDRESS_FIELD_VALUE;
 use crate::key_switch::{Kind, Review, ReviewedOutput};
 use crate::parser::encode_user_address;
 use crate::tx::{OutputAddressKind, TransferType, TxOutput, TxOutputMemo, TxPool};
@@ -68,6 +70,18 @@ fn encode_address(output: &ReviewedOutput) -> Result<String, AppSW> {
     )
 }
 
+/// Takes the memo out of `output`, as a copy. The memos lie behind the memory that the request had.
+/// Left there, they would split what a review needs in one piece.
+fn take_memo(output: &mut ReviewedOutput) -> Result<Option<TxOutputMemo>, AppSW> {
+    let Some(memo) = output.memo.take() else {
+        return Ok(None);
+    };
+    Ok(Some(TxOutputMemo {
+        value: try_format(format_args!("{}", memo.value))?,
+        ..memo
+    }))
+}
+
 /// Shows a payment as the app shows every other one, and returns whether the user approved it. Takes
 /// the memos out of `review`.
 #[inline(never)]
@@ -91,20 +105,11 @@ pub fn ui_review_payment(comm: &mut Comm, review: &mut Review) -> Result<bool, A
             OutputAddressKind::Internal => String::new(),
             _ => encode_address(output)?,
         };
-        // A copy, since the memos lie behind the memory that the request had. Left there, they would
-        // split what the review needs in one piece.
-        let memo = match output.memo.take() {
-            Some(memo) => Some(TxOutputMemo {
-                value: try_format(format_args!("{}", memo.value))?,
-                ..memo
-            }),
-            None => None,
-        };
         outputs.push(TxOutput {
             amount: output.value,
             address,
             is_change: has_payee && is_change(output),
-            memo,
+            memo: take_memo(output)?,
             pool: TxPool::Orchard,
             own_account: output.scope.map(|_| 0),
             address_kind,
@@ -122,11 +127,13 @@ pub fn ui_review_payment(comm: &mut Comm, review: &mut Review) -> Result<bool, A
     )
 }
 
-/// Shows a key switch and returns whether the user approved it.
+/// Shows a key switch, with whom it pays, and returns whether the user approved it. Takes the memos
+/// out of `review`.
 #[inline(never)]
-pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, AppSW> {
+pub fn ui_review_key_switch(comm: &mut Comm, review: &mut Review) -> Result<bool, AppSW> {
     let mut rows: Vec<(String, String)> = Vec::new();
-    rows.try_reserve_exact(2 * review.outputs.len() + 5)
+    // The two pools, up to four rows of each payment, what is kept, and three more.
+    rows.try_reserve_exact(4 * review.outputs.len() + 6)
         .map_err(|_| AppSW::NotEnoughMemorySpace)?;
 
     for (pool, spent) in [("Ironwood", &review.ironwood), ("Orchard", &review.orchard)] {
@@ -137,24 +144,45 @@ pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, Ap
             ));
         }
     }
-    for (i, output) in review.outputs.iter().enumerate() {
-        let name = match output.scope {
-            Some(Scope::Internal) => "Keep",
-            Some(Scope::External) => "Pay yourself",
-            // The checks refuse a key switch that pays someone else.
-            None => return Err(AppSW::TechnicalProblem),
+    let (mut paid, mut kept, mut unverified) = (0, 0, 0);
+    for output in &mut review.outputs {
+        // An address of the account that no wallet shows its user would tell them nothing.
+        if output.scope == Some(Scope::Internal) {
+            kept += output.value;
+            continue;
+        }
+        paid += 1;
+        let payee = match output.scope {
+            Some(_) => "Pay yourself",
+            None => "Pay",
         };
         rows.push((
-            try_format(format_args!("{} (output {})", name, i + 1))?,
+            try_format(format_args!("{payee} (output {paid})"))?,
             format_zec_amount(output.value)?,
         ));
-        // An address of the account that no wallet shows its user tells them nothing.
-        if output.scope == Some(Scope::External) {
+        if output.scope.is_none() && output.receivers.is_none() {
+            unverified += 1;
             rows.push((
-                try_format(format_args!("Output {} address", i + 1))?,
-                encode_address(output)?,
+                try_format(format_args!("Output {paid} warning"))?,
+                try_format(format_args!("{UNVERIFIED_ADDRESS_FIELD_VALUE}"))?,
             ));
         }
+        rows.push((
+            try_format(format_args!("Output {paid} address"))?,
+            encode_address(output)?,
+        ));
+        if let Some(memo) = take_memo(output)? {
+            rows.push((
+                try_format(format_args!("Output {paid} {}", memo.label))?,
+                memo.value,
+            ));
+        }
+    }
+    if kept > 0 {
+        rows.push((
+            try_format(format_args!("Moved to new keys"))?,
+            format_zec_amount(kept)?,
+        ));
     }
     rows.push((
         try_format(format_args!("Fees"))?,
@@ -180,12 +208,24 @@ pub fn ui_review_key_switch(comm: &mut Comm, review: &Review) -> Result<bool, Ap
     fields.extend(rows.iter().map(|(name, value)| Field { name, value }));
 
     ensure_heap_headroom(REVIEW_TITLES_HEAP + review_build_heap(&fields))?;
-    Ok(NbglReview::new()
-        .titles(
+    if unverified > 0 && !ui_confirm_unverified_addresses(comm, unverified)? {
+        return Ok(false);
+    }
+    let (title, subtitle, question) = if paid > 0 {
+        (
+            "Review payment and key switch",
+            "The rest moves to a Bonsai key from your recovery phrase.",
+            "Sign payment and key switch?",
+        )
+    } else {
+        (
             "Review key switch",
             "This moves your funds to a Bonsai key from your recovery phrase.",
             "Sign key switch?",
         )
+    };
+    Ok(NbglReview::new()
+        .titles(title, subtitle, question)
         .glyph(load_glyph())
         .show(comm, &fields))
 }

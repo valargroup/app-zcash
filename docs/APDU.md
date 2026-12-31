@@ -464,7 +464,8 @@ decrypting under the internal viewing key is change just as an Orchard one is.
 
 A prototype. Prepares a key switch, or builds, shows and approves the transaction that makes one: it
 moves account 0's Ironwood and Orchard notes to addresses that commit to the account's Bonsai
-(post-quantum) key. Also does so for a payment from those addresses, and signs it with that key.
+(post-quantum) key, and may pay someone from the Ironwood ones. Also does so for a payment from those
+addresses, and signs it with that key.
 Both the spending key and the Bonsai key come from the seed. The transaction format is that of
 Vizor's key switch demo, not of Zcash.
 
@@ -476,7 +477,7 @@ Vizor's key switch demo, not of Zcash.
 - P2:
   - `0x00`: more pieces follow
   - `0x01`: last piece
-- Data: the next piece of the request, at least one byte. A request is at most 4573 bytes in all,
+- Data: the next piece of the request, at least one byte. A request is at most 5085 bytes in all,
   with its numbers in little endian and its values in zatoshis. To prepare a key switch it is the
   byte `0x00`. For a transaction it is:
   - `0x01` for a payment, or `0x03` for a key switch
@@ -525,10 +526,11 @@ in the review returns `Deny`. A key switch on a device without the "Zcash Prover
 
 A transaction that spends a note twice or one that isn't the account's, that has no output to review
 or more than six, or whose fee is over 0.005 ZEC returns `IncorrectData`. So does a key switch that
-has a memo, or an output anywhere but at the Bonsai key's addresses, and a payment that spends a
-note of any other address. The app works out those addresses itself and takes none from the wallet.
-It can't check what an output's payload hash is of, and only binds it in the signed message. The
-transaction's tree roots are not in the request, since the signed message doesn't cover them.
+has an output at one of the account's old addresses, or that spends Orchard notes and has an output
+to review that isn't change, and a payment that spends a note of any other address than the Bonsai
+key's. The app works out those addresses itself and takes none from the wallet. It can't check what
+an output's payload hash is of, and only binds it in the signed message. The transaction's tree roots
+are not in the request, since the signed message doesn't cover them.
 
 Every request draws on the same per-run derivation cap as `INS_GET_SHIELD_ADDR`. A next piece with
 no first one returns `BadState`, and any other command drops the pieces that came before it. A
@@ -543,7 +545,9 @@ takes over the link with a protocol of its own
 three seconds, when that app is up. When the proof is done or refused, the Zcash
 app closes.
 
-A payment is reviewed as every other one is: its change is shown only when it pays nothing else.
+A key switch's review has a row for what each pool gives, then whom it pays, then its change as one
+amount, "Moved to new keys". A payment is reviewed as every other one is: its change is shown only
+when it pays nothing else.
 With the user address receivers of an output, an empty list if the address has only the paid one,
 the app shows the whole address that the user entered. Without them, an address of someone else
 comes with the warning that the device can't check it. A memo is shown as a PCZT output's is, so as

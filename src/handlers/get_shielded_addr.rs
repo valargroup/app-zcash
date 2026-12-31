@@ -1,4 +1,5 @@
-use orchard::keys::Scope;
+use ledger_zcash_crypto::orchard::ORCHARD_RAW_ADDRESS_SIZE;
+use orchard::keys::{FullViewingKey, Scope};
 use zcash_address::unified::{Address as UnifiedAddress, Encoding, Receiver, Revision, Uitem};
 
 use ledger_device_sdk::io::{Command, CommandResponse};
@@ -43,6 +44,16 @@ fn parse_shielded_paths(
             Ok((orchard_path, Some(transparent_path)))
         }
     }
+}
+
+/// The receiver of an account's first external address. In a frame of its own, since a Nano X hasn't
+/// the stack for its working memory under the key's derivation or the review.
+#[inline(never)]
+fn orchard_receiver(fvk: &FullViewingKey) -> Result<[u8; ORCHARD_RAW_ADDRESS_SIZE], AppSW> {
+    fvk.to_ivk_ledger(Scope::External)
+        .and_then(|ivk| ivk.address_at_ledger(0u32))
+        .map(|address| address.to_raw_address_bytes())
+        .map_err(map_ledger_crypto_error)
 }
 
 pub fn handler_get_shielded_addr<'a>(
@@ -111,11 +122,7 @@ pub fn handler_get_shielded_addr<'a>(
         })?
         .new_address()?
     } else {
-        derive_orchard_fvk(&path)?
-            .to_ivk_ledger(Scope::External)
-            .and_then(|ivk| ivk.address_at_ledger(0u32))
-            .map_err(map_ledger_crypto_error)?
-            .to_raw_address_bytes()
+        orchard_receiver(&derive_orchard_fvk(&path)?)?
     };
     let resp = match &transparent_path {
         None => {

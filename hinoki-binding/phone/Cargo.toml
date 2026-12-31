@@ -22,8 +22,8 @@ ur-registry = { git = "https://github.com/valargroup/keystone-sdk-rust.git", rev
 # The Common commit that the proof app follows, for every crate that the Vizor workspace's manifest
 # pins to one.
 [patch.crates-io]
-zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "18b3a519bfa398097485f03e39470a23138e93bd" }
-zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "18b3a519bfa398097485f03e39470a23138e93bd" }
-zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "18b3a519bfa398097485f03e39470a23138e93bd" }
-zakura-primitives = { git = "https://github.com/zakura-core/common.git", rev = "18b3a519bfa398097485f03e39470a23138e93bd" }
-zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "18b3a519bfa398097485f03e39470a23138e93bd" }
+zakura-orchard = { git = "https://github.com/zakura-core/common.git", rev = "083e57e692feafe8e07011faf296d0e7ba94ece2" }
+zakura-address = { git = "https://github.com/zakura-core/common.git", rev = "083e57e692feafe8e07011faf296d0e7ba94ece2" }
+zakura-note-encryption = { git = "https://github.com/zakura-core/common.git", rev = "083e57e692feafe8e07011faf296d0e7ba94ece2" }
+zakura-primitives = { git = "https://github.com/zakura-core/common.git", rev = "083e57e692feafe8e07011faf296d0e7ba94ece2" }
+zakura-protocol = { git = "https://github.com/zakura-core/common.git", rev = "083e57e692feafe8e07011faf296d0e7ba94ece2" }

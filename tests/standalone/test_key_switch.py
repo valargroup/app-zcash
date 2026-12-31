@@ -35,7 +35,7 @@ LAST_PIECE = 0x01
 NEXT_SIGNATURE_PART = 0x02
 
 PREPARE_REQUEST, PAYMENT_REQUEST, KEY_SWITCH_REQUEST = b"\x00", b"\x01", b"\x03"
-MAX_REQUEST_SIZE = 4573
+MAX_REQUEST_SIZE = 5085
 
 # Account 0 of the emulator's seed, as the `orchard` crate derives it.
 TRAPDOOR_SECRET = bytes.fromhex(
