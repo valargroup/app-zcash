@@ -512,8 +512,9 @@ check what an output's payload hash is of, and only binds it in the signed messa
 transaction's tree roots are not in the request, since the signed message doesn't cover them.
 
 The review shows the whole address of an output to one of the account's external addresses, with the
-user address receivers that the wallet sent for it. Those are refused with `IncorrectData` on an
-output that the review leaves out, which is one of no value or to an address for change.
+user address receivers that the wallet sent for it. The outputs for change are one amount in it,
+"Moved to new keys". Those receivers are refused with `IncorrectData` on an output for change or of
+no value, whose address the review leaves out.
 
 Every request draws on the same per-run derivation cap as `INS_GET_SHIELD_ADDR`. A next piece with
 no first one returns `BadState`, and any other command drops the pieces that came before it. A
