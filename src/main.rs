@@ -247,6 +247,10 @@ pub enum Instruction {
         last: bool,
     },
     KeySwitchSignature,
+    DelegateVote {
+        first: bool,
+        last: bool,
+    },
     #[cfg(feature = "heap_probe")]
     HeapProbe,
 }
@@ -383,6 +387,14 @@ impl TryFrom<ApduHeader> for Instruction {
                     last: value.p2 == P2_PCZT_FINISHED,
                 })
             }
+            (
+                crate::consts::INS_DELEGATE_VOTE,
+                P1_FIRST | P1_NEXT,
+                P2_PCZT_CONTINUE | P2_PCZT_FINISHED,
+            ) => Ok(Instruction::DelegateVote {
+                first: value.p1 == P1_FIRST,
+                last: value.p2 == P2_PCZT_FINISHED,
+            }),
             (INS_KEY_SWITCH, P1_KEY_SWITCH_SIGNATURE, 0) => Ok(Instruction::KeySwitchSignature),
             #[cfg(feature = "heap_probe")]
             (INS_HEAP_PROBE, 0, 0) => Ok(Instruction::HeapProbe),
@@ -397,6 +409,7 @@ impl TryFrom<ApduHeader> for Instruction {
                 | INS_GET_FIRMWARE_VERSION
                 | INS_GET_VK
                 | INS_GET_SHIELD_ADDR
+                | crate::consts::INS_DELEGATE_VOTE
                 | INS_KEY_SWITCH,
                 _,
                 _,
@@ -456,6 +469,9 @@ fn show_status_and_home_if_needed(
             Instruction::PcztSignTransparent { .. } | Instruction::PcztSignOrchard { .. },
             AppSW::Ok,
         ) if tx_ctx.is_finished() => (true, StatusType::Transaction),
+        (Instruction::DelegateVote { last: true, .. }, AppSW::Ok | AppSW::Deny) => {
+            (true, StatusType::Transaction)
+        }
         (Instruction::PcztIronwoodAction { .. }, AppSW::Deny)
         | (Instruction::PcztSignIronwood { .. }, AppSW::Ok)
             if tx_ctx.is_finished() =>
@@ -481,10 +497,11 @@ fn show_status_and_home_if_needed(
         ins,
         Instruction::PcztOrchardAction { .. }
             | Instruction::PcztIronwoodAction { .. }
+            | Instruction::DelegateVote { last: true, .. }
             | Instruction::KeySwitch { last: true, .. }
     ) && (*status != AppSW::Ok || matches!(ins, Instruction::KeySwitch { .. }))
     {
-        // A consent answered earlier in the session would otherwise stay on screen.
+        // Clear any consent prompt or request validation spinner after an error.
         tx_ctx.home.show_and_return();
     }
 }
@@ -650,6 +667,9 @@ fn handle_apdu<'a>(
     ins: &Instruction,
     ctx: &mut TxContext,
 ) -> Result<CommandResponse<'a>, AppSW> {
+    if !matches!(ins, Instruction::DelegateVote { .. }) {
+        ctx.key_switch.vote = Default::default();
+    }
     if !matches!(ins, Instruction::KeySwitch { .. }) {
         ctx.key_switch.request = Default::default();
     }
@@ -705,6 +725,9 @@ fn handle_apdu<'a>(
             Err(*sw)
         }
         Instruction::KeySwitch { first, last } => handler_key_switch(command, ctx, *first, *last),
+        Instruction::DelegateVote { first, last } => {
+            handlers::key_switch::delegate_vote(command, ctx, *first, *last)
+        }
         // There is no signature: `serve_signature` takes this command while there is one.
         Instruction::KeySwitchSignature => Err(AppSW::BadState),
         #[cfg(feature = "heap_probe")]
