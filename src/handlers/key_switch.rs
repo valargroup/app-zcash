@@ -246,13 +246,11 @@ pub fn delegate_vote<'a>(
         return Err(AppSW::IncorrectData);
     }
     let comm = command.into_comm();
-    if !crate::app_ui::key_switch::review_vote(comm, &data)? {
-        return Err(AppSW::Deny);
-    }
     ui_show_checking();
-    let sig = vote::sign(&data, &mut || {
+    let checked = vote::check(&data, &mut || {
         let _ = comm.next_event();
     })?;
+    let sig = checked.review_and_sign(comm)?;
     let mut response = comm.begin_response();
     response.append(&sig)?;
     Ok(response)

@@ -2,7 +2,33 @@ use super::*;
 use ff::PrimeField;
 use pasta_curves::Fp;
 pub const SIZE: usize = 1117;
-pub fn sign(data: &[u8], stay_responsive: &mut dyn FnMut()) -> Result<[u8; 64], AppSW> {
+/// Only a request with the reconstructed input may reach the approval screen.
+pub struct CheckedVote<'a> {
+    data: &'a [u8],
+    digest: [u8; 32],
+    alpha: [u8; 32],
+}
+
+impl CheckedVote<'_> {
+    pub fn review_and_sign(
+        self,
+        comm: &mut ledger_device_sdk::io::Comm,
+    ) -> Result<[u8; 64], AppSW> {
+        if !crate::app_ui::key_switch::review_vote(comm, self.data)? {
+            return Err(AppSW::Deny);
+        }
+        crate::handlers::sign_tx::orchard_spend_auth_signature_with_sk(
+            &spending_key()?,
+            &self.digest,
+            self.alpha,
+        )
+    }
+}
+
+pub fn check<'a>(
+    data: &'a [u8],
+    stay_responsive: &mut dyn FnMut(),
+) -> Result<CheckedVote<'a>, AppSW> {
     if data.len() != SIZE
         || &data[..4] != b"ZVT1"
         || data[4..8] != ZCASH_BIP44_COIN_TYPE.to_le_bytes()
@@ -38,7 +64,11 @@ pub fn sign(data: &[u8], stay_responsive: &mut dyn FnMut()) -> Result<[u8; 64], 
     if a[32..64] != nf {
         return Err(AppSW::IncorrectData);
     }
-    crate::handlers::sign_tx::orchard_spend_auth_signature_with_sk(&sk, &digest(a)?, alpha)
+    Ok(CheckedVote {
+        data,
+        digest: digest(a)?,
+        alpha,
+    })
 }
 
 // TX1 is exactly one Ironwood v3 action on NU6.3. No optional bundles,
@@ -75,8 +105,8 @@ fn digest(a: &[u8]) -> Result<[u8; 32], AppSW> {
 fn vote_rho(data: &[u8]) -> Result<[u8; 32], AppSW> {
     use halo2_poseidon::{ConstantLength, Hash, P128Pow5T3};
     let mut fields = [Fp::from(0); 7];
-    for (field, bytes) in fields.iter_mut().zip(data[72..296].chunks_exact(32)) {
-        *field = Fp::from_repr(bytes.try_into().map_err(|_| AppSW::IncorrectData)?)
+    for (field, bytes) in fields.iter_mut().zip(data[72..296].as_chunks::<32>().0) {
+        *field = Fp::from_repr(*bytes)
             .into_option()
             .ok_or(AppSW::IncorrectData)?;
     }
