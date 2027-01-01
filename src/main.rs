@@ -497,10 +497,11 @@ fn show_status_and_home_if_needed(
         ins,
         Instruction::PcztOrchardAction { .. }
             | Instruction::PcztIronwoodAction { .. }
+            | Instruction::DelegateVote { last: true, .. }
             | Instruction::KeySwitch { last: true, .. }
     ) && (*status != AppSW::Ok || matches!(ins, Instruction::KeySwitch { .. }))
     {
-        // A consent answered earlier in the session would otherwise stay on screen.
+        // Clear any consent prompt or request validation spinner after an error.
         tx_ctx.home.show_and_return();
     }
 }
